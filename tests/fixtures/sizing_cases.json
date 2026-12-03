@@ -1,0 +1,23 @@
+[
+  {"name": "IDX penuh",
+   "input": {"capital_idr": 100000000, "market": "IDX", "tier": "L2", "conviction": 8, "entry": 1000, "sl": 900, "fx_to_idr": 1.0},
+   "expected": {"risk_pct": 0.015, "units": 15000, "lots": 150, "value": 15000000, "flag": null}},
+  {"name": "IDX lot nol",
+   "input": {"capital_idr": 1000000, "market": "IDX", "tier": "L3", "conviction": 6, "entry": 9500, "sl": 9000, "fx_to_idr": 1.0},
+   "expected": {"risk_pct": 0.005, "units": 0, "lots": 0, "value": 0, "flag": "lot_melebihi_risiko"}},
+  {"name": "US pecahan",
+   "input": {"capital_idr": 10000000, "market": "US", "tier": "L1", "conviction": 7, "entry": 100, "sl": 80, "fx_to_idr": 16000},
+   "expected": {"risk_pct": 0.02, "units": 0.625, "lots": null, "value": 1000000, "flag": null}},
+  {"name": "MICIN conviction 6",
+   "input": {"capital_idr": 10000000, "market": "CRYPTO", "tier": "MICIN", "conviction": 6, "entry": 0.5, "sl": 0.4, "fx_to_idr": 1.0},
+   "expected": {"risk_pct": 0.0025, "units": 250000, "lots": null, "value": 125000, "flag": null}},
+  {"name": "kena batas 20% (IDX)",
+   "input": {"capital_idr": 10000000, "market": "IDX", "tier": "L1", "conviction": 8, "entry": 9500, "sl": 9000, "fx_to_idr": 1.0},
+   "expected": {"risk_pct": 0.02, "units": 200, "lots": 2, "value": 1900000, "flag": "batas_posisi"}},
+  {"name": "crypto MAJOR",
+   "input": {"capital_idr": 10000000, "market": "CRYPTO", "tier": "MAJOR", "conviction": 9, "entry": 1500000000, "sl": 1200000000, "fx_to_idr": 1.0},
+   "expected": {"risk_pct": 0.02, "units": 0.0006666666666666666, "lots": null, "value": 1000000, "flag": null}},
+  {"name": "US kena batas 20% dengan kurs",
+   "input": {"capital_idr": 10000000, "market": "US", "tier": "L1", "conviction": 7, "entry": 100, "sl": 95, "fx_to_idr": 16000},
+   "expected": {"risk_pct": 0.02, "units": 1.25, "lots": null, "value": 2000000, "flag": "batas_posisi"}}
+]
