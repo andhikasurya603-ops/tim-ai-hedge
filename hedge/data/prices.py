@@ -107,17 +107,32 @@ def _toko_ohlcv(base: str, timeframe: str, n: int) -> pd.DataFrame | None:
     return df
 
 
-def _global_ohlcv(base: str, timeframe: str, n: int) -> pd.DataFrame | None:
+@lru_cache(maxsize=8)
+def _exchange(eid: str):
+    """Instance ccxt dengan pasar sudah dimuat (sekali per proses). None kalau tidak bisa diakses."""
     import ccxt
 
+    try:
+        ex = getattr(ccxt, eid)({"timeout": 20000, "enableRateLimit": True})
+        ex.load_markets()
+        return ex
+    except Exception as e:  # noqa: BLE001
+        log.warning("Exchange %s tidak bisa diakses: %s", eid, e)
+        return None
+
+
+def _global_ohlcv(base: str, timeframe: str, n: int) -> pd.DataFrame | None:
     ms = 86_400_000 if timeframe == "1d" else 3_600_000
+    pair = f"{base}/USDT"
     for eid in GLOBAL_EXCHANGES:
+        ex = _exchange(eid)
+        if ex is None or pair not in ex.markets:
+            continue
         try:
-            ex = getattr(ccxt, eid)({"timeout": 20000, "enableRateLimit": True})
             since = ex.milliseconds() - n * ms
             rows: list = []
             while True:
-                batch = ex.fetch_ohlcv(f"{base}/USDT", timeframe, since=since, limit=1000)
+                batch = ex.fetch_ohlcv(pair, timeframe, since=since, limit=1000)
                 if not batch:
                     break
                 rows.extend(batch)
