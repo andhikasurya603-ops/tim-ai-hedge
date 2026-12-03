@@ -58,6 +58,9 @@ class FakeDb implements BotDb {
   // deno-lint-ignore no-explicit-any
   async updatePosition(id: string, patch: any) { Object.assign(this.positions.find((p) => p.id === id)!, patch); }
   async micinExposure() { return 0; }
+  theses: Record<string, unknown>[] = [];
+  // deno-lint-ignore no-explicit-any
+  async thesesBySymbol(sym: string): Promise<any[]> { return this.theses.filter((t) => t.symbol === sym); }
 }
 
 function mk(db = new FakeDb()) {
@@ -154,4 +157,43 @@ Deno.test("/posisi menampilkan untung/rugi", async () => {
   await handleUpdate(msg("/posisi"), x.deps);
   assert(x.sent[0].includes("BBCA"));
   assert(x.sent[0].includes("Rp20.000"), x.sent[0]);
+});
+
+Deno.test("parse /tesis", () => {
+  assertEquals(parseCommand("/tesis bbca"), { cmd: "tesis", symbol: "BBCA", market: null });
+  assertEquals(parseCommand("/tesis SOL crypto"), { cmd: "tesis", symbol: "SOL", market: "CRYPTO" });
+  assert("error" in parseCommand("/tesis"));
+});
+
+Deno.test("/tesis tanpa data membalas saran /cek", async () => {
+  const x = mk();
+  await handleUpdate(msg("/tesis BBCA"), x.deps);
+  assertEquals(x.sent.length, 1);
+  assert(x.sent[0].includes("Belum ada tesis. Coba /cek BBCA dulu."), x.sent[0]);
+});
+
+Deno.test("/tesis menampilkan tesis terbaru", async () => {
+  const x = mk();
+  x.db.theses = [{
+    market: "IDX", symbol: "BBCA", version: 3, updated_at: "2026-12-03T02:00:00Z",
+    body: { story: "Bank <besar> stabil", catalysts: ["Dividen interim"], risks: ["NIM turun"],
+      sources: ["https://idx.co.id/a"] },
+    invalidation: [{ kind: "harga_tutup_di_bawah", description: "Tutup di bawah SL", params: { level_from: "sl" } }],
+  }];
+  await handleUpdate(msg("/tesis BBCA"), x.deps);
+  const t = x.sent[0];
+  assert(t.includes("Bank &lt;besar&gt; stabil") && t.includes("versi 3") && t.includes("Dividen interim"), t);
+  assert(t.includes("Tutup di bawah SL") && t.includes("idx.co.id/a"), t);
+});
+
+Deno.test("/tesis simbol di dua pasar meminta pilihan", async () => {
+  const x = mk();
+  x.db.theses = [
+    { market: "US", symbol: "SOL", version: 1, body: { story: "a" }, invalidation: [], updated_at: "2026-12-01T00:00:00Z" },
+    { market: "CRYPTO", symbol: "SOL", version: 1, body: { story: "b" }, invalidation: [], updated_at: "2026-12-01T00:00:00Z" },
+  ];
+  await handleUpdate(msg("/tesis SOL"), x.deps);
+  assert(x.sent[0].includes("yang mana"), x.sent[0]);
+  await handleUpdate(msg("/tesis SOL crypto"), x.deps);
+  assert(x.sent[1].includes("b") && !x.sent[1].includes("Belum ada"), x.sent[1]);
 });

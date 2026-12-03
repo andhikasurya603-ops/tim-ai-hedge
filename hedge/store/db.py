@@ -289,3 +289,14 @@ def user_position_keys() -> set[tuple[str, str]]:
 
 def thesis_keys() -> set[tuple[str, str]]:
     return {(r["market"], r["symbol"]) for r in client().table("theses").select("market,symbol").execute().data}
+
+
+def thesis_triggered(market: str, symbol: str, version: int, reason: str) -> bool:
+    rows = (client().table("thesis_history").select("id").eq("market", market).eq("symbol", symbol)
+            .eq("version", version).eq("change_reason", reason).limit(1).execute().data)
+    return bool(rows)
+
+
+def log_thesis_trigger(market: str, symbol: str, version: int, body: dict, reason: str, detail: str) -> None:
+    client().table("thesis_history").insert({"market": market, "symbol": symbol, "version": version, "body": body,
+                                             "change_reason": reason, "sources": [detail], "at": _now()}).execute()

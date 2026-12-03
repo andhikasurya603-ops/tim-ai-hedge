@@ -7,6 +7,7 @@ export type Command =
   | { cmd: "beli"; symbol: string; price: number; qty: number; lots: boolean; market: MarketArg | null }
   | { cmd: "jual"; symbol: string; price: number; qty: number | null; lots: boolean }
   | { cmd: "cek"; symbol: string; market: MarketArg | null }
+  | { cmd: "tesis"; symbol: string; market: MarketArg | null }
   | { cmd: "posisi" }
   | { cmd: "bantuan" };
 
@@ -18,6 +19,7 @@ export const USAGE: Record<string, string> = {
   jual: "/jual BBCA 9.600  (semua)  ·  /jual BBCA 9.600 1lot",
   cek: "/cek BBCA  ·  /cek NVDA  ·  /cek SOL crypto",
   posisi: "/posisi",
+  tesis: "/tesis BBCA  ·  /tesis SOL crypto",
 };
 
 export const HELP = [
@@ -27,6 +29,7 @@ export const HELP = [
   `• ${USAGE.beli}: catat pembelian nyata`,
   `• ${USAGE.jual}: catat penjualan`,
   `• ${USAGE.posisi}: daftar posisi terbuka`,
+  `• ${USAGE.tesis}: tesis terbaru satu aset`,
 ].join("\n");
 
 const MULT: [RegExp, number][] = [
@@ -99,6 +102,10 @@ export function parseCommand(text: string): Command | ParseError {
     case "/cek": {
       if (args.length !== 1) return err("cek", "Sebutkan satu simbol.");
       return { cmd: "cek", symbol: args[0].toUpperCase().replace(/\.JK$/, ""), market };
+    }
+    case "/tesis": {
+      if (args.length !== 1) return err("tesis", "Sebutkan satu simbol.");
+      return { cmd: "tesis", symbol: args[0].toUpperCase().replace(/\.JK$/, ""), market };
     }
     case "/beli": {
       if (args.length < 3) return err("beli", "Format: simbol, harga, jumlah.");

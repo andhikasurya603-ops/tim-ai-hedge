@@ -117,3 +117,13 @@ def test_seed_reputation_and_recent_intel(conn):
     db.update_stories(got)
     row = conn.execute("select story_id::text, independent_sources from intel_items").fetchone()
     assert row == ("22222222-2222-2222-2222-222222222222", 3)
+
+
+def test_thesis_trigger_dedup(conn):
+    from hedge.store import db
+
+    db.save_thesis("CRYPTO", "APT", {"story": "x"}, [], "awal", [])
+    assert db.thesis_triggered("CRYPTO", "APT", 1, "gugur:unlock_besar") is False
+    db.log_thesis_trigger("CRYPTO", "APT", 1, {"story": "x"}, "gugur:unlock_besar", "unlock 5%")
+    assert db.thesis_triggered("CRYPTO", "APT", 1, "gugur:unlock_besar") is True
+    assert db.thesis_triggered("CRYPTO", "APT", 2, "gugur:unlock_besar") is False

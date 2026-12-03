@@ -241,12 +241,16 @@ def _flash(key: tuple[str, str], reason: str) -> None:
 
 
 def _thesis_work(touched: dict, now: datetime) -> None:
-    try:
-        from hedge.agents import thesis  # Task 8
-    except ImportError:
-        return
+    from hedge.agents import budget, thesis
+    from hedge.agents.llm import LLMUnavailable
+
     for (market, symbol), its in touched.items():
-        thesis.update_thesis(market, symbol, its)
+        try:
+            thesis.update_thesis(market, symbol, thesis.inputs_for(market, symbol), job="intel",
+                                 reason="intel baru: " + "; ".join(i.title[:80] for i in its[:3]))
+        except (budget.BudgetExhausted, LLMUnavailable) as e:
+            log.info("Tesis %s tidak diperbarui: %s", symbol, type(e).__name__)
+            break
     thesis.check_invalidations(now)
 
 

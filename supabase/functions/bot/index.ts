@@ -15,6 +15,7 @@ export interface BotDb {
   insertPosition(row: Row): Promise<string>;
   updatePosition(id: string, patch: Row): Promise<void>;
   micinExposure(): Promise<number>;
+  thesesBySymbol(symbol: string): Promise<Row[]>;
 }
 
 export interface BotDeps {
@@ -37,6 +38,30 @@ function units(qty: number, market: string): string {
 
 function pct(x: number): string {
   return `${x >= 0 ? "+" : ""}${fmtNum(x * 100, 2)}%`;
+}
+
+const RULE_NAME: Record<string, string> = {
+  laba_turun_2q: "laba turun 2 kuartal", unlock_besar: "unlock token besar", intel_negatif_resmi: "kabar resmi negatif",
+  harga_tutup_di_bawah: "harga tutup di bawah level", lainnya: "lainnya (dipantau manual)",
+};
+
+function formatThesis(t: Row): string {
+  const b = (t.body ?? {}) as Row;
+  const list = (xs: unknown) => (Array.isArray(xs) ? xs : []).map((x) => `• ${esc(String(x))}`);
+  const tgl = String(t.updated_at ?? "").slice(0, 10);
+  const lines = [`<b>Tesis ${esc(t.symbol)}</b> (${MARKET_LABEL[t.market] ?? esc(t.market)}) · versi ${t.version}` +
+    (tgl ? ` · diperbarui ${esc(tgl)}` : ""), "", esc(String(b.story ?? "-"))];
+  const cat = list(b.catalysts), risk = list(b.risks);
+  if (cat.length) lines.push("", "<b>Katalis</b>", ...cat);
+  if (risk.length) lines.push("", "<b>Risiko</b>", ...risk);
+  const rules = (Array.isArray(t.invalidation) ? t.invalidation : []) as Row[];
+  if (rules.length) {
+    lines.push("", "<b>Syarat gugur</b>",
+      ...rules.map((r) => `• ${esc(String(r.description ?? ""))} <i>(${esc(RULE_NAME[r.kind] ?? r.kind)})</i>`));
+  }
+  const src = (Array.isArray(b.sources) ? b.sources : []).slice(0, 6);
+  if (src.length) lines.push("", `Sumber: ${src.map((s: unknown) => esc(String(s))).join(" · ")}`);
+  return lines.join("\n");
 }
 
 async function resolveMarket(deps: BotDeps, symbol: string, market: string | null, recs: Row[]) {
@@ -92,6 +117,23 @@ export async function handleUpdate(update: Row, deps: BotDeps): Promise<void> {
       }
       await deps.dispatchCek(parsed.symbol, res.market);
       await reply(`Tim sedang menganalisis <b>${esc(parsed.symbol)}</b>, ±2–5 menit.`);
+      return;
+    }
+
+    case "tesis": {
+      const all = (await db.thesesBySymbol(parsed.symbol))
+        .filter((t) => !parsed.market || t.market === parsed.market);
+      if (!all.length) {
+        await reply(`Belum ada tesis. Coba /cek ${esc(parsed.symbol)} dulu.`);
+        return;
+      }
+      if (all.length > 1) {
+        const ms = all.map((t) => t.market as string);
+        await reply(`${esc(parsed.symbol)} yang mana: ${ms.map((m) => MARKET_LABEL[m]).join(" atau ")}? ` +
+          `Ulangi dengan menambah pasar, mis. ${ms.map((m) => `<code>/tesis ${esc(parsed.symbol)} ${MARKET_ARG[m]}</code>`).join(" / ")}`);
+        return;
+      }
+      await reply(formatThesis(all[0]));
       return;
     }
 
@@ -231,6 +273,7 @@ async function createBotDb(): Promise<BotDb> {
     setSetting: async (k, v) => void ok(await sb.from("settings").upsert({ key: k, value: v })),
     assetsBySymbol: async (s) => ok(await sb.from("assets").select("symbol,market,tier").eq("symbol", s)),
     openRecs: async () => ok(await sb.from("recommendations").select("*").in("status", ["menunggu", "aktif", "tp1"])),
+    thesesBySymbol: async (s) => ok(await sb.from("theses").select("*").eq("symbol", s)),
     openUserPositions: openUser,
     insertPosition: async (row) => ok(await sb.from("positions").insert(row).select("id").single()).id,
     updatePosition: async (id, patch) => void ok(await sb.from("positions").update(patch).eq("id", id)),
