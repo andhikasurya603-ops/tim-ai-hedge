@@ -154,3 +154,62 @@ Deno.test("heartbeat ditulis tiap panggilan", async () => {
   await runMonitor({ ...x.d, now: new Date("2026-12-07T03:01:00Z") });
   assertEquals(db.settings.monitor_heartbeat, "2026-12-07T03:01:00.000Z");
 });
+
+Deno.test("kursor memakai waktu candle terakhir, bukan jam sekarang (data tertunda)", async () => {
+  const db = new FakeDb();
+  db.recs = [rec()];
+  const lastT = Date.parse("2026-12-07T02:45:00Z"); // data tertunda 15 menit
+  const x = deps(db, { "IDX:BBCA": { open: 9600, high: 9650, low: 9550, close: 9600, last_t: lastT } }, MON_10_WIB);
+  await runMonitor(x.d);
+  assertEquals(db.recs[0].last_checked_at, "2026-12-07T02:46:00.000Z");
+});
+
+Deno.test("candle terakhir yang belum selesai dibaca ulang berikutnya", async () => {
+  const db = new FakeDb();
+  db.recs = [rec()];
+  const lastT = Date.parse("2026-12-07T02:59:30Z");
+  const x = deps(db, { "IDX:BBCA": { open: 9600, high: 9650, low: 9550, close: 9600, last_t: lastT } }, MON_10_WIB);
+  await runMonitor(x.d);
+  assertEquals(db.recs[0].last_checked_at, "2026-12-07T02:59:30.000Z");
+});
+
+Deno.test("harga gagal diambil dikabarkan ke Telegram, maksimal sekali per jam", async () => {
+  const db = new FakeDb();
+  db.recs = [rec({ symbol: "GOTO" })];
+  const x = deps(db, { "IDX:GOTO": new Error("yahoo down") }, MON_10_WIB);
+  await runMonitor(x.d);
+  await runMonitor({ ...x.d, now: new Date("2026-12-07T03:30:00Z") });
+  const alerts = x.sent.filter((t) => t.includes("gagal diambil"));
+  assertEquals(alerts.length, 1);
+  assert(alerts[0].includes("GOTO"), alerts[0]);
+  await runMonitor({ ...x.d, now: new Date("2026-12-07T04:01:00Z") });
+  assertEquals(x.sent.filter((t) => t.includes("gagal diambil")).length, 2);
+});
+
+Deno.test("Telegram gagal: posisi simulasi tetap diproses dan job tidak berhenti", async () => {
+  const db = new FakeDb();
+  db.recs = [rec(), rec({ id: "r2", symbol: "TLKM" })];
+  const x = deps(db, {
+    "IDX:BBCA": { open: 9500, high: 9550, low: 9450, close: 9500 },
+    "IDX:TLKM": { open: 9500, high: 9550, low: 9450, close: 9500 },
+  }, MON_10_WIB);
+  x.d.send = async () => { throw new Error("HTTP 429"); };
+  const res = await runMonitor(x.d);
+  assertEquals(db.positions.filter((p) => p.source === "sim").length, 2);
+  assertEquals(db.recs.map((r) => r.status), ["aktif", "aktif"]);
+  assert(res.errors.some((e) => e.includes("429")));
+});
+
+Deno.test("posisi user tetap diawasi setelah rekomendasinya kedaluwarsa", async () => {
+  const db = new FakeDb();
+  db.recs = [rec({ status: "kedaluwarsa", entry_price: 9500, fill_price: 9500, expires_at: "2026-12-04T09:15:00Z" })];
+  db.positions = [{
+    id: "u1", source: "user", rec_id: "r1", symbol: "BBCA", market: "IDX", tier: "L1", qty: 100, qty_open: 100,
+    entry_price: 9450, quote_ccy: "IDR", fx_at_entry: 1, status: "aktif", stop_current: null, high_since: null,
+    tp1_hit: false, alert_status: "aktif", realized_pnl: 0, last_price: null, opened_at: "2026-12-03T02:00:00Z",
+  } as Position];
+  const x = deps(db, { "IDX:BBCA": { open: 9100, high: 9100, low: 8900, close: 8950 } }, MON_10_WIB);
+  await runMonitor(x.d);
+  assertEquals(db.positions[0].alert_status, "sl");
+  assert(x.sent.some((t) => t.includes("Posisimu") && t.includes("SL")), x.sent.join("\n"));
+});

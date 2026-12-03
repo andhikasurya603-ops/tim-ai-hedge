@@ -19,6 +19,7 @@ export interface Bar {
   high: number;
   low: number;
   close: number;
+  last_t?: number; // ms, awal candle terakhir yang tercakup
 }
 
 export interface RecState {
@@ -81,7 +82,8 @@ export function step(rec: RecState, bar: Bar | null, now: Date): { rec: RecState
   // SL / trailing stop dulu.
   if (bar.low <= r.stop_current) {
     const kind: EventKind = r.status === "tp1" ? "trailing" : "sl";
-    const price = justFilled ? r.stop_current : Math.min(r.stop_current, bar.open);
+    // Bar pengisian: keluar tidak mungkin di atas harga isi (gap di bawah SL → keluar di open).
+    const price = justFilled ? Math.min(r.stop_current, r.entry_price ?? r.stop_current) : Math.min(r.stop_current, bar.open);
     r.status = kind;
     events.push({ kind, price });
     return { rec: r, events };

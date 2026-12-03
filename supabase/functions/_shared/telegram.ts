@@ -54,12 +54,25 @@ export async function sendTelegram(text: string, chatId?: string, extra: Record<
   const chat = chatId ?? Deno.env.get("TELEGRAM_CHAT_ID");
   if (!token || !chat) throw new Error("TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID belum di-set");
   for (const chunk of splitMessage(text)) {
-    const r = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ chat_id: chat, text: chunk, parse_mode: "HTML", disable_web_page_preview: true, ...extra }),
-    });
-    if (!r.ok) throw new Error(`Telegram sendMessage gagal: HTTP ${r.status}`);
-    await r.body?.cancel();
+    for (let attempt = 0; ; attempt++) {
+      const r = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chat_id: chat, text: chunk, parse_mode: "HTML", disable_web_page_preview: true, ...extra }),
+      });
+      if (r.status === 429 && attempt < 2) {
+        // deno-lint-ignore no-explicit-any
+        const j: any = await r.json().catch(() => ({}));
+        const wait = Math.min(Number(j?.parameters?.retry_after ?? 1), 10);
+        await new Promise((res) => setTimeout(res, wait * 1000));
+        continue;
+      }
+      if (!r.ok) {
+        await r.body?.cancel();
+        throw new Error(`Telegram sendMessage gagal: HTTP ${r.status}`);
+      }
+      await r.body?.cancel();
+      break;
+    }
   }
 }

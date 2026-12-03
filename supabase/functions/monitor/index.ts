@@ -15,6 +15,16 @@ export interface MonitorDeps {
 
 const MARKET_NAME: Record<Market, string> = { IDX: "Saham Indo", US: "Saham US", CRYPTO: "Crypto" };
 const FINAL_SIM = new Set(["tp2", "trailing", "sl", "kedaluwarsa"]);
+const NEVER = "9999-12-31T00:00:00Z";
+const ERROR_ALERT_MS = 3600_000;
+
+// Kursor = candle terakhir yang sudah dinilai (sumber 1 menit bisa tertunda ±15 menit).
+// Candle yang belum selesai dibaca ulang pada panggilan berikutnya.
+function cursorAfter(bar: Bar, now: Date): string {
+  if (bar.last_t == null) return now.toISOString();
+  const next = bar.last_t + 60_000;
+  return new Date(next <= now.getTime() ? next : bar.last_t).toISOString();
+}
 
 function describe(rec: Rec, ev: LifeEvent, entry: number | null | undefined): string {
   const p = (x: number) => fmtPrice(x, rec.quote_ccy);
@@ -65,6 +75,14 @@ export async function runMonitor(d: MonitorDeps): Promise<{ errors: string[] }> 
     if (!bars.has(key)) bars.set(key, d.fetchBar(symbol, market, since));
     return bars.get(key)!;
   };
+  const trySend = async (msg: string) => {
+    try {
+      await d.send(msg);
+    } catch (e) {
+      errors.push(`telegram: ${(e as Error).message}`);
+      console.error("kirim Telegram gagal", e);
+    }
+  };
   const safeBar = async (market: Market, symbol: string, since: Date): Promise<Bar | null> => {
     try {
       return await getBar(market, symbol, since);
@@ -87,19 +105,19 @@ export async function runMonitor(d: MonitorDeps): Promise<{ errors: string[] }> 
         filled_at: ns.filled_at ?? null,
       };
       if (ns.status !== rec.status) patch.status_at = nowIso;
-      if (bar) Object.assign(patch, { last_checked_at: nowIso, last_price: bar.close, last_price_at: nowIso });
+      if (bar) Object.assign(patch, { last_checked_at: cursorAfter(bar, now), last_price: bar.close, last_price_at: nowIso });
       await db.updateRec(rec.id, patch);
       Object.assign(rec, patch);
 
       for (const ev of res.events) {
         const msg = describe(rec, ev, ns.entry_price);
         await db.insertEvent({ rec_id: rec.id, kind: ev.kind, price: ev.price, at: nowIso, message: msg });
-        if (!silenced.has(rec.id)) await d.send(msg);
         await simOnEvent(db, rec, ev, simPos, nowIso);
+        if (!silenced.has(rec.id)) await trySend(msg);
       }
       if (bar) {
         for (const p of simPos.filter((x) => x.rec_id === rec.id && x.status !== "ditutup")) {
-          await db.updatePosition(p.id, { last_price: bar.close, last_price_at: nowIso, last_checked_at: nowIso });
+          await db.updatePosition(p.id, { last_price: bar.close, last_price_at: nowIso, last_checked_at: cursorAfter(bar, now) });
         }
       }
     } catch (e) {
@@ -122,6 +140,7 @@ export async function runMonitor(d: MonitorDeps): Promise<{ errors: string[] }> 
         : null;
       const state: RecState = {
         ...recState(rec),
+        expires_at: NEVER, // posisi nyata tidak kedaluwarsa: alert mengikuti posisi sampai dijual
         status: (pos.alert_status ?? (pos.tp1_hit ? "tp1" : "aktif")) as Status,
         entry_price: pos.entry_price,
         stop_current: pos.stop_current ?? rec.sl,
@@ -133,12 +152,12 @@ export async function runMonitor(d: MonitorDeps): Promise<{ errors: string[] }> 
         alert_status: res.rec.status, stop_current: res.rec.stop_current, high_since: res.rec.high_since,
       };
       if (res.events.some((e) => e.kind === "tp1")) patch.tp1_hit = true;
-      if (bar) Object.assign(patch, { last_price: bar.close, last_price_at: nowIso, last_checked_at: nowIso });
+      if (bar) Object.assign(patch, { last_price: bar.close, last_price_at: nowIso, last_checked_at: cursorAfter(bar, now) });
       await db.updatePosition(pos.id, patch);
       for (const ev of res.events) {
         const msg = `📍 Posisimu (beli ${fmtPrice(pos.entry_price, rec.quote_ccy)}): ${describe(rec, ev, pos.entry_price)}`;
         await db.insertEvent({ position_id: pos.id, rec_id: rec.id, kind: ev.kind, price: ev.price, at: nowIso, message: msg });
-        await d.send(msg);
+        await trySend(msg);
       }
     } catch (e) {
       errors.push(`posisi ${pos.symbol}: ${(e as Error).message}`);
@@ -151,9 +170,24 @@ export async function runMonitor(d: MonitorDeps): Promise<{ errors: string[] }> 
     const today = wibDate(now);
     if ((await db.getSetting("last_missing_morning_alert")) !== today) {
       if (!(await db.morningOkSince(wibMidnight(now)))) {
-        await d.send("⚠️ Laporan pagi belum terkirim hari ini. Cek GitHub Actions workflow morning (lihat runbook).");
+        await trySend("⚠️ Laporan pagi belum terkirim hari ini. Cek GitHub Actions workflow morning (lihat runbook).");
         await db.setSetting("last_missing_morning_alert", today);
       }
+    }
+  }
+
+  // ---------- kegagalan tidak boleh diam (maks. sekali per jam) ----------
+  if (errors.length) {
+    try {
+      const last = await db.getSetting("last_monitor_partial_alert");
+      if (!last || now.getTime() - new Date(String(last)).getTime() >= ERROR_ALERT_MS) {
+        const list = errors.slice(0, 5).map((e) => `• ${esc(e.slice(0, 150))}`).join("\n");
+        const more = errors.length > 5 ? `\n… dan ${errors.length - 5} lainnya` : "";
+        await d.send(`⚠️ Monitor: ${errors.length} harga/aksi gagal diambil atau diproses:\n${list}${more}`);
+        await db.setSetting("last_monitor_partial_alert", nowIso);
+      }
+    } catch (e) {
+      console.error("notifikasi kegagalan monitor gagal", e);
     }
   }
   return { errors };

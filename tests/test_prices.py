@@ -112,3 +112,16 @@ def test_crypto_days_capped_365(monkeypatch):
 def test_fetch_hourly_short_returns_none(monkeypatch):
     monkeypatch.setattr(prices, "_yf_history", lambda ticker, days, interval="1d": make_df([10.0] * 5))
     assert prices.fetch_hourly(us("AAPL")) is None
+
+
+def test_crypto_tokocrypto_error_falls_back_to_global(monkeypatch):
+    monkeypatch.setattr(prices, "_toko_idr_bases", lambda: {"GRAM"})
+
+    def boom(base, tf, n):
+        raise RuntimeError("400 Bad Request")
+
+    monkeypatch.setattr(prices, "_toko_ohlcv", boom)
+    monkeypatch.setattr(prices, "_global_ohlcv", lambda base, tf, n: make_df([1.0] * 70))
+    monkeypatch.setattr(prices, "_to_idr", lambda df, n, daily: df * 16000)
+    df = prices.fetch_daily(Asset("GRAM", "CRYPTO", "MICIN"))
+    assert df is not None and len(df) == 70

@@ -114,3 +114,9 @@ Deno.test("status final tidak berubah lagi", () => {
   assertEquals(r.rec.status, "sl");
   assertEquals(r.events, []);
 });
+
+Deno.test("gap di bawah SL pada bar pengisian: aktif dan sl di harga open", () => {
+  const { rec: r, events } = step(rec(), { open: 85, high: 86, low: 80, close: 82 }, T0);
+  assertEquals(events, [{ kind: "aktif", price: 85 }, { kind: "sl", price: 85 }]);
+  assertEquals(r.status, "sl");
+});

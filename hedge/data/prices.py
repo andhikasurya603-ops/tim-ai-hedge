@@ -220,7 +220,11 @@ def _to_idr(df: pd.DataFrame, days: int, daily: bool) -> pd.DataFrame:
 def _crypto(asset: Asset, timeframe: str, n: int) -> pd.DataFrame | None:
     base = asset.symbol.upper()
     if base in _toko_idr_bases():
-        df = _toko_ohlcv(base, timeframe, n)
+        try:
+            df = _toko_ohlcv(base, timeframe, n)
+        except Exception as e:  # noqa: BLE001 - Tokocrypto gagal/timeout: pindah ke harga global
+            log.info("Tokocrypto %s gagal (%s), pakai harga global", base, e)
+            df = None
         if df is not None and not df.empty:
             _last_source[asset.key] = SRC_TOKO
             return df

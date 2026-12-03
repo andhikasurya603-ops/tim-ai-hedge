@@ -6,6 +6,7 @@ import type { Market } from "./markethours.ts";
 type FetchFn = typeof fetch;
 const UA = { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130 Safari/537.36" };
 const TOKO_STALE_MS = 10 * 60_000;
+const YAHOO_1M_MAX_MS = 7 * 86400_000 - 10 * 60_000; // Yahoo menolak data 1 menit lebih dari 7 hari
 
 interface Candle {
   t: number; // ms, awal candle
@@ -25,6 +26,7 @@ export function aggregate(candles: Candle[], since: Date): Bar | null {
     high: Math.max(...xs.map((c) => c.high)),
     low: Math.min(...xs.map((c) => c.low)),
     close: xs[xs.length - 1].close,
+    last_t: xs[xs.length - 1].t,
   };
 }
 
@@ -41,7 +43,7 @@ async function getJson(f: FetchFn, url: string): Promise<unknown> {
 async function yahooCandles(f: FetchFn, ticker: string, since: Date, interval = "1m", range?: string): Promise<Candle[]> {
   const q = range
     ? `interval=${interval}&range=${range}`
-    : `interval=${interval}&period1=${Math.floor(since.getTime() / 1000) - 60}&period2=${Math.floor(Date.now() / 1000)}`;
+    : `interval=${interval}&period1=${Math.floor(Math.max(since.getTime() - 60_000, Date.now() - YAHOO_1M_MAX_MS) / 1000)}&period2=${Math.floor(Date.now() / 1000)}`;
   // deno-lint-ignore no-explicit-any
   const j: any = await getJson(f, `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ticker)}?${q}`);
   const res = j?.chart?.result?.[0];
@@ -116,7 +118,7 @@ export async function fetchBar(symbol: string, market: Market, since: Date, f: F
       const bar = cs ? aggregate(cs, since) : null;
       if (!bar) continue;
       const fx = await usdIdr(f);
-      return { open: bar.open * fx, high: bar.high * fx, low: bar.low * fx, close: bar.close * fx };
+      return { open: bar.open * fx, high: bar.high * fx, low: bar.low * fx, close: bar.close * fx, last_t: bar.last_t };
     } catch (_e) { /* coba sumber berikutnya */ }
   }
   throw new Error(`harga ${base} tidak tersedia di Tokocrypto/Gate/KuCoin`);
