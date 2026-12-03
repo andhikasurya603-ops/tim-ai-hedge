@@ -67,6 +67,8 @@ def run_flash(market: str, symbol: str, reason: str, *, dry_run: bool = False,
     if asset is None:
         log.info("Rapat kilat dilewati: aset tidak tersedia di aplikasi/semesta")
         return None
+    if (market, symbol) in db.open_keys():  # satu ide = satu rekomendasi terbuka (risiko tidak dobel)
+        return _info(symbol, reason, "sudah punya rekomendasi terbuka; tidak dibuat rekomendasi baru.", dry_run)
 
     h: health.Health | None = None
     if market == "CRYPTO":

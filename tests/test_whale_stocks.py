@@ -18,6 +18,7 @@ NOW = datetime(2026, 12, 4, 3, tzinfo=timezone.utc)
 @pytest.fixture(autouse=True)
 def _no_cache(monkeypatch):
     stocks._MEM.clear()
+    monkeypatch.setattr(stocks, "_FAILED_AT", None)
     monkeypatch.setattr(stocks.db, "get_setting", lambda k: None)
     monkeypatch.setattr(stocks.db, "set_setting", lambda k, v: None)
 

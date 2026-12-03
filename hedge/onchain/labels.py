@@ -1,10 +1,13 @@
 """Label alamat: exchange, burn, pool DEX, tim, smart money.
 
-Urutan sumber `label_of`:
-1. tabel `wallets` (termasuk pool yang ditemukan dari DexScreener dan dompet tim)
-2. `data/exchange_wallets.csv` (alamat publik exchange; kolom chain,address,exchange)
+Urutan sumber `label_of` (yang lebih atas menang):
+1. `data/exchange_wallets.csv` (alamat publik exchange; kolom chain,address,exchange)
+2. `data/dex_contracts.csv` (router/agregator DEX, diperlakukan sebagai pool; kolom chain,address,name)
 3. `data/team_wallets.csv` (alamat tim/deployer yang diisi manual; kolom chain,address,symbol,notes)
-4. alamat burn standar
+4. tabel `wallets` (pool yang ditemukan dari DexScreener, smart money, dompet lain)
+5. alamat burn standar
+
+Kolom `chain` CSV memakai nama platform CoinGecko; singkatan umum (bsc, arbitrum, polygon, eth) diterima.
 """
 from __future__ import annotations
 
@@ -22,6 +25,10 @@ log = logging.getLogger(__name__)
 DATA = Path(__file__).resolve().parents[2] / "data"
 EXCHANGE_CSV = DATA / "exchange_wallets.csv"
 TEAM_CSV = DATA / "team_wallets.csv"
+DEX_CSV = DATA / "dex_contracts.csv"
+CHAIN_ALIAS = {"eth": "ethereum", "bsc": "binance-smart-chain", "bnb": "binance-smart-chain",
+               "arbitrum": "arbitrum-one", "arb": "arbitrum-one", "polygon": "polygon-pos", "matic": "polygon-pos",
+               "sol": "solana"}
 EXCLUDED = frozenset({"exchange", "burn", "pool"})
 BURN = {
     "evm": {"0x000000000000000000000000000000000000dead", "0x0000000000000000000000000000000000000000",
@@ -52,15 +59,18 @@ def _load() -> dict[tuple[str, str], str]:
     global _cache
     if _cache is None:
         c: dict[tuple[str, str], str] = {}
-        for r in _csv(TEAM_CSV):
-            c[(r["chain"], norm_address(r["chain"], r["address"]))] = "tim"
-        for r in _csv(EXCHANGE_CSV):
-            c[(r["chain"], norm_address(r["chain"], r["address"]))] = "exchange"
         try:
             for (chain, addr), label in db.wallet_labels().items():
-                c[(chain, norm_address(chain, addr))] = label  # tabel wallets paling diutamakan
+                c[(chain, norm_address(chain, addr))] = label
         except Exception as e:  # noqa: BLE001
             log.warning("Label dompet dari DB gagal: %s", type(e).__name__)
+        # CSV diisi manual oleh Andhika: selalu menang atas label otomatis di DB
+        for path, label in ((TEAM_CSV, "tim"), (DEX_CSV, "pool"), (EXCHANGE_CSV, "exchange")):
+            for r in _csv(path):
+                chain = (r.get("chain") or "").strip().lower()
+                chain = CHAIN_ALIAS.get(chain, chain)
+                if chain and r.get("address"):
+                    c[(chain, norm_address(chain, r["address"].strip()))] = label
         _cache = c
     return _cache
 

@@ -212,6 +212,7 @@ select job, started_at, ok, error from runs where job like 'intel%' order by sta
 | "⚠️ Kuota Etherscan hari ini habis" | anggaran harian terpakai | Otomatis pindah ke RPC publik gratis sampai 00.00 WIB. Tidak perlu tindakan. |
 | "⚠️ Kuota Helius bulan ini habis" / "HELIUS_API_KEY belum di-set" | anggaran bulanan terpakai / kunci kosong | Koin Solana berhenti dipantau sampai awal bulan. Isi kunci (A.7.2) bila belum. |
 | "⚠️ Job on-chain berjalan dengan gangguan: ..." | satu langkah job `onchain` gagal (harga, kontrak, explorer) | Lihat langkah di pesan. Maks sekali per 6 jam. Kalau berulang, buka log *Actions → onchain*. |
+| "⚠️ Daftar koin X tiba-tiba kehilangan banyak koin sekaligus" | halaman exchange sedang maintenance atau hanya tampil sebagian | Otomatis: status listing/delist exchange itu tidak diubah selama > 20% koin aktifnya hilang. Kalau berlangsung berjam-jam, cek halaman exchange dan fungsi di `hedge/data/listings.py`. |
 | "⚠️ Daftar koin X gagal diambil; pemantau listing exchange itu dijeda" | halaman daftar koin exchange berubah | Pemantau listing exchange itu berhenti sementara (tidak ada alarm palsu "delist"). Perbaiki fungsi di `hedge/data/listings.py`. |
 | "⚠️ Job onchain/listing basi" (dari monitor) | workflow gagal atau dimatikan GitHub | *Actions → onchain/listing*, baca log, *Run workflow*. Lihat bagian E kalau *disabled*. |
 | "🚨 BTC turun X% dalam 1 jam" terlalu sering/jarang | ambang `btc_drop_1h` atau `cooldown_h` | Ubah `settings.market_alert` (bagian J). |
@@ -248,7 +249,7 @@ Sesuai aturan proyek, sumber yang berubah/mati diganti alternatif **gratis**:
 - **Arus asing BEI** (dicek 4 Desember 2026): `https://www.idx.co.id/primary/TradingSummary/GetStockSummary?date=YYYYMMDD` (gratis, tanpa kunci; lewat relai yang sama dengan keterbukaan informasi). Kolom `ForeignBuy`/`ForeignSell` dalam **lembar**; nilai rupiah dihitung kode = lembar × harga rata-rata hari itu (`Value`/`Volume`). Akhir pekan/libur: data kosong.
 - **GoPlus Security** (cek kesehatan koin): API publik tanpa kunci. Kalau gagal, cek kesehatan dianggap **tidak lolos** (aman).
 - **RPC publik EVM** (cadangan tanpa kunci Etherscan, dicek 4 Desember 2026): publicnode Arbitrum kini meminta token untuk `eth_getLogs`, jadi Arbitrum memakai RPC resmi gratis `arb1.arbitrum.io/rpc` (publicnode sebagai cadangan). publicnode Ethereum hanya menyimpan log ±1–2 hari terakhir: kalau job `onchain` mati lebih lama tanpa `ETHERSCAN_API_KEY`, celah itu dilewati. Daftar RPC ada di `PUBLIC_RPC` (`hedge/onchain/evm.py`); RPC di daftar dicoba berurutan.
-- **Router DEX / bot MEV**: dompet router atau bot yang membeli dari pool ratusan kali sehari bisa terbaca sebagai "akumulasi berulang". Kalau sinyal seperti itu muncul berulang dari alamat yang sama, cek labelnya di explorer dan tambahkan ke `data/exchange_wallets.csv` dengan kolom `exchange` diisi nama router/bot (alamat itu lalu tidak dihitung sebagai pembeli).
+- **Router DEX / bot MEV**: router atau agregator DEX yang meneruskan token dari pool bisa terbaca sebagai pembeli "akumulasi berulang". Router umum (1inch, 0x, Uniswap, PancakeSwap) sudah ada di `data/dex_contracts.csv` dan diperlakukan seperti pool. Kalau sinyal seperti itu muncul berulang dari alamat kontrak lain, cek di explorer; kalau memang router/agregator/bot, tambahkan ke `data/dex_contracts.csv` (kolom `chain,address,name`). Jangan masukkan router ke `exchange_wallets.csv`: penjualan lewat router akan terbaca sebagai kiriman ke exchange.
 
 ## G. Sumber berita & rumor (`data/sources.yaml`)
 
@@ -286,9 +287,11 @@ Kolom: `date,market,kind,title,source_url`. `kind` salah satu `fomc`, `inflasi`,
   Koin yang dipantau hanya: posisimu, rekomendasi terbuka, shortlist pagi, dan listing baru 7 hari. Jadi jumlahnya ikut kecil kalau shortlist kecil.
 - **Memperbarui `data/exchange_wallets.csv`** (dompet exchange yang tidak dihitung sebagai pembeli/whale):
   1. Buka alamat di explorer (Etherscan/BscScan/Basescan/Arbiscan/Polygonscan/Solscan) dan pastikan labelnya nama exchange (mis. "Binance 8").
-  2. Tambah satu baris `chain,address,exchange` (chain: `ethereum`, `base`, `bsc`, `arbitrum`, `polygon`, `solana`; alamat EVM huruf kecil).
+  2. Tambah satu baris `chain,address,exchange` (chain memakai nama platform CoinGecko: `ethereum`, `base`, `binance-smart-chain`, `arbitrum-one`, `polygon-pos`, `solana`; singkatan `bsc`, `arbitrum`, `polygon` juga diterima).
   3. Commit dan push. Label dibaca ulang setiap job jalan.
   Dompet exchange Indonesia (Tokocrypto, Indodax, Pintu, dll.) belum punya label publik yang terverifikasi; tambahkan sendiri bila kamu tahu alamatnya dari sumber resmi.
+- **Label CSV menang atas label otomatis**: alamat di `exchange_wallets.csv`, `dex_contracts.csv`, atau `team_wallets.csv` selalu memakai label CSV walau tabel `wallets` menyimpan label lain (mis. smart money).
+- **Solana**: pemantauan memakai perubahan saldo 20 akun terbesar. Akun milik program (PDA: vault pool AMM, otoritas program) dilewati otomatis. Dompet exchange di Solana belum punya label; tambahkan manual ke `exchange_wallets.csv` (chain `solana`) bila kamu tahu alamatnya dari sumber resmi.
 - **Smart money** dihitung seminggu sekali dari riwayat beli → jual dompet 90 hari (minimal 5 pasangan, menang ≥ 60%). Daftar ini **kosong beberapa minggu pertama** setelah job `onchain` berjalan, karena riwayat aktivitas baru mulai dikumpulkan. Alert "🧠 Smart money membeli" baru muncul setelah itu.
 - **Alert darurat pasar** (monitor, tiap menit) dibaca dari `settings.market_alert`:
   ```json

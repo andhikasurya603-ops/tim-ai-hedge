@@ -1,0 +1,33 @@
+# Kontrak DEX (router/agregator/pool manager) yang diperlakukan seperti pool: tidak pernah dihitung pembeli/penjual.
+# Alamat dicek berisi kode kontrak di tiap jaringan lewat eth_getCode (4 Desember 2026). Nama jaringan = nama platform CoinGecko.
+chain,address,name
+ethereum,0x111111125421ca6dc452d289314280a0f8842a65,1inch Aggregation Router v6
+base,0x111111125421ca6dc452d289314280a0f8842a65,1inch Aggregation Router v6
+binance-smart-chain,0x111111125421ca6dc452d289314280a0f8842a65,1inch Aggregation Router v6
+arbitrum-one,0x111111125421ca6dc452d289314280a0f8842a65,1inch Aggregation Router v6
+polygon-pos,0x111111125421ca6dc452d289314280a0f8842a65,1inch Aggregation Router v6
+ethereum,0xdef1c0ded9bec7f1a1670819833240f027b25eff,0x Exchange Proxy
+base,0xdef1c0ded9bec7f1a1670819833240f027b25eff,0x Exchange Proxy
+binance-smart-chain,0xdef1c0ded9bec7f1a1670819833240f027b25eff,0x Exchange Proxy
+arbitrum-one,0xdef1c0ded9bec7f1a1670819833240f027b25eff,0x Exchange Proxy
+polygon-pos,0xdef1c0ded9bec7f1a1670819833240f027b25eff,0x Exchange Proxy
+ethereum,0x3fc91a3afd70395cd496c647d5a6cc9d4b2b7fad,Uniswap Universal Router
+base,0x3fc91a3afd70395cd496c647d5a6cc9d4b2b7fad,Uniswap Universal Router
+binance-smart-chain,0x3fc91a3afd70395cd496c647d5a6cc9d4b2b7fad,Uniswap Universal Router
+arbitrum-one,0x3fc91a3afd70395cd496c647d5a6cc9d4b2b7fad,Uniswap Universal Router
+polygon-pos,0x3fc91a3afd70395cd496c647d5a6cc9d4b2b7fad,Uniswap Universal Router
+ethereum,0x66a9893cc07d91d95644aedd05d03f95e1dba8af,Uniswap Universal Router v4
+base,0x66a9893cc07d91d95644aedd05d03f95e1dba8af,Uniswap Universal Router v4
+binance-smart-chain,0x66a9893cc07d91d95644aedd05d03f95e1dba8af,Uniswap Universal Router v4
+arbitrum-one,0x66a9893cc07d91d95644aedd05d03f95e1dba8af,Uniswap Universal Router v4
+polygon-pos,0x66a9893cc07d91d95644aedd05d03f95e1dba8af,Uniswap Universal Router v4
+ethereum,0x68b3465833fb72a70ecdf485e0e4c7bd8665fc45,Uniswap SwapRouter02
+base,0x68b3465833fb72a70ecdf485e0e4c7bd8665fc45,Uniswap SwapRouter02
+arbitrum-one,0x68b3465833fb72a70ecdf485e0e4c7bd8665fc45,Uniswap SwapRouter02
+polygon-pos,0x68b3465833fb72a70ecdf485e0e4c7bd8665fc45,Uniswap SwapRouter02
+ethereum,0x7a250d5630b4cf539739df2c5dacb4c659f2488d,Uniswap V2 Router02
+ethereum,0x000000000004444c5dc75cb358380d2e3de08a90,Uniswap v4 PoolManager
+binance-smart-chain,0x10ed43c718714eb63d5aa57b78b54704e256024e,PancakeSwap V2 Router
+binance-smart-chain,0x13f4ea83d0bd40e75c8222255bc855a974568dd4,PancakeSwap Smart Router
+ethereum,0x13f4ea83d0bd40e75c8222255bc855a974568dd4,PancakeSwap Smart Router
+base,0x13f4ea83d0bd40e75c8222255bc855a974568dd4,PancakeSwap Smart Router

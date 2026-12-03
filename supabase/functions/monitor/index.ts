@@ -149,6 +149,7 @@ export async function runMonitor(d: MonitorDeps): Promise<{ errors: string[] }> 
       const state: RecState = {
         ...recState(rec),
         expires_at: NEVER, // posisi nyata tidak kedaluwarsa: alert mengikuti posisi sampai dijual
+        force_exit_reason: null, // delist menutup rekomendasi, bukan pemantauan koin yang masih kamu pegang
         status: (pos.alert_status ?? (pos.tp1_hit ? "tp1" : "aktif")) as Status,
         entry_price: pos.entry_price,
         stop_current: pos.stop_current ?? rec.sl,

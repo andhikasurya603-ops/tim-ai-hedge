@@ -11,6 +11,7 @@ Hasilnya dipakai agent teknikal dan CIO (rapat pagi dan /cek) dan ditampilkan di
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -33,6 +34,8 @@ LOOKBACK_WEEKDAYS = 30  # libur bursa: cari 20 hari bursa dalam 30 hari kerja te
 VOLUME_SPIKE = 2.0
 SETTING_PREFIX = "idx_flow_"
 _MEM: dict[date, dict[str, "ForeignFlow"]] = {}
+RETRY_AFTER_S = 600  # setelah BEI gagal/diblokir, jangan coba lagi selama 10 menit (satu job)
+_FAILED_AT: float | None = None
 
 
 @dataclass
@@ -92,6 +95,9 @@ def idx_foreign_flow(d: date, *, save: bool = True) -> dict[str, ForeignFlow]:
         flows = {s: ForeignFlow(v[0] - v[1], v[0], v[1], v[2]) for s, v in stored.items()}
         _MEM[d] = flows
         return flows
+    global _FAILED_AT
+    if _FAILED_AT is not None and time.monotonic() - _FAILED_AT < RETRY_AFTER_S:
+        return {}
     try:
         with httpx.Client(follow_redirects=True) as client:
             data = official._idx_get(client, SUMMARY_PATH, {"length": 9999, "start": 0, "date": f"{d:%Y%m%d}"})
@@ -100,6 +106,7 @@ def idx_foreign_flow(d: date, *, save: bool = True) -> dict[str, ForeignFlow]:
         flows = _parse_summary(data)
     except Exception as e:  # noqa: BLE001  (diblokir, jaringan, format berubah)
         log.warning("Arus asing BEI gagal: %s", type(e).__name__)
+        _FAILED_AT = time.monotonic()
         return {}
     if d < _wib_today():  # hari bursa yang sudah selesai: simpan
         _MEM[d] = flows

@@ -5,10 +5,12 @@ import logging
 import os
 from dataclasses import dataclass
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 from hedge.store import db
 
 log = logging.getLogger(__name__)
+WIB = ZoneInfo("Asia/Jakarta")
 
 NEAR = 0.8  # pemakaian ≥ 80% anggaran → pemanggil menurunkan frekuensi
 
@@ -61,7 +63,14 @@ def usage_ratio(provider: str) -> float:
     if not _active():
         return 0.0
     try:
-        used = (db.get_setting("onchain_used") or {}).get(provider) or 0
+        u = db.get_setting("onchain_used") or {}
+        # penghitung direset di take_onchain; kalau periodenya sudah lewat, pemakaian periode ini = 0
+        now = datetime.now(WIB)
+        if provider == "etherscan":
+            current = u.get("day") == now.strftime("%Y-%m-%d")
+        else:
+            current = u.get("month") == now.strftime("%Y-%m")
+        used = (u.get(provider) or 0) if current else 0
         budget = (db.get_setting("onchain_budget") or {}).get(provider) or 0
     except Exception as e:  # noqa: BLE001
         log.warning("Baca kuota %s gagal: %s", provider, type(e).__name__)

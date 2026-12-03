@@ -340,10 +340,18 @@ def activity(symbol: str, since: datetime) -> list[dict]:
 
 
 def upsert_listings(rows: list[dict]) -> None:
-    """Upsert per (exchange, symbol). Kolom yang tidak disebut di baris tetap (tidak ditimpa)."""
+    """Upsert per (exchange, symbol). Kolom yang tidak disebut di baris tetap (tidak ditimpa).
+
+    Baris dikelompokkan menurut susunan kolomnya (satu permintaan per 500 baris sekelompok), supaya kolom yang
+    tidak disebut tidak terisi null oleh baris lain dalam permintaan yang sama."""
+    now = _now()
+    groups: dict[frozenset, list[dict]] = {}
     for r in rows:
-        row = {k: _iso(v) for k, v in r.items()} | {"updated_at": _now()}
-        client().table("listings").upsert(row, on_conflict="exchange,symbol").execute()
+        row = {k: _iso(v) for k, v in r.items()} | {"updated_at": now}
+        groups.setdefault(frozenset(row), []).append(row)
+    for batch in groups.values():
+        for i in range(0, len(batch), 500):
+            client().table("listings").upsert(batch[i : i + 500], on_conflict="exchange,symbol").execute()
 
 
 def listing_status(exchange: str, symbol: str) -> dict | None:

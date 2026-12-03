@@ -168,7 +168,7 @@ def test_whale_to_exchange_emergency_only_for_held_or_open(job):
 
 def test_quota_near_reduces_frequency_and_warns_once(job):
     db, sent, calls = job
-    db.settings["onchain_used"] = {"etherscan": 85}
+    db.settings["onchain_used"] = {"etherscan": 85, "day": datetime.now(quota.WIB).strftime("%Y-%m-%d")}
     r1 = onchain.run_onchain(NOW.replace(minute=0))
     assert not r1.skipped and calls["evm"] == 1 and calls["allow_near"] is True
     r2 = onchain.run_onchain(NOW.replace(minute=15))

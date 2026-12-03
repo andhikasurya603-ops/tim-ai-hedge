@@ -22,6 +22,9 @@ class Db:
     def micin_exposure(self, source):
         return self.micin
 
+    def open_keys(self):
+        return {(p.asset.market, p.asset.symbol) for p, _, _ in self.recs}
+
     def insert_recommendation(self, pick, sizing, *, fx_at_entry, expires_at, price_source):
         self.recs.append((pick, sizing, expires_at))
         return "rec1"

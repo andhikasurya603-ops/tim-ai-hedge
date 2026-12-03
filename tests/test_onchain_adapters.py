@@ -9,7 +9,9 @@ from hedge.onchain import evm, quota, solana
 
 @pytest.fixture
 def q(monkeypatch):
-    st = {"taken": [], "used": {}, "budget": {"etherscan": 100, "helius": 1000}, "ok": True}
+    now = datetime.now(quota.WIB)  # penghitung berlaku untuk periode WIB berjalan
+    st = {"taken": [], "used": {"day": now.strftime("%Y-%m-%d"), "month": now.strftime("%Y-%m")},
+          "budget": {"etherscan": 100, "helius": 1000}, "ok": True}
 
     def take(provider, n=1):
         st["taken"].append((provider, n))
@@ -120,6 +122,11 @@ def test_rpc_logs_fallback_parses_transfer(q):
     assert q["taken"] == []  # RPC publik tidak memakai kuota Etherscan
 
 
+# dompet biasa (titik ed25519 sah); PDA/vault program dilewati adapter
+OWN_A = "6x5SYnLroiN7WYq8NQYU9KHcH4YjpBbwpUfVu3EB7ieH"
+OWN_B = "CiDwVBFgWV9E5MvXWoLgnEgn2hK7rJikbvfWavzAQz3"
+
+
 def test_helius_credit_counter_persisted(q):
     def handler(req):
         body = json.loads(req.content)
@@ -129,16 +136,16 @@ def test_helius_credit_counter_persisted(q):
         assert body["method"] == "getMultipleAccounts"
         def acc(owner, amt):
             return {"data": {"parsed": {"info": {"owner": owner, "tokenAmount": {"uiAmount": amt}}}}}
-        return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {"value": [acc("OwnA", 900.0),
-                                                                                          acc("OwnB", 50.0)]}})
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {"value": [acc(OWN_A, 900.0),
+                                                                                          acc(OWN_B, 50.0)]}})
 
     client = httpx.Client(transport=httpx.MockTransport(handler))
-    prev = json.dumps({"Acc1": {"owner": "OwnA", "amount": 1000.0}, "Acc2": {"owner": "OwnB", "amount": 10.0}})
+    prev = json.dumps({"Acc1": {"owner": OWN_A, "amount": 1000.0}, "Acc2": {"owner": OWN_B, "amount": 10.0}})
     now = datetime(2026, 12, 3, 5, tzinfo=timezone.utc)
     out, cursor = solana.solana_transfers("Mint1", prev, client=client, now=now)
     assert sorted((t.from_addr, t.to_addr, t.amount, t.via) for t in out) == [
-        ("", "OwnB", 40.0, "saldo"), ("OwnA", "", 100.0, "saldo")]
-    assert json.loads(cursor)["Acc1"] == {"owner": "OwnA", "amount": 900.0}
+        ("", OWN_B, 40.0, "saldo"), (OWN_A, "", 100.0, "saldo")]
+    assert json.loads(cursor)["Acc1"] == {"owner": OWN_A, "amount": 900.0}
     assert q["taken"] == [("helius", solana.CREDITS["getTokenLargestAccounts"]),
                           ("helius", solana.CREDITS["getMultipleAccounts"])]
     # run pertama: hanya snapshot, tidak ada transfer

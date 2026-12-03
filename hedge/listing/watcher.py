@@ -4,13 +4,17 @@ Aturan:
 - hanya exchange yang datanya live (bukan CSV cadangan) yang dibandingkan;
 - pertama kali exchange terlihat → semua koinnya ditulis `aktif` dengan `seeded=True` (tanpa kilat/alert);
 - ada di daftar pasar → `aktif`; hilang 2 run live berturut-turut → `delist` (sekali hilang = gangguan scraping);
-- ada di pengumuman tapi belum di pasar → `diumumkan`; pengumuman ditarik tidak pernah mengubahnya jadi `aktif`.
+- ada di pengumuman tapi belum di pasar → `diumumkan`; pengumuman ditarik tidak pernah mengubahnya jadi `aktif`;
+- lebih dari 20% koin aktif (dan minimal 5) hilang sekaligus dalam satu run → dianggap gangguan ambil data:
+  exchange itu dilewati run ini (tidak ada hitungan hilang) dan dicatat di `suspect`.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 
 DELIST_AFTER = 2
+MASS_VANISH_SHARE = 0.2
+MASS_VANISH_MIN = 5
 
 
 @dataclass
@@ -28,8 +32,10 @@ class ListingChange:
 
 
 def diff_listings(prev: dict[tuple[str, str], dict], now_listed: dict[str, set[str]], live: dict[str, bool],
-                  announcements: dict[str, set[str]]) -> list[ListingChange]:
-    """`prev`: baris tabel listings per (exchange, symbol). Return perubahan status dan hitungan hilang."""
+                  announcements: dict[str, set[str]], *, suspect: set[str] | None = None) -> list[ListingChange]:
+    """`prev`: baris tabel listings per (exchange, symbol). Return perubahan status dan hitungan hilang.
+
+    Exchange yang daftarnya tiba-tiba kehilangan banyak koin dimasukkan ke `suspect` dan tidak dibandingkan."""
     out: list[ListingChange] = []
     known_ex = {ex for ex, _ in prev}
     for ex in sorted(now_listed):
@@ -39,6 +45,12 @@ def diff_listings(prev: dict[tuple[str, str], dict], now_listed: dict[str, set[s
         rows = {sym: r for (e, sym), r in prev.items() if e == ex}
         if ex not in known_ex:  # mode seed
             out += [ListingChange(ex, s, None, "aktif", 0, True) for s in sorted(listed)]
+            continue
+        active = [s for s, r in rows.items() if r["status"] == "aktif"]
+        gone = [s for s in active if s not in listed]
+        if len(gone) >= MASS_VANISH_MIN and len(gone) > MASS_VANISH_SHARE * len(active):
+            if suspect is not None:
+                suspect.add(ex)
             continue
         for s in sorted(listed):
             r = rows.get(s)

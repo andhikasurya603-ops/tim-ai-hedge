@@ -286,3 +286,19 @@ Deno.test("monitor menjalankan alert darurat pasar bila sumber harian IDX ada", 
   await runMonitor({ ...x.d, fetchIdxDay: async () => null });
   assert(x.sent.some((t) => t.startsWith("🚨 BTC turun")), x.sent.join(" | "));
 });
+
+Deno.test("delist tidak menutup alert posisi nyata user", async () => {
+  const db = new FakeDb();
+  db.recs = [rec({ market: "CRYPTO", symbol: "NEWC", quote_ccy: "IDR", status: "aktif", entry_price: 9500,
+    fill_price: 9500, force_exit_reason: "delist" } as Partial<Rec>)];
+  db.positions = [{
+    id: "u1", source: "user", rec_id: "r1", symbol: "NEWC", market: "CRYPTO", tier: "MICIN", qty: 10, qty_open: 10,
+    entry_price: 9450, quote_ccy: "IDR", fx_at_entry: 1, status: "aktif", stop_current: null, high_since: null,
+    tp1_hit: false, alert_status: null, realized_pnl: 0, last_price: null, opened_at: "2026-12-07T02:00:00Z",
+  } as Position];
+  const x = deps(db, { "CRYPTO:NEWC": { open: 9500, high: 9520, low: 9480, close: 9500 } }, MON_10_WIB);
+  await runMonitor(x.d);
+  assertEquals(db.recs[0].status, "kedaluwarsa"); // rekomendasi ditutup karena delist
+  assertEquals(db.positions[0].alert_status, "aktif"); // posisi nyata tetap dipantau SL/TP
+  assert(!x.sent.some((t) => t.includes("Posisimu")), x.sent.join(" | "));
+});

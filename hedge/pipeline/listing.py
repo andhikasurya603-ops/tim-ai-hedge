@@ -22,6 +22,7 @@ FLASH_DEDUP = timedelta(hours=24)
 FALLBACK_ALERT_EVERY = timedelta(hours=6)
 FLASH_KEY = "listing_flash_sent"
 FALLBACK_KEY = "listing_fallback_alert"
+SUSPECT_KEY = "listing_suspect_alert"
 EXCHANGE_URL = {"Tokocrypto": "https://www.tokocrypto.com/id/markets", "Pintu": "https://pintu.co.id/market",
                 "Triv": "https://triv.co.id/id/markets", "FLOQ": "https://floq.co.id/pasar"}
 
@@ -73,6 +74,20 @@ def _fallback_warning(live: dict[str, bool], now: datetime) -> None:
         db.set_setting(FALLBACK_KEY, sent)
 
 
+def _suspect_warning(suspect: set[str], now: datetime) -> None:
+    """Daftar koin exchange tiba-tiba kehilangan banyak koin: status tidak diubah, beri tahu maks. tiap 6 jam."""
+    sent = dict(db.get_setting(SUSPECT_KEY) or {})
+    due = [ex for ex in sorted(suspect)
+           if not sent.get(ex) or now - datetime.fromisoformat(sent[ex]) >= FALLBACK_ALERT_EVERY]
+    if not due:
+        return
+    telegram.send(f"⚠️ Daftar koin {esc(', '.join(due))} tiba-tiba kehilangan banyak koin sekaligus. Dianggap gangguan "
+                  "ambil data: status listing/delist exchange itu tidak diubah sampai daftarnya normal lagi.")
+    for ex in due:
+        sent[ex] = now.isoformat()
+    db.set_setting(SUSPECT_KEY, sent)
+
+
 def _flash_new(changes: list[ListingChange], prev: dict, now: datetime) -> None:
     active_before = {sym for (_, sym), r in prev.items() if r.get("status") == "aktif"}
     sent = dict(db.get_setting(FLASH_KEY) or {})
@@ -122,7 +137,8 @@ def run_listing(now: datetime, *, dry_run: bool = False) -> list[ListingChange]:
     cl = listings.crypto_listings()
     per_ex = _per_exchange(cl)
     prev = {(r["exchange"], r["symbol"]): r for r in db.all_listings()}
-    changes = diff_listings(prev, per_ex, cl.live, announcements(now))
+    suspect: set[str] = set()
+    changes = diff_listings(prev, per_ex, cl.live, announcements(now), suspect=suspect)
     if dry_run:
         return [c for c in changes if c.transition]
     if changes:
@@ -141,6 +157,8 @@ def run_listing(now: datetime, *, dry_run: bool = False) -> list[ListingChange]:
         if c.transition and c.to_status == "delist" and not c.seeded:
             _delist(c, per_ex, cl.live, rows)
     _fallback_warning(cl.live, now)
+    if suspect:
+        _suspect_warning(suspect, now)
     return [c for c in changes if c.transition]
 
 

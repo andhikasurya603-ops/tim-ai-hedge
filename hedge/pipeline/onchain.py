@@ -97,6 +97,8 @@ def _watch(now: datetime) -> tuple[set[str], set[str]]:
     fresh = set()
     for r in db.all_listings():
         live = r.get("live_at")
+        if r.get("seeded"):  # koin yang sudah ada saat exchange pertama kali dipantau bukan listing baru
+            continue
         if r.get("status") == "aktif" and live and \
                 now - datetime.fromisoformat(str(live).replace("Z", "+00:00")) <= timedelta(days=NEW_LISTING_DAYS):
             fresh.add(r["symbol"])
@@ -178,17 +180,31 @@ def _wallet_age(chain: str, address: str, now: datetime) -> timedelta | None:
 
 # ---------- transfer ----------
 
+def _defer_cursor(st: dict, chain: str, key: str, value: str, dry_run: bool) -> None:
+    """Kursor baru disimpan setelah aktivitas koin itu berhasil disimpan (lihat run_onchain)."""
+    if not dry_run:
+        st.setdefault("cursors", []).append((chain, key, value))
+
+
+def _commit_cursors(st: dict) -> None:
+    for chain, key, value in st.pop("cursors", []):
+        db.set_cursor(chain, key, value)
+
+
 def _evm(c: dict, now: datetime, slow: bool, st: dict, dry_run: bool) -> list[quota.Transfer]:
     chain, addr = c["chain"], c["address"]
     cid = EVM_CHAINS[chain]
     cur = db.get_cursor(chain, addr)
     use_rpc = st.get("etherscan_out") or not os.environ.get("ETHERSCAN_API_KEY")
+    if not os.environ.get("ETHERSCAN_API_KEY"):
+        _warn_once("kunci:etherscan", _period("etherscan", now),
+                   "⚠️ ETHERSCAN_API_KEY belum di-set: pemantauan on-chain EVM memakai RPC publik gratis "
+                   "(lebih lambat, riwayat lebih pendek). Lihat runbook A.7.", dry_run)
     if not use_rpc:
         try:
             start = int(cur) if cur else evm.initial_block(cid, now)
             out, nxt = evm.evm_transfers(cid, addr, start, allow_near=slow)
-            if not dry_run:
-                db.set_cursor(chain, addr, str(nxt))
+            _defer_cursor(st, chain, addr, str(nxt), dry_run)
             return out
         except quota.QuotaExhausted:
             st["etherscan_out"] = True
@@ -204,8 +220,7 @@ def _evm(c: dict, now: datetime, slow: bool, st: dict, dry_run: bool) -> list[qu
         if not dry_run:
             db.set_contract_monitored(c["symbol"], chain, False)  # "tidak terpantau"
         return []
-    if not dry_run:
-        db.set_cursor(chain, addr, str(nxt))
+    _defer_cursor(st, chain, addr, str(nxt), dry_run)
     return out
 
 
@@ -225,8 +240,8 @@ def _sol(c: dict, now: datetime, slow: bool, st: dict, dry_run: bool) -> list[qu
         _warn_once("habis:helius", _period("helius", now),
                    "⚠️ Kuota Helius bulan ini habis: pemantauan koin Solana berhenti sampai awal bulan depan.", dry_run)
         return []
-    if nxt and not dry_run:
-        db.set_cursor("solana", c["address"], nxt)
+    if nxt:
+        _defer_cursor(st, "solana", c["address"], nxt, dry_run)
     return out
 
 
@@ -238,7 +253,7 @@ def _intel(sym: str, s: anomaly.Signal, important: bool, now: datetime) -> Intel
     first = sorted(s.addresses)[0]
     neg = s.kind in EMERGENCY
     return IntelItem(kind="onchain", source="onchain", source_market="CRYPTO",
-                     source_url=f"{EXPLORER.get(chain, EXPLORER['ethereum'])}/{path}/{first}?sinyal={s.kind}&tgl={now:%Y%m%d}",
+                     source_url=f"{EXPLORER.get(chain, EXPLORER['ethereum'])}/{path}/{first}?sinyal={s.kind}&tgl={now.astimezone(WIB):%Y%m%d}",
                      title=f"{sym}: {TITLE[s.kind]}", summary=s.summary, published_at=now, assets=[("CRYPTO", sym)],
                      importance="tinggi" if neg and important else "sedang",
                      direction="negatif" if neg else "positif",
@@ -263,7 +278,7 @@ def _maybe_flash(cands: list[tuple[str, anomaly.Signal]], smart_buyers: dict[str
             break
         n += 1
         db.set_setting("onchain_flash", {"date": today, "n": n})
-        run_flash("CRYPTO", sym, "onchain")
+        run_flash("CRYPTO", sym, "akumulasi on-chain + smart money")
 
 
 def _smart_items(buys: list[tuple[str, str, list[str], float]], now: datetime,
@@ -335,6 +350,7 @@ def run_onchain(now: datetime, *, dry_run: bool = False) -> OnchainResult:
         by_sym.setdefault(c["symbol"], []).append(c)
     res.coins = len(by_sym)
     for sym, lst in sorted(by_sym.items()):
+        st.pop("cursors", None)  # kursor koin sebelumnya yang gagal disimpan tidak terbawa
         try:
             transfers: list[quota.Transfer] = []
             for c in lst:
@@ -353,6 +369,7 @@ def run_onchain(now: datetime, *, dry_run: bool = False) -> OnchainResult:
                 a.value_idr = a.amount * price if price else None
             if acts and not dry_run:
                 res.activities += db.insert_activity([a.row() for a in acts])
+            _commit_cursors(st)  # baru maju setelah aktivitas tersimpan
             hist = [anomaly.Activity.from_row(r) for r in db.activity(sym, now - timedelta(hours=24))]
             seen = {(a.chain, a.tx_hash, a.address) for a in hist}
             allacts = hist + [a for a in acts if (a.chain, a.tx_hash, a.address) not in seen]
