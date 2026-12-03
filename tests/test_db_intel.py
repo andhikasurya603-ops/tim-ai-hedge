@@ -96,3 +96,24 @@ def test_add_tokens_per_provider(conn):
     budget.add_tokens("groq", 5)
     used = conn.execute("select value from settings where key='ai_used'").fetchone()[0]
     assert used["tokens"] == {"gemini": 150, "groq": 5}
+
+
+def test_seed_reputation_and_recent_intel(conn):
+    from hedge.store import db
+
+    conn.execute("truncate source_reputation")
+    db.seed_reputation({"cnbcid": 0.75, "r_wsb": 0.2})
+    conn.execute("update source_reputation set hits = 3 where source = 'cnbcid'")
+    db.seed_reputation({"cnbcid": 0.1, "baru": 0.5})  # tidak menimpa yang ada
+    reps = db.source_reputation()
+    assert reps["cnbcid"] == {"prior": 0.75, "hits": 3, "misses": 0} and "baru" in reps
+
+    a = item("https://idx.co.id/r1")
+    db.upsert_intel([a])
+    got = db.recent_intel(48)
+    assert [g.hash for g in got] == [a.hash] and got[0].id
+    got[0].story_id = "22222222-2222-2222-2222-222222222222"
+    got[0].independent_sources = 3
+    db.update_stories(got)
+    row = conn.execute("select story_id::text, independent_sources from intel_items").fetchone()
+    assert row == ("22222222-2222-2222-2222-222222222222", 3)

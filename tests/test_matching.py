@@ -1,0 +1,72 @@
+from datetime import datetime, timedelta, timezone
+
+from hedge.intel.normalize import IntelItem, assign_stories, group_independent, match_symbols
+
+T = datetime(2026, 12, 3, 10, tzinfo=timezone.utc)
+UNI = {
+    "IDX": {"ADRO": "Alamtri Resources Indonesia Tbk", "PPRI": "Paperocks Indonesia Tbk", "BBCA": "Bank Central Asia Tbk"},
+    "US": {"SOL": "Emeren Group Ltd", "AAPL": "Apple Inc.", "F": "Ford Motor Company"},
+    "CRYPTO": {"SOL": "Solana", "ADRO": "Adroverse", "BTC": "Bitcoin", "ETH": "Ethereum"},
+}
+
+
+def it(title, market=None, summary="", source="s1", t=T, url=None):
+    return IntelItem(kind="berita", source=source, source_market=market, title=title, summary=summary,
+                     published_at=t, source_url=url or f"https://ex.com/{source}/{abs(hash(title))}")
+
+
+def test_adro_in_idx_news_not_matched_to_crypto():
+    assert match_symbols(it("ADRO cetak laba bersih naik 20%", "IDX"), UNI) == [("IDX", "ADRO")]
+
+
+def test_idx_code_in_parentheses():
+    assert match_symbols(it("Direktur Utama Paperocks Indonesia (PPRI) Mundur", "IDX"), UNI) == [("IDX", "PPRI")]
+
+
+def test_sol_needs_context():
+    assert match_symbols(it("SOL naik 10% hari ini", "CRYPTO"), UNI) == []
+    assert match_symbols(it("Solana (SOL) naik 10% hari ini", "CRYPTO"), UNI) == [("CRYPTO", "SOL")]
+    assert match_symbols(it("Traders pile into $SOL", "CRYPTO"), UNI) == [("CRYPTO", "SOL")]
+    # berita crypto yang menyebut SOL tidak dicocokkan ke saham US
+    assert ("US", "SOL") not in match_symbols(it("Solana (SOL) ETF approved", "CRYPTO"), UNI)
+
+
+def test_lowercase_word_not_matched():
+    assert match_symbols(it("Harga sol sepatu naik", "IDX"), UNI) == []
+    assert match_symbols(it("The eth-ics of trading", "CRYPTO"), UNI) == []
+
+
+def test_source_market_first_then_others_only_if_none():
+    # sumber umum (tanpa pasar): cari di semua pasar
+    assert match_symbols(it("Apple Inc. dan Bitcoin melonjak"), UNI) == [("US", "AAPL"), ("CRYPTO", "BTC")]
+    # sumber US yang menyebut Bitcoin dengan nama penuh tetap boleh dicocokkan ke crypto bila tidak ada simbol US
+    assert match_symbols(it("Bitcoin hits record", "US"), UNI) == [("CRYPTO", "BTC")]
+
+
+def test_same_story_five_sources_counted_independent_5():
+    base = "Bank Central Asia (BBCA) umumkan pembagian dividen interim Rp50 per saham"
+    variants = [base, base + ".", "BBCA umumkan pembagian dividen interim Rp50 per saham",
+                "Bank Central Asia (BBCA) Umumkan Pembagian Dividen Interim Rp50/Saham", base.upper()]
+    items = [it(v, "IDX", source=f"src{i}", url=f"https://ex{i}.com/a") for i, v in enumerate(variants)]
+    items.append(it(base, "IDX", source="src0", url="https://ex0.com/b"))  # sumber sama, tidak dihitung dua kali
+    items.append(it("Harga emas dunia turun", "IDX", source="src9", url="https://ex9.com/z"))
+    counts = group_independent(items)
+    assert counts[items[0].hash] == 5
+    assert counts[items[-1].hash] == 1
+
+
+def test_story_older_than_48h_not_grouped():
+    a = it("Bank Central Asia (BBCA) umumkan dividen interim", "IDX", source="a", t=T - timedelta(hours=50))
+    b = it("Bank Central Asia (BBCA) umumkan dividen interim", "IDX", source="b")
+    assert group_independent([a, b])[b.hash] == 1
+
+
+def test_assign_stories_reuses_recent_story_id():
+    old = it("Bank Central Asia (BBCA) umumkan dividen interim Rp50", "IDX", source="a", t=T - timedelta(hours=3))
+    old.story_id = "11111111-1111-1111-1111-111111111111"
+    old.independent_sources = 1
+    new = [it("Bank Central Asia (BBCA) umumkan dividen interim Rp50!", "IDX", source="b"),
+           it("Saham teknologi AS menguat", "US", source="c")]
+    assign_stories(new, recent=[old])
+    assert new[0].story_id == old.story_id and new[0].independent_sources == 2
+    assert new[1].story_id and new[1].story_id != old.story_id and new[1].independent_sources == 1

@@ -241,3 +241,35 @@ def catalysts_between(d1: date, d2: date, keys: set[tuple[str, str]] | None = No
     if keys is not None:
         rows = [r for r in rows if (r["market"], r["symbol"]) in keys]
     return rows
+
+
+def recent_intel(hours: int = 48) -> list:
+    since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
+    out, start = [], 0
+    while True:
+        rows = (client().table("intel_items").select("*").gte("fetched_at", since).order("fetched_at")
+                .range(start, start + 999).execute().data)
+        out += [_item_from_row(r) for r in rows]
+        if len(rows) < 1000:
+            return out
+        start += 1000
+
+
+def update_stories(items: list) -> None:
+    for it in items:
+        if it.id:
+            client().table("intel_items").update({"story_id": it.story_id,
+                                                  "independent_sources": it.independent_sources}).eq("id", it.id).execute()
+
+
+# ---------- reputasi sumber ----------
+
+def seed_reputation(priors: dict[str, float]) -> None:
+    rows = [{"source": s, "prior": p} for s, p in priors.items()]
+    if rows:
+        client().table("source_reputation").upsert(rows, on_conflict="source", ignore_duplicates=True).execute()
+
+
+def source_reputation() -> dict[str, dict]:
+    rows = client().table("source_reputation").select("*").execute().data
+    return {r["source"]: {"prior": float(r["prior"]), "hits": r["hits"], "misses": r["misses"]} for r in rows}

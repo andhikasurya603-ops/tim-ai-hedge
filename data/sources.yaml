@@ -1,0 +1,28 @@
+# Daftar sumber berita & rumor (Fase 2). Semua gratis.
+# id: dipakai sebagai IntelItem.source dan kunci source_reputation.
+# type: rss | reddit | telegram_public | cryptopanic
+# market: IDX | US | CRYPTO (kosong = umum)
+# default_kind: berita | rumor | fakta_resmi (fakta_resmi hanya untuk feed resmi proyek/exchange)
+# prior: reputasi awal 0–1 (dipakai skor kredibilitas rumor)
+sources:
+  # --- media keuangan Indonesia ---
+  - {id: cnbcid, type: rss, url: "https://www.cnbcindonesia.com/market/rss", market: IDX, default_kind: berita, prior: 0.75}
+  - {id: antara_bursa, type: rss, url: "https://www.antaranews.com/rss/ekonomi-bursa.xml", market: IDX, default_kind: berita, prior: 0.75}
+  - {id: idxchannel, type: rss, url: "https://www.idxchannel.com/rss", market: IDX, default_kind: berita, prior: 0.7}
+  - {id: tg_cnbcid, type: telegram_public, name: cnbcindonesia, market: IDX, default_kind: berita, prior: 0.7}
+  # --- media keuangan AS ---
+  - {id: cnbc_us, type: rss, url: "https://www.cnbc.com/id/10000664/device/rss/rss.html", market: US, default_kind: berita, prior: 0.75}
+  - {id: marketwatch, type: rss, url: "https://feeds.content.dowjones.io/public/rss/mw_topstories", market: US, default_kind: berita, prior: 0.75}
+  - {id: investing_stocks, type: rss, url: "https://www.investing.com/rss/news_25.rss", market: US, default_kind: berita, prior: 0.65}
+  # --- media crypto ---
+  - {id: coindesk, type: rss, url: "https://www.coindesk.com/arc/outboundfeeds/rss/", market: CRYPTO, default_kind: berita, prior: 0.7}
+  - {id: cointelegraph, type: rss, url: "https://cointelegraph.com/rss", market: CRYPTO, default_kind: berita, prior: 0.65}
+  - {id: decrypt, type: rss, url: "https://decrypt.co/feed", market: CRYPTO, default_kind: berita, prior: 0.65}
+  - {id: cryptopanic, type: cryptopanic, market: CRYPTO, default_kind: berita, prior: 0.5}
+  # --- spekulasi / rumor (forum & media sosial) ---
+  - {id: tg_watcherguru, type: telegram_public, name: WatcherGuru, market: CRYPTO, default_kind: rumor, prior: 0.4}
+  - {id: r_wallstreetbets, type: reddit, name: wallstreetbets, market: US, default_kind: rumor, prior: 0.2}
+  - {id: r_stocks, type: reddit, name: stocks, market: US, default_kind: rumor, prior: 0.3}
+  - {id: r_cryptocurrency, type: reddit, name: CryptoCurrency, market: CRYPTO, default_kind: rumor, prior: 0.25}
+  - {id: r_cryptomarkets, type: reddit, name: CryptoMarkets, market: CRYPTO, default_kind: rumor, prior: 0.2}
+  - {id: r_indonesia_saham, type: reddit, name: finansial, market: IDX, default_kind: rumor, prior: 0.25}
