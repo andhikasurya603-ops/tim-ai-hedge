@@ -1,0 +1,68 @@
+"""Zona masuk, SL, TP1, TP2, rasio untung:rugi, dan fraksi harga BEI.
+
+Semua angka dihitung dari data candle. Tidak ada input harga dari luar (termasuk dari AI).
+"""
+from __future__ import annotations
+
+import math
+
+import pandas as pd
+
+from hedge.analysis.indicators import atr, resistance
+from hedge.config import MIN_RR, RESISTANCE_LOOKBACK, SL_ATR_MULT, Market, Style, Tier
+from hedge.models import Levels
+
+
+def idx_tick(price: float) -> int:
+    if price < 200:
+        return 1
+    if price < 500:
+        return 2
+    if price < 2000:
+        return 5
+    if price < 5000:
+        return 10
+    return 25
+
+
+def round_price(price: float, market: Market) -> float:
+    if market == "IDX":
+        tick = idx_tick(price)
+        return float(math.floor(price / tick + 1e-9) * tick)
+    if market == "US":
+        return round(price, 2)
+    return float(f"{price:.6g}")
+
+
+def compute_levels(df: pd.DataFrame, market: Market, tier: Tier, style: Style) -> Levels | None:
+    close = float(df["close"].iloc[-1])
+    a = atr(df)
+    if not a or math.isnan(a) or a <= 0:
+        return None
+
+    raw_high = close
+    raw_low = close - 0.25 * a
+    raw_mid = (raw_low + raw_high) / 2
+    raw_sl = raw_mid - SL_ATR_MULT[style] * a
+    raw_r = raw_mid - raw_sl
+    raw_tp1 = raw_mid + raw_r
+    res = resistance(df, RESISTANCE_LOOKBACK[style])
+    raw_tp2 = raw_mid + 3 * raw_r if res is None else res
+
+    entry_high = round_price(raw_high, market)
+    entry_low = round_price(raw_low, market)
+    sl = round_price(raw_sl, market)
+    tp1 = round_price(raw_tp1, market)
+    tp2 = round_price(raw_tp2, market)
+    if sl <= 0:
+        return None
+
+    # R dan rr dihitung dari harga SETELAH pembulatan.
+    entry_mid = (entry_low + entry_high) / 2
+    r = entry_mid - sl
+    if r <= 0 or sl >= entry_low:
+        return None
+    rr = (tp2 - entry_mid) / r
+    if rr < MIN_RR[tier] or tp2 <= tp1:
+        return None
+    return Levels(entry_low=entry_low, entry_high=entry_high, sl=sl, tp1=tp1, tp2=tp2, rr=round(rr, 4), atr=a)
