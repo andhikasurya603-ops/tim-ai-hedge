@@ -120,3 +120,12 @@ Deno.test("gap di bawah SL pada bar pengisian: aktif dan sl di harga open", () =
   assertEquals(events, [{ kind: "aktif", price: 85 }, { kind: "sl", price: 85 }]);
   assertEquals(r.status, "sl");
 });
+
+Deno.test("force_exit delist: aktif ditutup kedaluwarsa di harga terakhir, menunggu jadi tidak terisi", () => {
+  const a = step(active({ force_exit_reason: "delist", last_price: 80 }), null, T0);
+  assertEquals(a.rec.status, "kedaluwarsa");
+  assertEquals(a.events, [{ kind: "kedaluwarsa", price: 80 }]);
+  const m = step(rec({ force_exit_reason: "delist", last_price: 99 }), null, T0);
+  assertEquals(m.rec.status, "tidak_terisi");
+  assertEquals(m.events.map((e) => e.kind), ["tidak_terisi"]);
+});

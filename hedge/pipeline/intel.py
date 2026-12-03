@@ -321,10 +321,8 @@ def _run_intel(now: datetime, *, dry_run: bool) -> IntelRunResult:
 
 
 def _flash(key: tuple[str, str], reason: str) -> None:
-    try:
-        from hedge.pipeline.flash import run_flash  # Fase 3
-    except ImportError:
-        return
+    from hedge.listing.flash import run_flash  # Fase 3; dipanggil hanya bila settings.flash_enabled
+
     run_flash(key[0], key[1], reason)
 
 

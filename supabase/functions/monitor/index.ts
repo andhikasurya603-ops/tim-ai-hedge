@@ -42,8 +42,12 @@ function describe(rec: Rec, ev: LifeEvent, entry: number | null | undefined): st
     case "sl":
       return `🛑 ${s} kena SL di ${p(ev.price)}.`;
     case "kedaluwarsa":
+      if (rec.force_exit_reason === "delist") {
+        return `🚨 ${s} ditutup (kedaluwarsa): koin delist dari semua aplikasimu, harga terakhir ${p(ev.price)}.`;
+      }
       return `⌛ ${s} kedaluwarsa: batas waktu habis, harga ${p(ev.price)}.`;
     case "tidak_terisi":
+      if (rec.force_exit_reason === "delist") return `⌛ ${s} dibatalkan (tidak terisi): koin delist dari semua aplikasimu.`;
       return `⌛ ${s} tidak terisi: harga tidak menyentuh zona masuk sampai batas waktu.`;
   }
 }
@@ -54,6 +58,7 @@ function recState(rec: Rec): RecState {
     tp2: rec.tp2, atr: rec.atr, trail_mult: rec.trail_mult, high_since: rec.high_since,
     stop_current: rec.stop_current, expires_at: rec.expires_at, entry_price: rec.fill_price ?? null,
     fill_price: rec.fill_price, filled_at: rec.filled_at, last_price: rec.last_price,
+    force_exit_reason: rec.force_exit_reason ?? null,
   };
 }
 

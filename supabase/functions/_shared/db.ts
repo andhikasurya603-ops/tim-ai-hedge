@@ -31,6 +31,7 @@ export interface Rec {
   last_price: number | null;
   last_price_at?: string | null;
   status_at?: string;
+  force_exit_reason?: string | null;
 }
 
 export interface Position {

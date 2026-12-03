@@ -38,6 +38,7 @@ export interface RecState {
   fill_price?: number | null;
   filled_at?: string | null;
   last_price?: number | null;
+  force_exit_reason?: string | null; // mis. "delist": ditutup di harga terakhir tanpa menunggu batas waktu
 }
 
 export interface LifeEvent {
@@ -56,8 +57,8 @@ export function step(rec: RecState, bar: Bar | null, now: Date): { rec: RecState
   const events: LifeEvent[] = [];
   if (!isOpen(r.status)) return { rec: r, events };
 
-  // Kedaluwarsa diproses lebih dulu, sebelum TP/SL dari bar yang datang sesudahnya.
-  if (now.getTime() >= new Date(r.expires_at).getTime()) {
+  // Kedaluwarsa (atau tutup paksa, mis. delist) diproses lebih dulu, sebelum TP/SL dari bar sesudahnya.
+  if (r.force_exit_reason || now.getTime() >= new Date(r.expires_at).getTime()) {
     const price = bar?.close ?? r.last_price ?? r.entry_price ?? r.entry_high;
     const kind: EventKind = r.status === "menunggu" ? "tidak_terisi" : "kedaluwarsa";
     r.status = kind;
