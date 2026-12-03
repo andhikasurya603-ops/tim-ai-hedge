@@ -1,0 +1,169 @@
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from hedge.agents import roles
+from hedge.agents.llm import LLMUnavailable
+from hedge.agents.roles import Analyzed, TechView
+from hedge.analysis import macro, scanner
+from hedge.data import prices, universe
+from hedge.models import Asset, Levels
+from hedge.notify import telegram
+from hedge.pipeline import morning
+from hedge.store import db
+from hedge import runlog
+from tests.conftest import make_df
+
+NOW = datetime(2026, 12, 2, 23, 30, tzinfo=timezone.utc)  # Kamis 06.30 WIB
+WIB = ZoneInfo("Asia/Jakarta")
+
+
+class Fake:
+    def __init__(self):
+        self.sent = []
+        self.inserted = []
+        self.settings = {"capital": 10_000_000, "monitor_heartbeat": NOW.isoformat()}
+
+
+@pytest.fixture
+def fake(monkeypatch):
+    f = Fake()
+    idx = [Asset(symbol="BBCA", market="IDX", tier="L1", venues=["aplikasi sekuritas"])]
+    us = [Asset(symbol="NVDA", market="US", tier="L1", venues=["Ajaib"])]
+    cr = [Asset(symbol="BTC", market="CRYPTO", tier="MAJOR", venues=["Tokocrypto"])]
+    monkeypatch.setattr(universe, "idx_universe", lambda cache_loader=None, warnings=None: idx)
+    monkeypatch.setattr(universe, "us_universe", lambda available=None, warnings=None: us)
+    monkeypatch.setattr(universe, "crypto_universe", lambda cl=None, warnings=None: cr)
+
+    def fetch_many(assets, days=400):
+        frames = {a.key: make_df([100.0] * 80) for a in assets if a.market != "CRYPTO"}
+        failed = [a.key for a in assets if a.market == "CRYPTO"]
+        return frames, failed
+
+    monkeypatch.setattr(prices, "fetch_many", fetch_many)
+    monkeypatch.setattr(prices, "price_source", lambda a: "Yahoo Finance (delay ±15 mnt)")
+    monkeypatch.setattr(scanner, "shortlist", lambda assets, frames, open_keys: [(a, 0.9) for a in assets
+                                                                                   if a.key in frames])
+    monkeypatch.setattr(macro, "snapshot", lambda: {"fx_to_idr": 16000.0})
+    monkeypatch.setattr(roles, "macro_view", lambda snap: roles.MacroView(stance="normal", notes="ok"))
+    f.conviction = {"BBCA": 8, "NVDA": 4}
+
+    def analyze(market, stance, cands, macro_notes=""):
+        out = []
+        for a, _ in cands:
+            lv = Levels(entry_low=95, entry_high=100, sl=90, tp1=107.5, tp2=125, rr=3.0, atr=5)
+            out.append(Analyzed(asset=a, style="swing", levels=lv, conviction=f.conviction.get(a.symbol, 7),
+                                thesis="t", bull="b", bear="r",
+                                tech=TechView(symbol=a.symbol, style="swing", quality=8, notes=""), fund=None))
+        return out
+
+    monkeypatch.setattr(roles, "analyze_market", analyze)
+    monkeypatch.setattr(db, "get_setting", lambda k: f.settings.get(k))
+    monkeypatch.setattr(db, "set_setting", lambda k, v: f.settings.__setitem__(k, v))
+    monkeypatch.setattr(db, "save_assets", lambda assets: None)
+    monkeypatch.setattr(db, "load_assets", lambda market: [])
+    monkeypatch.setattr(db, "open_keys", lambda: set())
+    monkeypatch.setattr(db, "micin_exposure", lambda source: 0.0)
+    monkeypatch.setattr(db, "sim_equity", lambda: 10_000_000.0)
+    monkeypatch.setattr(db, "snapshot_equity", lambda day: None)
+
+    def insert(pick, sizing, *, fx_at_entry, expires_at, price_source):
+        f.inserted.append((pick, sizing, fx_at_entry, expires_at))
+        return "id"
+
+    monkeypatch.setattr(db, "insert_recommendation", insert)
+    monkeypatch.setattr(telegram, "send", lambda text, **k: f.sent.append(text))
+    return f
+
+
+def test_one_market_data_down_others_still_reported(fake):
+    text = morning.run_morning(NOW)
+    assert "BBCA" in text
+    assert "Crypto: data gagal" in text
+    assert fake.sent and fake.sent[-1] == text
+
+
+def test_llm_unavailable_sends_no_pick_report(fake, monkeypatch):
+    def down(*a, **k):
+        raise LLMUnavailable("kuota habis")
+
+    monkeypatch.setattr(roles, "macro_view", down)
+    text = morning.run_morning(NOW)
+    assert "Analisis AI tidak tersedia" in text
+    assert "kuota habis" in text
+    assert fake.inserted == []
+
+
+def test_conviction_below_5_dropped(fake):
+    text = morning.run_morning(NOW)
+    syms = [p.asset.symbol for p, *_ in fake.inserted]
+    assert syms == ["BBCA"]
+    assert "NVDA" not in text
+
+
+def test_us_pick_sized_with_fx(fake):
+    fake.conviction["NVDA"] = 8
+    morning.run_morning(NOW)
+    nvda = next(x for x in fake.inserted if x[0].asset.symbol == "NVDA")
+    assert nvda[2] == 16000.0
+    assert nvda[1].value <= 0.2 * 10_000_000 + 1e-6
+
+
+def test_shortlist_saved_to_settings(fake):
+    morning.run_morning(NOW)
+    assert ["IDX", "BBCA"] in fake.settings["shortlist_today"]
+
+
+def test_dry_run_no_send_no_db_write(fake, monkeypatch):
+    def forbidden(*a, **k):
+        raise AssertionError("tulis DB saat dry run")
+
+    monkeypatch.setattr(db, "set_setting", forbidden)
+    monkeypatch.setattr(db, "save_assets", forbidden)
+    text = morning.run_morning(NOW, dry_run=True)
+    assert "BBCA" in text
+    assert fake.sent == [] and fake.inserted == []
+
+
+def test_stale_monitor_heartbeat_warns(fake):
+    fake.settings["monitor_heartbeat"] = "2026-12-02T20:00:00+00:00"
+    morning.run_morning(NOW)
+    assert any("Monitor harga mati" in s for s in fake.sent)
+
+
+def test_guard_sends_telegram_on_exception(monkeypatch):
+    sent, finished = [], []
+    monkeypatch.setattr(db, "run_start", lambda job: 7)
+    monkeypatch.setattr(db, "run_finish", lambda rid, ok, error=None: finished.append((rid, ok, error)))
+    monkeypatch.setattr(telegram, "send", lambda text, **k: sent.append(text))
+    with pytest.raises(ValueError):
+        with runlog.guard("morning"):
+            raise ValueError("data <rusak>")
+    assert sent == ["⚠️ Job morning gagal: data &lt;rusak&gt;"]
+    assert finished == [(7, False, "ValueError: data <rusak>")]
+
+
+def test_guard_ok_marks_run(monkeypatch):
+    finished = []
+    monkeypatch.setattr(db, "run_start", lambda job: 3)
+    monkeypatch.setattr(db, "run_finish", lambda rid, ok, error=None: finished.append((rid, ok)))
+    with runlog.guard("morning"):
+        pass
+    assert finished == [(3, True)]
+
+
+def test_expires_at_swing_10_trading_days():
+    exp = morning.expires_at("swing", "IDX", NOW)
+    local = exp.astimezone(WIB)
+    assert local.date().isoformat() == "2026-12-17"  # Kamis 3 Des + 10 hari bursa
+    assert (local.hour, local.minute) == (16, 15)
+
+
+def test_expires_at_other_styles():
+    assert morning.expires_at("harian", "CRYPTO", NOW) == NOW.replace(day=3)
+    harian_idx = morning.expires_at("harian", "IDX", NOW).astimezone(WIB)
+    assert harian_idx.date().isoformat() == "2026-12-03" and harian_idx.hour == 16
+    assert (morning.expires_at("investasi", "US", NOW) - NOW).days == 90
+    harian_us = morning.expires_at("harian", "US", NOW).astimezone(ZoneInfo("America/New_York"))
+    assert harian_us.date().isoformat() == "2026-12-03" and harian_us.hour == 16
