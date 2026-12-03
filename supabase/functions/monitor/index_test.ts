@@ -1,0 +1,156 @@
+import { assert, assertEquals } from "jsr:@std/assert@1";
+import type { Bar } from "../_shared/lifecycle.ts";
+import type { Db, Position, Rec } from "../_shared/db.ts";
+import { runMonitor } from "./index.ts";
+
+const MON_10_WIB = new Date("2026-12-07T03:00:00Z");
+const SAT_10_WIB = new Date("2026-12-05T03:00:00Z");
+
+function rec(over: Partial<Rec> = {}): Rec {
+  return {
+    id: "r1", market: "IDX", symbol: "BBCA", tier: "L1", style: "swing", quote_ccy: "IDR", fx_at_entry: 1,
+    entry_low: 9400, entry_high: 9500, sl: 9000, tp1: 9900, tp2: 10700, rr: 3, atr: 200, trail_mult: 1.5,
+    conviction: 8, status: "menunggu", expires_at: "2026-12-20T09:15:00Z", high_since: 9500, stop_current: 9000,
+    last_checked_at: "2026-12-07T02:59:00Z", created_at: "2026-12-06T23:30:00Z", entry_price: null,
+    fill_price: null, filled_at: null, last_price: null, ...over,
+  };
+}
+
+class FakeDb implements Db {
+  recs: Rec[] = [];
+  positions: Position[] = [];
+  events: Record<string, unknown>[] = [];
+  settings: Record<string, unknown> = { sim_capital: 10_000_000 };
+  morningOk = true;
+  async openRecs() { return this.recs.filter((r) => ["menunggu", "aktif", "tp1"].includes(r.status)); }
+  async openPositions() { return this.positions.filter((p) => p.status !== "ditutup"); }
+  async recsByIds(ids: string[]) { return this.recs.filter((r) => ids.includes(r.id)); }
+  async updateRec(id: string, patch: Partial<Rec>) {
+    const r = this.recs.find((x) => x.id === id)!;
+    Object.assign(r, patch);
+  }
+  async insertPosition(row: Partial<Position>) {
+    const id = `p${this.positions.length + 1}`;
+    this.positions.push({ id, ...row } as Position);
+    return id;
+  }
+  async updatePosition(id: string, patch: Partial<Position>) {
+    Object.assign(this.positions.find((x) => x.id === id)!, patch);
+  }
+  async insertEvent(row: Record<string, unknown>) { this.events.push(row); }
+  async getSetting(key: string) { return this.settings[key] ?? null; }
+  async setSetting(key: string, value: unknown) { this.settings[key] = value; }
+  async morningOkSince(_since: Date) { return this.morningOk; }
+  async simEquity() { return 10_000_000; }
+  async micinExposure(_source: string) { return 0; }
+}
+
+function deps(db: FakeDb, bars: Record<string, Bar | Error | null>, now: Date) {
+  const sent: string[] = [];
+  const fetched: string[] = [];
+  return {
+    sent, fetched,
+    d: {
+      db, now,
+      send: async (t: string) => { sent.push(t); },
+      fetchBar: async (symbol: string, market: string) => {
+        fetched.push(`${market}:${symbol}`);
+        const b = bars[`${market}:${symbol}`];
+        if (b instanceof Error) throw b;
+        return b ?? null;
+      },
+    },
+  };
+}
+
+Deno.test("monitor melewati pasar tutup", async () => {
+  const db = new FakeDb();
+  db.recs = [rec()];
+  const x = deps(db, { "IDX:BBCA": { open: 9500, high: 9500, low: 9400, close: 9450 } }, SAT_10_WIB);
+  await runMonitor(x.d);
+  assertEquals(x.fetched, []);
+  assertEquals(db.recs[0].status, "menunggu");
+});
+
+Deno.test("error satu simbol tidak menghentikan simbol lain", async () => {
+  const db = new FakeDb();
+  db.recs = [rec({ id: "a", symbol: "GOTO" }), rec({ id: "b", symbol: "BBCA" })];
+  const x = deps(db, { "IDX:GOTO": new Error("yahoo down"), "IDX:BBCA": { open: 9500, high: 9550, low: 9450, close: 9500 } },
+    MON_10_WIB);
+  await runMonitor(x.d);
+  assertEquals(db.recs.find((r) => r.id === "b")!.status, "aktif");
+  assert(x.sent.some((t) => t.includes("BBCA")));
+});
+
+Deno.test("peringatan laporan pagi hilang hanya sekali per hari", async () => {
+  const db = new FakeDb();
+  db.morningOk = false;
+  const at = new Date("2026-12-07T01:05:00Z"); // 08.05 WIB
+  const x = deps(db, {}, at);
+  await runMonitor(x.d);
+  await runMonitor({ ...x.d, now: new Date("2026-12-07T01:06:00Z") });
+  assertEquals(x.sent.filter((t) => t.includes("Laporan pagi belum terkirim")).length, 1);
+});
+
+Deno.test("sebelum 08.00 WIB tidak ada peringatan laporan pagi", async () => {
+  const db = new FakeDb();
+  db.morningOk = false;
+  const x = deps(db, {}, new Date("2026-12-07T00:30:00Z"));
+  await runMonitor(x.d);
+  assertEquals(x.sent.length, 0);
+});
+
+Deno.test("rekomendasi harian IDX kedaluwarsa walau pasar tutup", async () => {
+  const db = new FakeDb();
+  db.recs = [rec({ style: "harian", status: "aktif", entry_price: 9500, fill_price: 9500, last_price: 9480,
+    expires_at: "2026-12-04T09:15:00Z" })];
+  const x = deps(db, {}, SAT_10_WIB);
+  await runMonitor(x.d);
+  assertEquals(db.recs[0].status, "kedaluwarsa");
+  assertEquals(x.fetched, []);
+  assert(x.sent.some((t) => t.includes("kedaluwarsa") || t.includes("Kedaluwarsa")));
+});
+
+Deno.test("alert rekomendasi dibungkam bila ada posisi user", async () => {
+  const db = new FakeDb();
+  db.recs = [rec({ status: "aktif", entry_price: 9500, fill_price: 9500 })];
+  db.positions = [{
+    id: "u1", source: "user", rec_id: "r1", symbol: "BBCA", market: "IDX", tier: "L1", qty: 100, qty_open: 100,
+    entry_price: 9450, quote_ccy: "IDR", fx_at_entry: 1, status: "aktif", stop_current: null, high_since: null,
+    tp1_hit: false, alert_status: null, realized_pnl: 0, last_price: null, opened_at: "2026-12-07T02:00:00Z",
+  } as Position];
+  const x = deps(db, { "IDX:BBCA": { open: 9100, high: 9100, low: 8900, close: 8950 } }, MON_10_WIB);
+  await runMonitor(x.d);
+  assertEquals(db.recs[0].status, "sl");
+  assertEquals(x.sent.length, 1);
+  assert(x.sent[0].includes("Posisimu"), x.sent[0]);
+  assertEquals(db.positions[0].qty_open, 100);
+});
+
+Deno.test("posisi simulasi dibuat saat aktif dan tidak memicu alert", async () => {
+  const db = new FakeDb();
+  db.recs = [rec()];
+  const x = deps(db, { "IDX:BBCA": { open: 9500, high: 9550, low: 9450, close: 9500 } }, MON_10_WIB);
+  await runMonitor(x.d);
+  const sim = db.positions.filter((p) => p.source === "sim");
+  assertEquals(sim.length, 1);
+  assertEquals(sim[0].entry_price, 9500);
+  assert(sim[0].qty > 0 && sim[0].qty % 100 === 0);
+  assertEquals(x.sent.length, 1); // hanya alert rekomendasi
+  // bar berikut: SL → posisi sim ditutup tanpa alert tambahan selain rekomendasi
+  const x2 = deps(db, { "IDX:BBCA": { open: 8950, high: 8950, low: 8900, close: 8920 } },
+    new Date("2026-12-07T03:01:00Z"));
+  await runMonitor(x2.d);
+  assertEquals(sim[0].status, "ditutup");
+  assert(sim[0].realized_pnl < 0);
+  assertEquals(x2.sent.length, 1);
+});
+
+Deno.test("heartbeat ditulis tiap panggilan", async () => {
+  const db = new FakeDb();
+  const x = deps(db, {}, MON_10_WIB);
+  await runMonitor(x.d);
+  assertEquals(db.settings.monitor_heartbeat, MON_10_WIB.toISOString());
+  await runMonitor({ ...x.d, now: new Date("2026-12-07T03:01:00Z") });
+  assertEquals(db.settings.monitor_heartbeat, "2026-12-07T03:01:00.000Z");
+});

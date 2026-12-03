@@ -1,0 +1,230 @@
+// Edge Function `monitor`: dipanggil pg_cron tiap menit.
+// Siklus rekomendasi, alert harga (Telegram), posisi simulasi, posisi user, cek laporan pagi, heartbeat.
+import type { Db, Position, Rec } from "../_shared/db.ts";
+import { type Bar, type LifeEvent, type RecState, type Status, step } from "../_shared/lifecycle.ts";
+import { isOpen, type Market, wibDate, wibHour, wibMidnight } from "../_shared/markethours.ts";
+import { applyMicinCap, sizePosition } from "../_shared/sizing.ts";
+import { esc, fmtPrice } from "../_shared/telegram.ts";
+
+export interface MonitorDeps {
+  db: Db;
+  now: Date;
+  send(text: string): Promise<void>;
+  fetchBar(symbol: string, market: Market, since: Date): Promise<Bar | null>;
+}
+
+const MARKET_NAME: Record<Market, string> = { IDX: "Saham Indo", US: "Saham US", CRYPTO: "Crypto" };
+const FINAL_SIM = new Set(["tp2", "trailing", "sl", "kedaluwarsa"]);
+
+function describe(rec: Rec, ev: LifeEvent, entry: number | null | undefined): string {
+  const p = (x: number) => fmtPrice(x, rec.quote_ccy);
+  const s = `<b>${esc(rec.symbol)}</b> (${MARKET_NAME[rec.market]})`;
+  switch (ev.kind) {
+    case "aktif":
+      return `🟢 ${s} masuk zona beli di ${p(ev.price)}. TP1 ${p(rec.tp1)} · TP2 ${p(rec.tp2)} · SL ${p(rec.sl)}`;
+    case "tp1":
+      return `🎯 ${s} kena TP1 di ${p(ev.price)}: ambil sebagian, geser SL ke harga modal${
+        entry ? ` (${p(entry)})` : ""}. TP2 ${p(rec.tp2)}`;
+    case "tp2":
+      return `🏁 ${s} kena TP2 di ${p(ev.price)}. Selesai.`;
+    case "trailing":
+      return `🔒 ${s} kena trailing stop di ${p(ev.price)}.`;
+    case "sl":
+      return `🛑 ${s} kena SL di ${p(ev.price)}.`;
+    case "kedaluwarsa":
+      return `⌛ ${s} kedaluwarsa: batas waktu habis, harga ${p(ev.price)}.`;
+    case "tidak_terisi":
+      return `⌛ ${s} tidak terisi: harga tidak menyentuh zona masuk sampai batas waktu.`;
+  }
+}
+
+function recState(rec: Rec): RecState {
+  return {
+    status: rec.status, entry_low: rec.entry_low, entry_high: rec.entry_high, sl: rec.sl, tp1: rec.tp1,
+    tp2: rec.tp2, atr: rec.atr, trail_mult: rec.trail_mult, high_since: rec.high_since,
+    stop_current: rec.stop_current, expires_at: rec.expires_at, entry_price: rec.fill_price ?? null,
+    fill_price: rec.fill_price, filled_at: rec.filled_at, last_price: rec.last_price,
+  };
+}
+
+export async function runMonitor(d: MonitorDeps): Promise<{ errors: string[] }> {
+  const { db, now } = d;
+  const nowIso = now.toISOString();
+  await db.setSetting("monitor_heartbeat", nowIso);
+  const errors: string[] = [];
+
+  const recs = await db.openRecs();
+  const positions = await db.openPositions();
+  const userPos = positions.filter((p) => p.source === "user");
+  const simPos = positions.filter((p) => p.source === "sim");
+  const silenced = new Set(userPos.map((p) => p.rec_id).filter(Boolean));
+
+  const bars = new Map<string, Promise<Bar | null>>();
+  const getBar = (market: Market, symbol: string, since: Date) => {
+    const key = `${market}:${symbol}:${Math.floor(since.getTime() / 60_000)}`;
+    if (!bars.has(key)) bars.set(key, d.fetchBar(symbol, market, since));
+    return bars.get(key)!;
+  };
+  const safeBar = async (market: Market, symbol: string, since: Date): Promise<Bar | null> => {
+    try {
+      return await getBar(market, symbol, since);
+    } catch (e) {
+      errors.push(`${market}:${symbol}: ${(e as Error).message}`);
+      console.warn("harga gagal", market, symbol, (e as Error).message);
+      return null;
+    }
+  };
+
+  // ---------- rekomendasi + posisi simulasi ----------
+  for (const rec of recs) {
+    try {
+      const open = isOpen(rec.market, now);
+      const bar = open ? await safeBar(rec.market, rec.symbol, new Date(rec.last_checked_at ?? rec.created_at)) : null;
+      const res = step(recState(rec), bar, now);
+      const ns = res.rec;
+      const patch: Partial<Rec> = {
+        status: ns.status, high_since: ns.high_since, stop_current: ns.stop_current, fill_price: ns.fill_price ?? null,
+        filled_at: ns.filled_at ?? null,
+      };
+      if (ns.status !== rec.status) patch.status_at = nowIso;
+      if (bar) Object.assign(patch, { last_checked_at: nowIso, last_price: bar.close, last_price_at: nowIso });
+      await db.updateRec(rec.id, patch);
+      Object.assign(rec, patch);
+
+      for (const ev of res.events) {
+        const msg = describe(rec, ev, ns.entry_price);
+        await db.insertEvent({ rec_id: rec.id, kind: ev.kind, price: ev.price, at: nowIso, message: msg });
+        if (!silenced.has(rec.id)) await d.send(msg);
+        await simOnEvent(db, rec, ev, simPos, nowIso);
+      }
+      if (bar) {
+        for (const p of simPos.filter((x) => x.rec_id === rec.id && x.status !== "ditutup")) {
+          await db.updatePosition(p.id, { last_price: bar.close, last_price_at: nowIso, last_checked_at: nowIso });
+        }
+      }
+    } catch (e) {
+      errors.push(`${rec.market}:${rec.symbol}: ${(e as Error).message}`);
+      console.error("rekomendasi gagal diproses", rec.symbol, e);
+    }
+  }
+
+  // ---------- posisi user (alert saja; qty_open tidak pernah diubah) ----------
+  const known = new Map(recs.map((r) => [r.id, r]));
+  const missing = [...new Set(userPos.map((p) => p.rec_id).filter((id): id is string => !!id && !known.has(id)))];
+  for (const r of await db.recsByIds(missing)) known.set(r.id, r);
+  for (const pos of userPos) {
+    const rec = pos.rec_id ? known.get(pos.rec_id) : undefined;
+    if (!rec) continue;
+    try {
+      const open = isOpen(pos.market, now);
+      const bar = open
+        ? await safeBar(pos.market, pos.symbol, new Date(pos.last_checked_at ?? rec.last_checked_at ?? pos.opened_at))
+        : null;
+      const state: RecState = {
+        ...recState(rec),
+        status: (pos.alert_status ?? (pos.tp1_hit ? "tp1" : "aktif")) as Status,
+        entry_price: pos.entry_price,
+        stop_current: pos.stop_current ?? rec.sl,
+        high_since: pos.high_since ?? pos.entry_price,
+        last_price: pos.last_price,
+      };
+      const res = step(state, bar, now);
+      const patch: Partial<Position> = {
+        alert_status: res.rec.status, stop_current: res.rec.stop_current, high_since: res.rec.high_since,
+      };
+      if (res.events.some((e) => e.kind === "tp1")) patch.tp1_hit = true;
+      if (bar) Object.assign(patch, { last_price: bar.close, last_price_at: nowIso, last_checked_at: nowIso });
+      await db.updatePosition(pos.id, patch);
+      for (const ev of res.events) {
+        const msg = `📍 Posisimu (beli ${fmtPrice(pos.entry_price, rec.quote_ccy)}): ${describe(rec, ev, pos.entry_price)}`;
+        await db.insertEvent({ position_id: pos.id, rec_id: rec.id, kind: ev.kind, price: ev.price, at: nowIso, message: msg });
+        await d.send(msg);
+      }
+    } catch (e) {
+      errors.push(`posisi ${pos.symbol}: ${(e as Error).message}`);
+      console.error("posisi user gagal diproses", pos.symbol, e);
+    }
+  }
+
+  // ---------- laporan pagi hilang (sekali per hari, mulai 08.00 WIB) ----------
+  if (wibHour(now) >= 8) {
+    const today = wibDate(now);
+    if ((await db.getSetting("last_missing_morning_alert")) !== today) {
+      if (!(await db.morningOkSince(wibMidnight(now)))) {
+        await d.send("⚠️ Laporan pagi belum terkirim hari ini. Cek GitHub Actions workflow morning (lihat runbook).");
+        await db.setSetting("last_missing_morning_alert", today);
+      }
+    }
+  }
+  return { errors };
+}
+
+async function simOnEvent(db: Db, rec: Rec, ev: LifeEvent, simPos: Position[], nowIso: string): Promise<void> {
+  const fx = rec.fx_at_entry ?? 1;
+  let pos = simPos.find((p) => p.rec_id === rec.id && p.status !== "ditutup");
+  if (ev.kind === "aktif") {
+    if (pos || ev.price <= rec.sl) return;
+    const equity = await db.simEquity();
+    let s = sizePosition(equity, rec.market, rec.tier, rec.conviction, ev.price, rec.sl, fx);
+    if (rec.tier === "MICIN") s = applyMicinCap([s], ["MICIN"], equity, await db.micinExposure("sim"))[0];
+    if (s.units <= 0) return;
+    const row: Partial<Position> = {
+      source: "sim", rec_id: rec.id, symbol: rec.symbol, market: rec.market, tier: rec.tier, qty: s.units,
+      qty_open: s.units, entry_price: ev.price, quote_ccy: rec.quote_ccy, fx_at_entry: fx, status: "aktif",
+      stop_current: rec.sl, high_since: ev.price, tp1_hit: false, realized_pnl: 0, last_price: ev.price,
+      opened_at: nowIso,
+    };
+    const id = await db.insertPosition(row);
+    simPos.push({ id, ...row } as Position);
+    return;
+  }
+  if (!pos) return;
+  if (ev.kind === "tp1") {
+    const half = rec.market === "IDX" ? Math.floor(pos.qty_open / 200) * 100 : pos.qty_open / 2;
+    const patch: Partial<Position> = {
+      status: "tp1", tp1_hit: true, qty_open: pos.qty_open - half,
+      realized_pnl: pos.realized_pnl + half * (ev.price - pos.entry_price) * fx,
+    };
+    await db.updatePosition(pos.id, patch);
+    pos = Object.assign(pos, patch);
+  } else if (FINAL_SIM.has(ev.kind)) {
+    const patch: Partial<Position> = {
+      status: "ditutup", closed_at: nowIso, qty_open: 0, last_price: ev.price,
+      realized_pnl: pos.realized_pnl + pos.qty_open * (ev.price - pos.entry_price) * fx,
+    };
+    await db.updatePosition(pos.id, patch);
+    Object.assign(pos, patch);
+  }
+}
+
+// ---------- handler HTTP ----------
+if (import.meta.main) {
+  Deno.serve(async (req) => {
+    const secret = Deno.env.get("MONITOR_SECRET");
+    if (!secret || req.headers.get("Authorization") !== `Bearer ${secret}`) {
+      return new Response("unauthorized", { status: 401 });
+    }
+    const { createSupabaseDb } = await import("../_shared/db.ts");
+    const { fetchBar } = await import("../_shared/prices.ts");
+    const { sendTelegram } = await import("../_shared/telegram.ts");
+    const db = await createSupabaseDb();
+    const now = new Date();
+    try {
+      const { errors } = await runMonitor({ db, now, send: (t) => sendTelegram(t), fetchBar: (s, m, since) => fetchBar(s, m, since) });
+      return Response.json({ ok: true, errors: errors.length });
+    } catch (e) {
+      const msg = (e as Error).message ?? String(e);
+      console.error("monitor gagal", e);
+      try {
+        const last = await db.getSetting("last_monitor_error_alert");
+        if (!last || now.getTime() - new Date(String(last)).getTime() > 3600_000) {
+          await sendTelegram(`⚠️ Monitor harga error: ${esc(msg)}`);
+          await db.setSetting("last_monitor_error_alert", now.toISOString());
+        }
+      } catch (e2) {
+        console.error("notifikasi error monitor gagal", e2);
+      }
+      return Response.json({ ok: false }, { status: 500 });
+    }
+  });
+}

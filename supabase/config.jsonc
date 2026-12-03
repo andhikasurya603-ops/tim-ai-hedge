@@ -158,10 +158,10 @@
     // Store analytical data in S3 for running ETL jobs over Iceberg Catalog
     // This feature is only available on the hosted platform.
     // Edge Functions. `bot` dipanggil webhook Telegram (tanpa JWT, dilindungi secret_token);
-  // `monitor` dipanggil pg_cron dengan service key.
+  // `monitor` dipanggil pg_cron dengan header Bearer MONITOR_SECRET (dari Vault).
   "functions": {
     "bot": { "verify_jwt": false },
-    "monitor": { "verify_jwt": true }
+    "monitor": { "verify_jwt": false }
   },
 
   "analytics": {
