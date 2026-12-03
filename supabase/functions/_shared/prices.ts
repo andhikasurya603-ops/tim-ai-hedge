@@ -74,7 +74,8 @@ async function tokoCandles(f: FetchFn, base: string, since: Date): Promise<Candl
 }
 
 async function gateCandles(f: FetchFn, base: string, since: Date): Promise<Candle[] | null> {
-  const from = Math.floor(since.getTime() / 1000) - 60;
+  // Gate maks 1000 titik per permintaan: jendela dibatasi ±16 jam terakhir.
+  const from = Math.max(Math.floor(since.getTime() / 1000) - 60, Math.floor(Date.now() / 1000) - 990 * 60);
   // deno-lint-ignore no-explicit-any
   const rows: any = await getJson(f,
     `https://api.gateio.ws/api/v4/spot/candlesticks?currency_pair=${base}_USDT&interval=1m&from=${from}&to=${Math.floor(Date.now() / 1000)}`);
