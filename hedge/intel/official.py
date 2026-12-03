@@ -72,6 +72,25 @@ class _DbState:
         db.run_finish(db.run_start(job), ok, error)
 
 
+class ReadOnlyState:
+    """Untuk dry run: membaca status asli, tapi tidak menulis, tidak mencatat runs, dan tidak mengirim Telegram."""
+
+    def __init__(self, inner: StateBackend):
+        self.inner = inner
+
+    def get(self, key: str) -> Any:
+        return self.inner.get(key)
+
+    def set(self, key: str, value: Any) -> None:
+        log.info("Dry run: status %s tidak disimpan", key)
+
+    def send(self, text: str) -> None:
+        log.info("Dry run: peringatan tidak dikirim")
+
+    def run(self, job: str, ok: bool, error: str | None) -> None:
+        pass
+
+
 STATE: StateBackend = _DbState()
 
 

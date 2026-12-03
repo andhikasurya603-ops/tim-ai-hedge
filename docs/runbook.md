@@ -68,6 +68,7 @@ Jangan pernah menempel kunci API ke kode, commit, atau chat. Kunci hanya masuk k
 2. Push kode ini ke branch `main`.
 3. *Settings → Secrets and variables → Actions → Secrets*, tambahkan:
    `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, `GEMINI_API_KEY`, `GROQ_API_KEY`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`.
+   Fase 2 menambah: `SEC_USER_AGENT`, `REDDIT_CLIENT_ID`, `REDDIT_CLIENT_SECRET`, `CRYPTOPANIC_TOKEN` (opsional), `IDX_RELAY_URLS`, `IDX_RELAY_SECRET` (lihat A.6).
 4. Tab *Variables* (opsional): `GEMINI_MODEL`, `GROQ_MODEL`.
 5. *Settings → Actions → General → Workflow permissions*: pilih **Read and write** (dipakai workflow `keepalive`).
 
@@ -76,6 +77,37 @@ Jangan pernah menempel kunci API ke kode, commit, atau chat. Kunci hanya masuk k
 1. <https://github.com/settings/personal-access-tokens/new> (Fine-grained).
 2. *Repository access*: hanya repo ini. *Permissions → Repository → Actions*: **Read and write**. Lainnya biarkan.
 3. Salin token → `npx supabase secrets set GITHUB_TOKEN=<token> GITHUB_REPO=<pemilik>/<repo>`.
+
+### 6. Akun tambahan Fase 2 (intel & tesis)
+
+Semua gratis, tanpa kartu. Tambahkan sebagai **GitHub Secrets** (A.4.3).
+
+1. **SEC EDGAR** (`SEC_USER_AGENT`): tidak perlu daftar. SEC hanya meminta identitas di header.
+   Isi dengan nama dan email, mis. `Andhika Hedge andhika@contoh.com`. Wajib ada tanda `@`; tanpa ini kolektor SEC dilewati.
+2. **Reddit** (`REDDIT_CLIENT_ID`, `REDDIT_CLIENT_SECRET`):
+   1. Masuk Reddit → buka <https://www.reddit.com/prefs/apps> → *create another app*.
+   2. Nama bebas, pilih tipe **script**, *redirect uri* isi `http://localhost:8080`.
+   3. Kode di bawah nama app = `REDDIT_CLIENT_ID`. Nilai *secret* = `REDDIT_CLIENT_SECRET`.
+   Tanpa kunci ini, sumber Reddit dilewati (tercatat di log, tidak mengganggu sumber lain).
+3. **CryptoPanic** (opsional, `CRYPTOPANIC_TOKEN`): daftar di <https://cryptopanic.com/developers/api/> → salin *auth token*. Tanpa token, sumber ini dilewati.
+4. **Relai BEI** (`IDX_RELAY_SECRET`, `IDX_RELAY_URLS`): situs BEI kadang memblokir IP runner GitHub. Relai meneruskan permintaan hanya ke domain BEI.
+   1. Buat kata sandi acak (cara A.1.5). Ini `IDX_RELAY_SECRET`.
+   2. Relai pertama (Supabase):
+      ```
+      npx supabase secrets set IDX_RELAY_SECRET=<rahasia>
+      npx supabase functions deploy idx-relay --no-verify-jwt
+      ```
+      URL-nya: `https://<ref>.supabase.co/functions/v1/idx-relay`.
+   3. Relai kedua (opsional, Cloudflare Workers gratis): dashboard Cloudflare → *Workers & Pages* → *Create Worker* → tempel isi `relay/cloudflare-worker.js` → *Deploy*. *Settings → Variables* → tambah secret `IDX_RELAY_SECRET` (nilai sama).
+   4. GitHub Secret `IDX_RELAY_URLS` = daftar URL relai dipisah koma, mis. `https://<ref>.supabase.co/functions/v1/idx-relay,https://nama.akun.workers.dev`.
+5. Terapkan skema baru dan deploy ulang fungsi yang berubah:
+   ```
+   npx supabase db push
+   npx supabase functions deploy bot --no-verify-jwt
+   npx supabase functions deploy monitor --no-verify-jwt
+   ```
+   Skema `0003_intel.sql` menambah tabel intel, tesis, katalis, reputasi sumber, cache tokenomics, dan kuota AI harian.
+6. Workflow baru otomatis aktif setelah di-push ke `main`: `intel` (tiap 30 menit) dan `evening` (16.30 WIB hari kerja = ringkasan sore, 20.00 WIB tiap hari = briefing malam).
 
 ## B. Uji asap
 
@@ -88,7 +120,14 @@ Jangan pernah menempel kunci API ke kode, commit, atau chat. Kunci hanya masuk k
 2. GitHub → *Actions → morning → Run workflow*. Pesan laporan pagi masuk Telegram.
 3. Di Telegram: `/modal 10jt`, `/cek BBCA`, `/cek SOL` (harus bertanya pasar), `/cek BTC crypto`,
    `/beli BBCA 9.500 1lot`, `/posisi`, `/jual BBCA 9.600`.
-4. Satu jam pasar buka: tabel `events` terisi kalau ada level tersentuh, `settings.monitor_heartbeat` selalu baru, log fungsi `monitor` bersih.
+4. **Fase 2** (lokal, kering; tidak mengirim Telegram dan tidak menulis status kolektor):
+   ```
+   .venv\Scripts\python scripts\smoke.py --dry-run --phase 2
+   ```
+   Harus tercetak `intel: N item baru dari ≥3 sumber`, satu ringkasan sore (hari bursa terakhir), dan briefing malam.
+   Lalu di GitHub: *Actions → intel → Run workflow* dan *Actions → evening → Run workflow* (pilih `sore`/`malam`).
+   Di Telegram: `/cek BBCA` dan `/cek ETH crypto` harus memuat seksi Berita & keterbukaan informasi, Rumor, Katalis, Tesis (dan Tokenomics untuk crypto). `/tesis BBCA` menampilkan tesis tersimpan.
+5. Satu jam pasar buka: tabel `events` terisi kalau ada level tersentuh, `settings.monitor_heartbeat` selalu baru, log fungsi `monitor` bersih.
 
 ## C. Pemeriksaan rutin
 
@@ -106,6 +145,11 @@ where status in ('menunggu','aktif','tp1') order by created_at desc;
 select value from settings where key = 'monitor_heartbeat';
 -- riwayat pg_cron
 select status, return_message, start_time from cron.job_run_details order by start_time desc limit 10;
+-- Fase 2: intel terbaru, kuota AI hari ini, tesis, kegagalan per sumber intel
+select fetched_at, kind, source, importance, credibility, title from intel_items order by fetched_at desc limit 30;
+select value from settings where key in ('ai_budget', 'ai_used');
+select market, symbol, version, updated_at from theses order by updated_at desc limit 20;
+select job, started_at, ok, error from runs where job like 'intel%' order by started_at desc limit 20;
 ```
 
 ## D. Kalau X rusak, lakukan Y
@@ -121,6 +165,13 @@ select status, return_message, start_time from cron.job_run_details order by sta
 | Daftar emiten IDX memakai cache/CSV | situs BEI (Cloudflare) dan screener Yahoo gagal | Tidak darurat. Perbarui `data/idx_manual.csv` sesekali. |
 | Bot diam | webhook mati atau secret beda | `getWebhookInfo` (A.3.9). Pasang ulang webhook. Pastikan `TELEGRAM_WEBHOOK_SECRET` sama di Supabase dan di `setWebhook`. |
 | `/cek` dibalas "GitHub dispatch gagal" | token kedaluwarsa / izin kurang | Buat ulang token (A.5), set lagi secret `GITHUB_TOKEN`. |
+| "⚠️ Sumber intel Keterbukaan Informasi BEI gagal" | IP runner diblokir BEI, relai mati, atau format JSON BEI berubah | Cek `IDX_RELAY_URLS`/`IDX_RELAY_SECRET` (A.6.4), log fungsi `idx-relay`. Kalau format berubah, perbaiki `parse_idx_announcements` di `hedge/intel/official.py`. Alert diulang paling cepat 6 jam sekali. |
+| "⚠️ Sumber intel SEC EDGAR gagal" | `SEC_USER_AGENT` kosong/tanpa email, atau SEC membatasi (HTTP 403/429) | Isi secret dengan format `Nama email@domain`. Kode sudah membatasi ±8 permintaan/detik. |
+| Berita dari satu media hilang | RSS media itu pindah alamat atau mati | Buka alamatnya di browser. Ganti `url` atau hapus barisnya di `data/sources.yaml` (bagian G). |
+| Reddit/CryptoPanic tidak pernah muncul | kunci belum diisi | Isi secret di A.6. Tanpa kunci sumber itu sengaja dilewati. |
+| "Kuota AI ... habis" / `/cek` membalas kuota habis | jatah harian di `settings.ai_budget` terpakai | Tunggu reset 00.00 WIB, atau naikkan angka di `ai_budget` (bagian I) bila kuota Gemini/Groq masih cukup. |
+| "⚠️ Job intel/evening tidak jalan" (dari monitor) | workflow gagal atau dimatikan GitHub | *Actions → intel/evening*, baca log, *Run workflow*. Lihat bagian E kalau *disabled*. |
+| Ringkasan sore tidak datang | hari libur bursa (tidak ada candle IHSG) | Normal: ringkasan sore sengaja dilewati saat libur. Briefing malam tetap jalan. |
 | Supabase di-pause | proyek tidak aktif seminggu | Tidak terjadi selama pg_cron jalan tiap menit. Kalau terjadi: *Restore project* di dashboard. |
 
 ## E. Mengaktifkan ulang workflow GitHub yang dimatikan
@@ -142,3 +193,36 @@ Sesuai aturan proyek, sumber yang berubah/mati diganti alternatif **gratis**:
 - **FLOQ**: halaman `/pasar` hanya menampilkan sebagian koin tanpa API publik. Tambahkan koin FLOQ lain ke `data/crypto_listings_manual.csv` bila perlu.
 - **Ajaib**: daftar saham AS diambil dari `ajaib.co.id/saham-amerika/aset?page=N`.
 - Dari jaringan rumah Indonesia, beberapa exchange global (Binance, KuCoin, OKX) diblokir ISP; GitHub Actions dan Supabase tidak terpengaruh. Gate dapat diakses dari keduanya.
+- **Keterbukaan informasi BEI**: `www.idx.co.id` diproteksi Cloudflare; JSON resmi yang sama tersedia terbuka di `https://www.idx.id/primary/ListedCompany/GetAnnouncement`. Kode mencoba langsung lebih dulu, lalu lewat relai (A.6.4). Tidak pernah memakai media sebagai pengganti fakta resmi.
+- **Indeks sektoral IDX**: data yfinance untuk indeks sektor BEI hanya 1 baris. Rotasi dan ringkasan sore memakai ringkasan indeks resmi `idx.id` (`GetIndexSummary`).
+- **Pengumuman exchange**: halaman pengumuman Tokocrypto/Pintu/Triv/FLOQ tidak bisa dibaca script (404/JS-only) dan Binance memblokir runner AS. Penggantinya: (a) selisih daftar koin harian keempat exchange lokal (koin baru/hilang) dan (b) API pengumuman resmi KuCoin. Pengumuman maintenance/delisting dari exchange lokal tidak tertangkap.
+- **Token unlock**: API `/emissions` DefiLlama kini berbayar (HTTP 402). Dipakai dataset terbuka `defillama-datasets.llama.fi/emissions/<slug>`, hanya untuk koin yang bisa dibeli. Persentase suplai beredar "tidak diketahui" bila datanya tidak ada (tidak dianggap nol).
+- **Narasi crypto**: kategori CoinGecko tidak punya perubahan 7 hari; kode menyimpan snapshot harian (30 hari) dan memakai perubahan 24 jam sampai riwayat cukup.
+- **Media**: RSS Bisnis.com (403) dan Kontan (tidak terjangkau) tidak dipakai. Subreddit Indonesia `r/finansial` belum terverifikasi; kalau 404, sumber itu dilewati dengan peringatan di log.
+- **13F**: hanya dicatat bahwa manajer besar (`data/sec_13f_managers.csv`) menyerahkan 13F; isi kepemilikan per saham belum diurai. Persentase kepemilikan KSEI juga belum diurai.
+
+## G. Sumber berita & rumor (`data/sources.yaml`)
+
+Tiap baris satu sumber: `id` (unik, dipakai di skor reputasi), `type` (`rss`, `reddit`, `telegram_public`, `cryptopanic`), alamat (`url` untuk RSS, `name` untuk subreddit/kanal Telegram publik), `market` (`IDX`/`US`/`CRYPTO`), `default_kind` (`berita` atau `rumor`), dan `prior` (reputasi awal 0–1).
+
+- **Menambah**: salin satu baris yang mirip, ganti `id` dan alamatnya. Pastikan feed bisa dibuka tanpa login. Pakai `prior` 0,5 untuk sumber baru yang belum terbukti.
+- **Menghapus**: hapus barisnya. Riwayat item lama tetap tersimpan.
+- Uji tanpa kirim apa pun: `.venv\Scripts\python scripts\smoke.py --dry-run --phase 2`. Sumber baru harus muncul di daftar `intel: ... dari N sumber`.
+- Jangan menambah sumber berbayar atau yang butuh kartu.
+
+## H. Kalender makro tahunan (`data/macro_calendar.csv`, tiap Januari)
+
+Kolom: `date,market,kind,title,source_url`. `kind` salah satu `fomc`, `inflasi`, `lainnya`.
+
+1. **FOMC**: salin tanggal hari kedua tiap rapat dari <https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm>, `market` = `US`, `kind` = `fomc`.
+2. **Inflasi AS (CPI)**: tanggal rilis dari <https://www.bls.gov/schedule/news_release/cpi.htm>, `market` = `US`, `kind` = `inflasi`.
+3. **Inflasi Indonesia**: tidak perlu diisi. BPS merilis di hari kerja pertama tiap bulan dan kode menambahkannya otomatis sebagai perkiraan. Kalau BPS memakai tanggal lain, tulis baris manual (`market` = `IDX`, `kind` = `inflasi`).
+4. Commit dan push. File saat ini baru berisi FOMC 2026; CPI AS dan FOMC 2027 sengaja belum diisi supaya tidak menebak tanggal.
+
+## I. Tesis, kuota AI, dan aturan rumor
+
+- **Tesis hidup** dibuat atau diperbarui saat: (1) aset terpilih di rapat pagi, (2) kamu menjalankan `/cek`, (3) ada intel baru untuk aset yang punya tesis, rekomendasi terbuka, atau posisimu. Aset yang hanya masuk shortlist pagi **tidak** otomatis dibuatkan tesis (hemat kuota). Lihat dengan `/tesis KODE`.
+- **Syarat gugur** dicek mesin tiap job intel. Level harga untuk syarat "harga tutup di bawah" diambil dari rekomendasi, bukan dari AI. Tiap syarat hanya memberi alert sekali per versi tesis.
+- **Kuota AI harian** (reset 00.00 WIB) ada di `settings.ai_budget`: `morning` 34, `morning_cio` 6 (cadangan khusus CIO), `cek` 60, `intel` 80, `evening` 10. Pemakaian hari ini di `settings.ai_used`. Ubah angka dengan SQL `update settings set value = '{...}' where key = 'ai_budget';`.
+- **Rumor** tidak pernah jadi satu-satunya alasan: pilihan CIO yang semua alasannya rumor dibuang otomatis.
+

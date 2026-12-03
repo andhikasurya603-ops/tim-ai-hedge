@@ -41,6 +41,7 @@ class IntelRunResult:
     new: int = 0
     alerts: int = 0
     failures: list[str] = field(default_factory=list)
+    by_source: dict[str, int] = field(default_factory=dict)  # item baru per sumber (uji asap)
 
 
 def _safe(fn, default, label: str, failures: list[str]):
@@ -89,6 +90,17 @@ def _focus_us(open_keys: set, held: set, thesis: set) -> set[str]:
 
 
 def run_intel(now: datetime, *, dry_run: bool = False) -> IntelRunResult:
+    if not dry_run:
+        return _run_intel(now, dry_run=False)
+    saved = official.STATE
+    official.STATE = official.ReadOnlyState(saved)  # kolektor tidak boleh memajukan kursor/snapshot saat dry run
+    try:
+        return _run_intel(now, dry_run=True)
+    finally:
+        official.STATE = saved
+
+
+def _run_intel(now: datetime, *, dry_run: bool) -> IntelRunResult:
     res = IntelRunResult()
     f = res.failures
 
@@ -166,6 +178,8 @@ def run_intel(now: datetime, *, dry_run: bool = False) -> IntelRunResult:
         if changed:
             _safe(lambda: db.update_stories(changed), None, "Perbarui klaster", f)
     res.new = len(new)
+    for it in new:
+        res.by_source[it.source] = res.by_source.get(it.source, 0) + 1
 
     # 5. alert
     alerted_keys = _pruned(_safe(lambda: db.get_setting("intel_alerted_keys"), {}, "Dedup alert", f), now)
@@ -262,7 +276,7 @@ def main() -> None:
     now = datetime.now(timezone.utc)
     if a.dry_run:
         r = run_intel(now, dry_run=True)
-        print(f"intel: {r.new} baru, {r.alerts} alert, gagal: {r.failures}")
+        print(f"intel: {r.new} baru ({r.by_source}), {r.alerts} alert, gagal: {r.failures}")
         return
     with runlog.guard("intel"):
         r = run_intel(now)

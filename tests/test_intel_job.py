@@ -107,6 +107,7 @@ def test_alert_only_for_open_or_held_assets(env):
                   official_item("TLKM", "Suspensi saham!", "https://idx.co.id/2")]
     res = intel.run_intel(NOW)
     assert res.new == 2 and res.alerts == 1
+    assert res.by_source == {"bei": 2}  # dipakai uji asap: item per sumber
     assert len(sent) == 1 and "BBCA" in sent[0] and "🚨" in sent[0] and "Fakta resmi" in sent[0]
     assert "https://idx.co.id/1" in sent[0]
     assert db.alerted == [db.items[0].id]
@@ -198,3 +199,34 @@ def test_rumor_intel_alert_capped_10_per_day(env, monkeypatch):
     res = intel.run_intel(NOW)
     assert res.alerts == 10 and all("🔎" in s for s in sent)
     assert intel.run_intel(NOW + timedelta(minutes=30)).alerts == 0
+
+
+def test_dry_run_never_writes_collector_state_or_alerts(env, monkeypatch):
+    db, sent, col = env
+    writes = []
+
+    class Rec:
+        def get(self, key):
+            return None
+
+        def set(self, key, value):
+            writes.append(("set", key))
+
+        def send(self, text):
+            writes.append(("send", text))
+
+        def run(self, job, ok, error):
+            writes.append(("run", job))
+
+    monkeypatch.setattr(intel.official, "STATE", Rec())
+
+    def bei(now, client=None):
+        intel.official.mark_ok("bei", now)
+        intel.official.report_failure("kucoin", "diblokir", now)
+        return [official_item("BBCA", "Suspensi saham!", "https://idx.co.id/1")]
+
+    monkeypatch.setattr(intel.official, "collect_idx", bei)
+    res = intel.run_intel(NOW, dry_run=True)
+    assert res.new == 1
+    assert writes == [] and sent == []
+    assert isinstance(intel.official.STATE, Rec)  # dipulihkan setelah dry run
