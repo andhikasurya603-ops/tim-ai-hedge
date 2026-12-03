@@ -82,6 +82,10 @@ def env(monkeypatch):
     monkeypatch.setattr(intel.official, "sec_13f", lambda *a, **k: [])
     monkeypatch.setattr(intel.news, "fetch_news", lambda since, warnings=None, **k: list(collected["news"]))
     monkeypatch.setattr(intel.prices, "fetch_daily", lambda asset, days=60: None)
+    from hedge.agents import thesis
+
+    monkeypatch.setattr(thesis, "check_invalidations", lambda now: [])
+    monkeypatch.setattr(thesis, "update_thesis", lambda *a, **k: None)
 
     def kw(items):
         return [Assessment(hash=i.hash, summary_id=f"ringkas: {i.title}",
@@ -146,7 +150,10 @@ def test_no_duplicate_alert_same_story(env):
     db, sent, col = env
     col["bei"] = [official_item("BBCA", "Suspensi saham BBCA oleh bursa!", "https://idx.co.id/a")]
     intel.run_intel(NOW)
-    col["bei"] = [official_item("BBCA", "Suspensi saham BBCA oleh bursa!!", "https://idx.co.id/b")]
+    col["bei"] = []  # sumber lain memberitakan peristiwa yang sama (dua dokumen BEI = dua peristiwa)
+    col["news"] = [IntelItem(kind="berita", source="cnbcid", source_market="IDX", source_url="https://cnbc/b",
+                             title="BBCA: Suspensi saham BBCA oleh bursa!!", published_at=NOW,
+                             assets=[("IDX", "BBCA")])]
     intel.run_intel(NOW + timedelta(minutes=30))
     assert len(sent) == 1
     assert len(db.items) == 2 and db.items[0].story_id == db.items[1].story_id
@@ -230,3 +237,109 @@ def test_dry_run_never_writes_collector_state_or_alerts(env, monkeypatch):
     assert res.new == 1
     assert writes == [] and sent == []
     assert isinstance(intel.official.STATE, Rec)  # dipulihkan setelah dry run
+
+
+def _warnings(sent):
+    return [s for s in sent if s.startswith("⚠️")]
+
+
+def test_step_failures_reported_to_telegram_at_most_every_6h(env, monkeypatch):
+    db, sent, col = env
+
+    def boom(now, client=None):
+        raise RuntimeError("BEI meledak")
+
+    monkeypatch.setattr(intel.official, "collect_idx", boom)
+    intel.run_intel(NOW)
+    assert len(_warnings(sent)) == 1 and "BEI" in _warnings(sent)[0]
+    intel.run_intel(NOW + timedelta(minutes=30))
+    assert len(_warnings(sent)) == 1
+    intel.run_intel(NOW + timedelta(hours=7))
+    assert len(_warnings(sent)) == 2
+
+
+class _RecState:
+    def __init__(self):
+        self.data, self.writes = {}, []
+
+    def get(self, key):
+        return self.data.get(key)
+
+    def set(self, key, value):
+        self.writes.append(key)
+        self.data[key] = value
+
+    def send(self, text):
+        pass
+
+    def run(self, job, ok, error):
+        pass
+
+
+def _bei_marks_ok(monkeypatch):
+    def bei(now, client=None):
+        intel.official.mark_ok("bei", now)
+        return [official_item("BBCA", "Suspensi saham!", "https://idx.co.id/1")]
+
+    monkeypatch.setattr(intel.official, "collect_idx", bei)
+
+
+def test_save_failure_keeps_all_cursors_and_raises(env, monkeypatch):
+    db, sent, col = env
+    st = _RecState()
+    monkeypatch.setattr(intel.official, "STATE", st)
+    _bei_marks_ok(monkeypatch)
+
+    def down(items):
+        raise RuntimeError("DB mati")
+
+    db.upsert_intel = down
+    before = db.settings["intel_cursor"]
+    with pytest.raises(RuntimeError):
+        intel.run_intel(NOW)
+    assert "intel_last_ok" not in st.writes and db.settings["intel_cursor"] == before
+    assert intel.official.STATE is st
+
+
+def test_collector_cursor_saved_after_successful_save(env, monkeypatch):
+    db, sent, col = env
+    st = _RecState()
+    monkeypatch.setattr(intel.official, "STATE", st)
+    _bei_marks_ok(monkeypatch)
+    intel.run_intel(NOW)
+    assert st.data["intel_last_ok"]["bei"] == NOW.isoformat()
+
+
+def test_failed_alert_send_is_retried_next_run(env, monkeypatch):
+    db, sent, col = env
+    col["bei"] = [official_item("BBCA", "Suspensi saham!", "https://idx.co.id/1")]
+
+    def down(text, **k):
+        raise RuntimeError("Telegram mati")
+
+    monkeypatch.setattr(intel.telegram, "send", down)
+    intel.run_intel(NOW)
+    assert db.alerted == [] and not db.settings.get("intel_alerted_keys")
+    monkeypatch.setattr(intel.telegram, "send", lambda text, **k: sent.append(text))
+    res = intel.run_intel(NOW + timedelta(minutes=30))
+    assert res.alerts == 1 and any("Suspensi" in s for s in sent)
+    assert intel.run_intel(NOW + timedelta(minutes=60)).alerts == 0
+
+
+def test_thesis_error_on_one_asset_still_updates_others_and_checks_invalidations(monkeypatch):
+    from hedge.agents import thesis
+
+    done, checked = [], []
+
+    def upd(market, symbol, inputs, **k):
+        if symbol == "BBCA":
+            raise ValueError("data rusak")
+        done.append(symbol)
+
+    monkeypatch.setattr(thesis, "inputs_for", lambda m, s: {})
+    monkeypatch.setattr(thesis, "update_thesis", upd)
+    monkeypatch.setattr(thesis, "check_invalidations", lambda now: checked.append(now) or [])
+    it = official_item("BBCA", "x", "https://idx.co.id/z")
+    with pytest.raises(RuntimeError):
+        intel._thesis_work({("IDX", "BBCA"): [it], ("IDX", "TLKM"): [it]}, NOW)
+    assert done == ["TLKM"] and checked == [NOW]

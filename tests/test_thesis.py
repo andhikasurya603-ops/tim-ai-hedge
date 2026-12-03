@@ -15,6 +15,17 @@ class FakeDb:
         self.cats = []
         self.intel = []
         self.recs = []
+        self.positions = []
+        self.settings = {}
+
+    def get_setting(self, k):
+        return self.settings.get(k)
+
+    def set_setting(self, k, v):
+        self.settings[k] = v
+
+    def user_positions(self):
+        return self.positions
 
     def get_thesis(self, m, s):
         return self.theses.get((m, s))
@@ -30,7 +41,7 @@ class FakeDb:
         return {(r["market"], r["symbol"]) for r in self.recs}
 
     def user_position_keys(self):
-        return set()
+        return {(p["market"], p["symbol"]) for p in self.positions}
 
     def open_recommendations(self):
         return self.recs
@@ -163,3 +174,88 @@ def test_negative_official_intel_triggers(fdb):
                            importance="tinggi", direction="negatif")]
     trig = th.check_invalidations(NOW, send=lambda t: None)
     assert [t.kind for t in trig] == ["intel_negatif_resmi"] and "idx.co.id/z" in trig[0].detail
+
+
+def _real_fetch(frames):
+    """Meniru prices.fetch_daily: < 60 baris → None (MIN_ROWS)."""
+    def fetch(asset, days=400):
+        df = frames(asset)
+        return None if df is None or min(days, len(df)) < 60 else df.tail(days)
+    return fetch
+
+
+def test_close_below_requests_enough_history(fdb, monkeypatch):
+    from tests.conftest import make_df
+
+    fdb.recs = [{"market": "IDX", "symbol": "BBCA", "tier": "L1", "sl": 9000.0}]
+    fdb.theses[("IDX", "BBCA")] = {"market": "IDX", "symbol": "BBCA", "version": 1, "body": {},
+                                   "invalidation": [{"kind": "harga_tutup_di_bawah", "description": "d",
+                                                     "params": {"level_from": "sl"}}]}
+    monkeypatch.setattr(th.prices, "fetch_daily", _real_fetch(lambda a: make_df([9100.0] * 99 + [8950.0],
+                                                                                 start="2026-08-26")))
+    assert [t.kind for t in th.check_invalidations(NOW, send=lambda t: None)] == ["harga_tutup_di_bawah"]
+
+
+def test_close_below_ignores_unfinished_today_candle(fdb, monkeypatch):
+    from tests.conftest import make_df
+
+    fdb.recs = [{"market": "CRYPTO", "symbol": "APT", "tier": "ALT", "sl": 5.0}]
+    fdb.theses[("CRYPTO", "APT")] = thesis_row([{"kind": "harga_tutup_di_bawah", "description": "d",
+                                                "params": {"level_from": "sl"}}])
+    # candle terakhir = hari ini (UTC, belum tutup) di bawah SL; candle kemarin masih di atas SL
+    df = make_df([6.0] * 99 + [4.5], start="2026-08-27")
+    assert df.index[-1].date() == NOW.date()
+    monkeypatch.setattr(th.prices, "fetch_daily", _real_fetch(lambda a: df))
+    assert th.check_invalidations(NOW, send=lambda t: None) == []
+
+
+def test_close_below_for_user_position_without_recommendation(fdb, monkeypatch):
+    from tests.conftest import make_df
+
+    fdb.positions = [{"market": "IDX", "symbol": "TLKM", "tier": "L1", "stop_current": 3000.0, "entry_price": 3200.0}]
+    fdb.theses[("IDX", "TLKM")] = {"market": "IDX", "symbol": "TLKM", "version": 1, "body": {},
+                                   "invalidation": [{"kind": "harga_tutup_di_bawah", "description": "d",
+                                                     "params": {"level_from": "sl"}}]}
+    monkeypatch.setattr(th.prices, "fetch_daily", _real_fetch(lambda a: make_df([3100.0] * 99 + [2950.0],
+                                                                                 start="2026-08-26")))
+    assert [t.symbol for t in th.check_invalidations(NOW, send=lambda t: None)] == ["TLKM"]
+
+
+def _unlock_setup(fdb, pct=5.1):
+    fdb.recs = [{"market": "CRYPTO", "symbol": "APT", "tier": "ALT", "sl": 5.0}]
+    fdb.theses[("CRYPTO", "APT")] = thesis_row([{"kind": "unlock_besar", "description": "Unlock > 2% suplai",
+                                                "params": {"pct_circ_min": 2}}])
+    fdb.cats = [{"date": "2026-12-11", "market": "CRYPTO", "symbol": "APT", "kind": "unlock",
+                 "data": {"amount": 11_000_000, "pct_circ": pct}}]
+
+
+def test_rule_not_realerted_after_thesis_rewrite(fdb):
+    _unlock_setup(fdb)
+    sent = []
+    th.check_invalidations(NOW, send=sent.append)
+    fdb.theses[("CRYPTO", "APT")]["version"] += 1  # tesis ditulis ulang, syarat sama
+    th.check_invalidations(NOW, send=sent.append)
+    assert len(sent) == 1
+
+
+def test_rule_rearms_after_condition_clears(fdb):
+    _unlock_setup(fdb)
+    sent = []
+    th.check_invalidations(NOW, send=sent.append)
+    fdb.cats = []
+    th.check_invalidations(NOW, send=sent.append)
+    _unlock_setup(fdb)
+    th.check_invalidations(NOW, send=sent.append)
+    assert len(sent) == 2
+
+
+def test_rule_alert_retried_when_send_fails(fdb):
+    _unlock_setup(fdb)
+
+    def down(text):
+        raise RuntimeError("Telegram mati")
+
+    th.check_invalidations(NOW, send=down)
+    sent = []
+    th.check_invalidations(NOW, send=sent.append)
+    assert len(sent) == 1

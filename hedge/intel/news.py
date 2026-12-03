@@ -121,6 +121,26 @@ def _cryptopanic(client: httpx.Client, src: Source, since: datetime, token: str)
     return out
 
 
+FAIL_ALERT_AFTER = 6  # gagal 6 kali berturut-turut (± 3 jam) → peringatan Telegram (maks 1×/6 jam per sumber)
+
+
+def _track_failures(ok: set[str], failed: dict[str, str]) -> None:
+    """Hitung kegagalan beruntun per sumber di settings.news_fail_streak; sumber yang mati dilaporkan."""
+    from hedge.intel import official
+
+    old = official._get_map("news_fail_streak")
+    streak = {k: v for k, v in old.items() if k not in ok}
+    for sid, err in failed.items():
+        streak[sid] = int(streak.get(sid, 0)) + 1
+        if streak[sid] >= FAIL_ALERT_AFTER:
+            official.report_failure(sid, f"gagal {streak[sid]} kali berturut-turut ({err})")
+    if streak != old:
+        try:
+            official.STATE.set("news_fail_streak", streak)
+        except Exception as e:  # noqa: BLE001
+            log.warning("Simpan hitungan gagal sumber berita gagal: %s", type(e).__name__)
+
+
 def fetch_news(since: datetime, client: httpx.Client | None = None, sources: list[Source] | None = None,
                warnings: list[str] | None = None) -> list[IntelItem]:
     sources = load_sources() if sources is None else sources
@@ -129,6 +149,8 @@ def fetch_news(since: datetime, client: httpx.Client | None = None, sources: lis
     client = client or httpx.Client()
     items: list[IntelItem] = []
     reddit_token: str | None | bool = False  # False = belum dicoba
+    ok: set[str] = set()
+    failed: dict[str, str] = {}
     try:
         for src in sources:
             try:
@@ -147,11 +169,14 @@ def fetch_news(since: datetime, client: httpx.Client | None = None, sources: lis
                     token = os.environ.get("CRYPTOPANIC_TOKEN")
                     if token:
                         items += _cryptopanic(client, src, since, token)
+                ok.add(src.id)
             except Exception as e:  # noqa: BLE001 - satu sumber gagal tidak menghentikan yang lain
                 if src.type == "reddit" and reddit_token is False:
                     reddit_token = None
                 warnings.append(f"Sumber {src.id} gagal: {type(e).__name__}")
+                failed[src.id] = type(e).__name__
                 log.warning("Sumber %s gagal: %s", src.id, e)
+        _track_failures(ok, failed)
         return items
     finally:
         if own:

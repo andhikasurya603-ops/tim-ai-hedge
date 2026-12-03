@@ -33,7 +33,7 @@ def test_network_error_returns_none(monkeypatch, caplog):
     monkeypatch.setattr(prices, "_yf_history", boom)
     with caplog.at_level(logging.WARNING):
         assert prices.fetch_daily(us("AAPL")) is None
-    assert "AAPL" in caplog.text
+    assert "gagal" in caplog.text and "AAPL" not in caplog.text  # repo publik: log tanpa kode aset
 
 
 def test_columns_normalized(monkeypatch):

@@ -300,3 +300,7 @@ def thesis_triggered(market: str, symbol: str, version: int, reason: str) -> boo
 def log_thesis_trigger(market: str, symbol: str, version: int, body: dict, reason: str, detail: str) -> None:
     client().table("thesis_history").insert({"market": market, "symbol": symbol, "version": version, "body": body,
                                              "change_reason": reason, "sources": [detail], "at": _now()}).execute()
+
+
+def user_positions() -> list[dict]:
+    return _open_positions("user")

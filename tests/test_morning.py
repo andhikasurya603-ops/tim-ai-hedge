@@ -81,6 +81,7 @@ def fake(monkeypatch):
     monkeypatch.setattr(catalysts, "collect_catalysts", lambda today, horizon_days=30, **kw: [])
     monkeypatch.setattr(rotation, "rotation_snapshot", lambda now=None: rotation.RotationView())
     monkeypatch.setattr(db, "upsert_catalysts", lambda rows: None)
+    monkeypatch.setattr(db, "catalysts_between", lambda d1, d2, keys=None: [])
     monkeypatch.setattr(db, "intel_for", lambda m, s, days=7: [])
     monkeypatch.setattr(db, "recent_intel", lambda hours=48: [])
     monkeypatch.setattr(db, "user_position_keys", lambda: set())

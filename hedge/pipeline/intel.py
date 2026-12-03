@@ -32,6 +32,9 @@ INTEL_RUMOR_MIN = 0.7
 INTEL_ALERTS_PER_DAY = 10
 MAX_PRICE_CHECKS = 20
 DEDUP_KEEP = timedelta(days=7)
+ALERT_RETRY = timedelta(hours=2)  # alert yang gagal terkirim dicoba lagi di job berikutnya selama 2 jam
+FAIL_ALERT_EVERY = timedelta(hours=6)
+DEFERRED_KEYS = frozenset({"intel_last_ok", "listing_snapshot"})  # kursor kolektor: baru disimpan setelah intel tersimpan
 MANAGERS_13F = Path(__file__).resolve().parents[2] / "data" / "sec_13f_managers.csv"
 KIND_LABEL = {"fakta_resmi": "Fakta resmi", "berita": "Berita", "onchain": "On-chain"}
 
@@ -42,13 +45,42 @@ class IntelRunResult:
     alerts: int = 0
     failures: list[str] = field(default_factory=list)
     by_source: dict[str, int] = field(default_factory=dict)  # item baru per sumber (uji asap)
+    save_failed: bool = False
+
+
+class _DeferredState:
+    """Menahan kursor kolektor (DEFERRED_KEYS) sampai intel benar-benar tersimpan; kunci lain langsung diteruskan."""
+
+    def __init__(self, inner: official.StateBackend):
+        self.inner = inner
+        self.pending: dict[str, object] = {}
+
+    def get(self, key: str):
+        return self.pending[key] if key in self.pending else self.inner.get(key)
+
+    def set(self, key: str, value) -> None:
+        if key in DEFERRED_KEYS:
+            self.pending[key] = value
+        else:
+            self.inner.set(key, value)
+
+    def send(self, text: str) -> None:
+        self.inner.send(text)
+
+    def run(self, job: str, ok: bool, error: str | None) -> None:
+        self.inner.run(job, ok, error)
+
+    def flush(self) -> None:
+        for k, v in self.pending.items():
+            self.inner.set(k, v)
+        self.pending.clear()
 
 
 def _safe(fn, default, label: str, failures: list[str]):
     try:
         return fn()
     except Exception as e:  # noqa: BLE001
-        log.warning("%s gagal: %s", label, e)
+        log.warning("%s gagal: %s", label, type(e).__name__)
         failures.append(f"{label}: {type(e).__name__}")
         return default
 
@@ -90,14 +122,35 @@ def _focus_us(open_keys: set, held: set, thesis: set) -> set[str]:
 
 
 def run_intel(now: datetime, *, dry_run: bool = False) -> IntelRunResult:
-    if not dry_run:
-        return _run_intel(now, dry_run=False)
     saved = official.STATE
-    official.STATE = official.ReadOnlyState(saved)  # kolektor tidak boleh memajukan kursor/snapshot saat dry run
+    # dry run: kolektor tidak boleh memajukan kursor/snapshot; run biasa: kursor ditahan sampai intel tersimpan
+    official.STATE = official.ReadOnlyState(saved) if dry_run else _DeferredState(saved)
     try:
-        return _run_intel(now, dry_run=True)
+        res = _run_intel(now, dry_run=dry_run)
     finally:
         official.STATE = saved
+    if res.save_failed:  # runlog.guard mengirim ⚠️ ke Telegram; kursor tidak maju sehingga job berikutnya menarik ulang
+        raise RuntimeError("Simpan intel gagal; kursor tidak dimajukan")
+    return res
+
+
+def _flush_collector_state() -> None:
+    st = official.STATE
+    if isinstance(st, _DeferredState):
+        st.flush()
+
+
+def _report_failures(failures: list[str], now: datetime) -> None:
+    """Gangguan sebagian (sumber/langkah gagal) tidak boleh diam: kirim ⚠️ maks sekali per 6 jam."""
+    try:
+        last = db.get_setting("intel_fail_alert_job")
+        if last and now - datetime.fromisoformat(last) < FAIL_ALERT_EVERY:
+            return
+        telegram.send("⚠️ Job intel berjalan dengan gangguan: " + esc("; ".join(dict.fromkeys(failures)))
+                      + ". Job tetap berjalan tiap 30 menit; peringatan ini maks sekali per 6 jam.")
+        db.set_setting("intel_fail_alert_job", now.isoformat())
+    except Exception as e:  # noqa: BLE001
+        log.warning("Laporan gangguan intel gagal: %s", type(e).__name__)
 
 
 def _run_intel(now: datetime, *, dry_run: bool) -> IntelRunResult:
@@ -140,7 +193,7 @@ def _run_intel(now: datetime, *, dry_run: bool) -> IntelRunResult:
     for it in fresh:
         if not it.assets:
             it.assets = match_symbols(it, universe)
-    recent = _safe(lambda: db.recent_intel(48), [], "Intel 48 jam", f) if fresh else []
+    recent = _safe(lambda: db.recent_intel(48), [], "Intel 48 jam", f) if (fresh or not dry_run) else []
     changed = assign_stories(fresh, recent)
 
     # 3. nilai kepentingan (AI hanya untuk item yang menyangkut aset) + kredibilitas rumor
@@ -174,7 +227,11 @@ def _run_intel(now: datetime, *, dry_run: bool) -> IntelRunResult:
     if dry_run:
         new = fresh
     else:
-        new = _safe(lambda: db.upsert_intel(fresh), [], "Simpan intel", f) if fresh else []
+        new = _safe(lambda: db.upsert_intel(fresh), None, "Simpan intel", f) if fresh else []
+        if new is None:
+            res.save_failed = True
+            return res
+        _safe(_flush_collector_state, None, "Kursor kolektor", f)
         if changed:
             _safe(lambda: db.update_stories(changed), None, "Perbarui klaster", f)
     res.new = len(new)
@@ -187,30 +244,32 @@ def _run_intel(now: datetime, *, dry_run: bool) -> IntelRunResult:
     today = local.strftime("%Y-%m-%d")
     cnt = _safe(lambda: db.get_setting("intel_alert_count"), None, "Hitungan alert", f) or {}
     daily = int(cnt.get("n", 0)) if cnt.get("date") == today else 0
-    to_mark: list[str] = []
-    messages: list[str] = []
-    for it in new:
+    # kandidat: item baru + item tersimpan yang alert-nya belum terkirim (mis. Telegram gagal) ≤ 2 jam lalu
+    new_hashes = {it.hash for it in new}
+    retry = [r for r in recent if not dry_run and r.id and not r.alerted and r.importance == "tinggi"
+             and r.hash not in new_hashes and now - r.fetched_at <= ALERT_RETRY]
+    claimed: set[str] = set()
+    pending: list[tuple[str, list[str], str | None, str | None]] = []  # teks, kunci darurat, cerita rumor, id item
+    for it in list(new) + retry:
         hit = [k for k in it.assets if k in watched]
         official_or_news = it.kind in ("fakta_resmi", "berita")
         rumor_ok = it.kind == "rumor" and (it.credibility or 0) >= EMERGENCY_RUMOR_MIN
         if it.importance == "tinggi" and hit and (official_or_news or rumor_ok):
             keys = [f"{it.story_id}|{m}|{s}" for m, s in hit]
-            fresh_keys = [k for k in keys if k not in alerted_keys]
+            fresh_keys = [k for k in keys if k not in alerted_keys and k not in claimed]
             if fresh_keys:
-                for k in fresh_keys:
-                    alerted_keys[k] = now.isoformat()
+                claimed.update(fresh_keys)
                 syms = [s for (m, s), k in zip(hit, keys) if k in fresh_keys]
-                messages.append(format_alert(it, syms, it.summary, emergency=True))
-                if it.id:
-                    to_mark.append(it.id)
+                pending.append((format_alert(it, syms, it.summary, emergency=True), fresh_keys, None, it.id))
             continue
         if (it.kind == "rumor" and (it.credibility or 0) >= INTEL_RUMOR_MIN and it.assets
-                and it.story_id not in alerted_stories and daily < INTEL_ALERTS_PER_DAY):
-            alerted_stories[it.story_id] = now.isoformat()
+                and it.story_id not in alerted_stories and it.story_id not in claimed
+                and daily < INTEL_ALERTS_PER_DAY):
+            claimed.add(it.story_id)
             daily += 1
-            messages.append(format_alert(it, [s for _, s in it.assets], it.summary, emergency=False))
-            if it.id:
-                to_mark.append(it.id)
+            pending.append((format_alert(it, [s for _, s in it.assets], it.summary, emergency=False), [],
+                            it.story_id, it.id))
+    messages = [p[0] for p in pending]
     res.alerts = len(messages)
 
     # 6. pemicu kilat (Fase 3) — dimatikan lewat settings.flash_enabled sampai Fase 3 selesai
@@ -219,7 +278,7 @@ def _run_intel(now: datetime, *, dry_run: bool) -> IntelRunResult:
             if it.kind == "fakta_resmi" and it.importance == "tinggi" and it.direction == "positif":
                 for key in it.assets:
                     if key in by_key:
-                        _safe(lambda k=key, t=it.title: _flash(k, t), None, f"Kilat {key[1]}", f)
+                        _safe(lambda k=key, t=it.title: _flash(k, t), None, "Kilat", f)
 
     # 7. tesis: perbarui yang mendapat intel penting, lalu cek syarat gugur
     if not dry_run:
@@ -235,14 +294,29 @@ def _run_intel(now: datetime, *, dry_run: bool) -> IntelRunResult:
         for m in messages:
             print(m)
         return res
-    for m in messages:
-        _safe(lambda m=m: telegram.send(m), None, "Kirim alert", f)
+    # dedup & tanda "sudah dialert" hanya untuk alert yang benar-benar terkirim
+    to_mark: list[str] = []
+    sent_n = 0
+    for text, keys, story, item_id in pending:
+        if _safe(lambda t=text: telegram.send(t) or True, False, "Kirim alert", f):
+            sent_n += 1
+            for k in keys:
+                alerted_keys[k] = now.isoformat()
+            if story:
+                alerted_stories[story] = now.isoformat()
+            if item_id:
+                to_mark.append(item_id)
+        elif story:
+            daily -= 1
+    res.alerts = sent_n
     if to_mark:
         _safe(lambda: db.mark_alerted(to_mark), None, "Tandai alert", f)
     _safe(lambda: db.set_setting("intel_alerted_keys", alerted_keys), None, "Dedup alert", f)
     _safe(lambda: db.set_setting("intel_alerted_stories", alerted_stories), None, "Dedup alert", f)
     _safe(lambda: db.set_setting("intel_alert_count", {"date": today, "n": daily}), None, "Hitungan alert", f)
     _safe(lambda: db.set_setting("intel_cursor", now.isoformat()), None, "Kursor intel", f)
+    if f:
+        _report_failures(f, now)
     return res
 
 
@@ -258,14 +332,21 @@ def _thesis_work(touched: dict, now: datetime) -> None:
     from hedge.agents import budget, thesis
     from hedge.agents.llm import LLMUnavailable
 
-    for (market, symbol), its in touched.items():
-        try:
-            thesis.update_thesis(market, symbol, thesis.inputs_for(market, symbol), job="intel",
-                                 reason="intel baru: " + "; ".join(i.title[:80] for i in its[:3]))
-        except (budget.BudgetExhausted, LLMUnavailable) as e:
-            log.info("Tesis %s tidak diperbarui: %s", symbol, type(e).__name__)
-            break
-    thesis.check_invalidations(now)
+    errors: list[str] = []
+    try:
+        for (market, symbol), its in touched.items():
+            try:
+                thesis.update_thesis(market, symbol, thesis.inputs_for(market, symbol), job="intel",
+                                     reason="intel baru: " + "; ".join(i.title[:80] for i in its[:3]))
+            except (budget.BudgetExhausted, LLMUnavailable) as e:
+                log.info("Pembaruan tesis berhenti: %s", type(e).__name__)
+                break
+            except Exception as e:  # noqa: BLE001 — satu aset rusak tidak boleh menghentikan aset lain
+                errors.append(type(e).__name__)
+    finally:
+        thesis.check_invalidations(now)  # syarat gugur tetap dicek apa pun yang terjadi di atas
+    if errors:
+        raise RuntimeError(f"{len(errors)} tesis gagal diperbarui ({', '.join(sorted(set(errors)))})")
 
 
 def main() -> None:

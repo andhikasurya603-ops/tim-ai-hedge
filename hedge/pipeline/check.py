@@ -61,7 +61,7 @@ def lookup(symbol: str) -> list[Asset]:
                          venues=r.get("venues") or [], mcap=r.get("mcap"), quote_ccy=r.get("quote_ccy"))
                    for r in rows]
         except Exception as e:  # noqa: BLE001
-            log.warning("Lookup DB gagal: %s", e)
+            log.warning("Lookup DB gagal: %s", type(e).__name__)
     if out:
         return out
     for r in _csv_rows(IDX_MANUAL):
@@ -74,7 +74,7 @@ def lookup(symbol: str) -> list[Asset]:
         try:
             row = next((r for r in universe._nasdaq_screener() if listings.norm_us(r["symbol"]) == symbol), None)
         except Exception as e:  # noqa: BLE001
-            log.warning("Screener Nasdaq gagal: %s", e)
+            log.warning("Screener Nasdaq gagal: %s", type(e).__name__)
             row = {"mcap": None, "name": ""}
         if row is not None:
             out.append(Asset(symbol=symbol, market="US", tier=classify_tier("US", row.get("mcap"), symbol),
@@ -256,7 +256,7 @@ def build_check(symbol: str, market: str | None = None, *, save_thesis: bool = T
             except budget.BudgetExhausted:
                 raise
             except Exception as e:  # noqa: BLE001  (LLMUnavailable, jaringan)
-                log.warning("Tokenomics %s gagal: %s", sym, type(e).__name__)
+                log.warning("Tokenomics gagal: %s", type(e).__name__)
         item = {"symbol": sym, "nama": asset.name, "lapis": asset.tier, "gaya": tech.style,
                 "teknikal": {"kualitas": tech.quality, "catatan": tech.notes}, "makro": mv.notes,
                 "rasio_untung_rugi": round(levels.rr, 2) if levels else "tidak memenuhi syarat", **ctx}
@@ -282,7 +282,7 @@ def build_check(symbol: str, market: str | None = None, *, save_thesis: bool = T
             th, saved = {**t.model_dump(exclude={"invalidation"}),
                          "invalidation": [r.model_dump() for r in t.invalidation]}, True
         except Exception as e:  # noqa: BLE001  (kuota habis, AI mati, DB)
-            log.warning("Tesis %s tidak diperbarui: %s", sym, type(e).__name__)
+            log.warning("Tesis tidak diperbarui: %s", type(e).__name__)
     if th is None:
         th = _stored_thesis(asset.market, sym)
 

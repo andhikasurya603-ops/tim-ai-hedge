@@ -1,3 +1,4 @@
+import json
 from datetime import datetime, timezone
 
 from hedge.agents import budget
@@ -61,3 +62,42 @@ def test_assess_missing_idx_filled_by_keywords(monkeypatch):
     monkeypatch.setattr(importance, "ask_json", lambda s, u, schema, client=None: schema(items=[]))
     res = importance.assess(items(2, "Saham kena suspensi"))
     assert [r.importance for r in res] == ["tinggi", "tinggi"]
+
+
+def _form4(code, shares, price):
+    return IntelItem(kind="fakta_resmi", source="sec", source_market="US", source_url=f"https://sec.gov/{code}{shares}",
+                     title="AAPL: 4 Apple Inc.", assets=[("US", "AAPL")],
+                     data={"form": "4", "owner": "COOK TIMOTHY D", "owner_title": "CEO",
+                           "transactions": [{"code": code, "acquired_disposed": "A" if code == "P" else "D",
+                                             "shares": shares, "price": price, "value": shares * price}]})
+
+
+def test_large_insider_trade_rated_high_by_keywords():
+    big_sell = importance.keyword_assess(_form4("S", 50_000, 200.0))
+    assert (big_sell.importance, big_sell.direction) == ("tinggi", "negatif")
+    big_buy = importance.keyword_assess(_form4("P", 10_000, 150.0))
+    assert (big_buy.importance, big_buy.direction) == ("tinggi", "positif")
+    small = importance.keyword_assess(_form4("P", 100, 150.0))
+    assert small.importance == "rendah"
+
+
+def test_ai_payload_includes_structured_data(monkeypatch):
+    seen = {}
+
+    def fake(system, user, schema, client=None):
+        seen["p"] = json.loads(user)
+        return schema(items=[{"idx": 0, "ringkasan": "x", "importance": "sedang", "direction": "netral"}])
+
+    monkeypatch.setattr(importance, "ask_json", fake)
+    out = importance.assess([_form4("S", 50_000, 200.0)])
+    d = seen["p"]["item"][0]["data"]
+    assert d["owner_title"] == "CEO" and d["transactions"][0]["code"] == "S"
+    assert out[0].importance == "tinggi"  # aturan nilai transaksi tidak bisa diturunkan AI
+
+
+def test_intel_brief_includes_data():
+    from hedge.agents.thesis import intel_brief
+
+    it = _form4("S", 50_000, 200.0)
+    it.importance = "tinggi"
+    assert intel_brief([it])[0]["data"]["transactions"][0]["value"] == 10_000_000.0

@@ -76,3 +76,16 @@ def test_budget_exhausted_midway_still_sends_report(fake, monkeypatch):  # noqa:
     assert "BBCA" in text  # hasil yang sudah ada tetap dilaporkan
     assert "kuota AI habis" in text.lower() or "kuota ai habis" in text.lower()
     assert [p.asset.symbol for p, *_ in fake.inserted] == ["BBCA"]
+
+
+def test_stored_catalysts_merged_into_report(fake, monkeypatch):  # noqa: F811
+    stored = [{"date": "2026-12-08", "market": "IDX", "symbol": None, "kind": "lainnya",
+               "title": "Rilis inflasi BI tersimpan", "source_url": None, "data": None},
+              {"date": "2026-12-05", "market": "US", "symbol": None, "kind": "fomc", "title": "Rapat FOMC",
+               "source_url": None, "data": None}]
+    monkeypatch.setattr(cat_mod, "collect_catalysts", lambda d, horizon_days=30, **kw: [
+        cat_mod.Catalyst(date=date(2026, 12, 5), market="US", kind="fomc", title="Rapat FOMC")])
+    monkeypatch.setattr(db, "catalysts_between", lambda d1, d2, keys=None: stored)
+    text = morning.run_morning(NOW)
+    assert "Rilis inflasi BI tersimpan" in text
+    assert text.count("Rapat FOMC") == 1  # katalis yang sama tidak dobel

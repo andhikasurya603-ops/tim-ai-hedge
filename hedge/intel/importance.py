@@ -28,6 +28,34 @@ POS = re.compile(r"akuisisi|acquisition|merger|takeover|buyback|dividen|dividend
                  r"listing|partnership|kemitraan|approved|disetujui", re.I)
 
 
+FORM4_BIG_USD = 1_000_000  # transaksi orang dalam di pasar (kode P/S) senilai ≥ ini dinilai "tinggi"
+RANK = {"rendah": 0, "sedang": 1, "tinggi": 2}
+
+
+def data_brief(data: dict | None) -> dict | None:
+    """Ringkas `data` terstruktur (Form 4, jenis pengumuman BEI, dsb.) untuk AI: kecil dan tanpa nilai None."""
+    if not data:
+        return None
+    out = {k: v for k, v in data.items() if k != "transactions" and v is not None and not isinstance(v, (dict, list))}
+    txs = data.get("transactions")
+    if isinstance(txs, list):
+        out["transactions"] = [{k: t.get(k) for k in ("code", "acquired_disposed", "shares", "price", "value")
+                                if t.get(k) is not None} for t in txs[:5]]
+    return out or None
+
+
+def _form4_trade(data: dict | None) -> tuple[float, float]:
+    """(nilai beli pasar, nilai jual pasar) dalam US$ dari Form 4."""
+    buy = sell = 0.0
+    for t in (data or {}).get("transactions") or []:
+        v = t.get("value") or 0
+        if t.get("code") == "P":
+            buy += v
+        elif t.get("code") == "S":
+            sell += v
+    return buy, sell
+
+
 class Assessment(BaseModel):
     hash: str
     summary_id: str
@@ -49,6 +77,10 @@ class _Batch(BaseModel):
 def keyword_assess(it: IntelItem) -> Assessment:
     text = f"{it.title} {it.summary or ''}"
     level: Level = "tinggi" if HIGH.search(text) else "rendah"
+    buy, sell = _form4_trade(it.data)
+    if max(buy, sell) >= FORM4_BIG_USD:
+        return Assessment(hash=it.hash, summary_id=it.title[:300], importance="tinggi",
+                          direction="positif" if buy >= sell else "negatif")
     if NEG.search(text):
         d: Dir = "negatif"
     elif POS.search(text):
@@ -67,7 +99,8 @@ def assess(items: list[IntelItem]) -> list[Assessment]:
         got: dict[int, _Out] = {}
         if ai_ok:
             payload = {"item": [{"idx": i, "label": x.kind, "sumber": x.source, "judul": x.title,
-                                 "isi": (x.summary or "")[:600]} for i, x in enumerate(chunk)]}
+                                 "isi": (x.summary or "")[:600], "data": data_brief(x.data)}
+                                for i, x in enumerate(chunk)]}
             try:
                 with budget.job("intel"):
                     res = ask_json(load_prompt("importance"), json.dumps(payload, ensure_ascii=False), _Batch)
@@ -82,6 +115,6 @@ def assess(items: list[IntelItem]) -> list[Assessment]:
             else:
                 kw = keyword_assess(x)
                 out.append(Assessment(hash=x.hash, summary_id=(o.ringkasan or x.title)[:300],
-                                      importance="tinggi" if kw.importance == "tinggi" and o.importance == "rendah"
-                                      else o.importance, direction=o.direction))
+                                      importance=max(kw.importance, o.importance, key=RANK.__getitem__),
+                                      direction=o.direction))
     return out

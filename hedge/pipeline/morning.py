@@ -70,7 +70,7 @@ def _safe(fn, default, what: str, failures: list[str] | None = None):
     try:
         return fn()
     except Exception as e:  # noqa: BLE001
-        log.warning("%s gagal: %s", what, e)
+        log.warning("%s gagal: %s", what, type(e).__name__)
         if failures is not None:
             failures.append(f"{what}: gagal")
         return default
@@ -111,6 +111,24 @@ def _cat_rows(cats: list, today: date, days: int, keys: set | None = None) -> li
             and (keys is None or c.symbol is None or (c.market, c.symbol) in keys)]
 
 
+def _merge_stored_catalysts(fresh: list, stored_rows: list[dict]) -> list:
+    """Katalis segar + katalis yang sudah tersimpan di DB (mis. dari job intel sebelumnya), tanpa dobel."""
+    def ident(c) -> tuple:
+        return (c.date, c.market, c.symbol, c.kind, c.title.strip().lower())
+
+    out, seen = list(fresh), {ident(c) for c in fresh}
+    for r in stored_rows:
+        try:
+            c = catalysts.Catalyst(**{k: r.get(k) for k in ("date", "market", "symbol", "kind", "title",
+                                                             "source_url", "data")})
+        except ValueError:
+            continue
+        if ident(c) not in seen:
+            seen.add(ident(c))
+            out.append(c)
+    return sorted(out, key=lambda c: c.date)
+
+
 def _update_theses(picks_by_market: dict, analyzed: dict, intel_by: dict, cats: list, today: date) -> None:
     """Perbarui tesis tiap pilihan pagi (anggaran "morning"). Kuota habis → berhenti, tidak menggagalkan job."""
     by_key = {r.asset.key: r for m in analyzed for r in analyzed[m]}
@@ -129,7 +147,7 @@ def _update_theses(picks_by_market: dict, analyzed: dict, intel_by: dict, cats: 
                 log.warning("Pembaruan tesis berhenti: %s", type(e).__name__)
                 return
             except Exception as e:  # noqa: BLE001
-                log.warning("Tesis %s gagal diperbarui: %s", key[1], type(e).__name__)
+                log.warning("Satu tesis gagal diperbarui: %s", type(e).__name__)
 
 
 # ---------- pipeline ----------
@@ -180,12 +198,14 @@ def run_morning(now: datetime, *, dry_run: bool = False) -> str:
         [], "Kalender katalis", failures) or []
     if not dry_run and cats:
         _safe(lambda: db.upsert_catalysts([c.row() for c in cats]), None, "Simpan katalis", failures)
+    cats = _merge_stored_catalysts(cats, _safe(lambda: db.catalysts_between(today, today + timedelta(days=30)),
+                                               [], "Katalis tersimpan", failures) or [])
     rot = _safe(lambda: rotation.rotation_snapshot(now), None, "Rotasi", failures)
     if rot is not None:
         failures += rot.failures
     rot_by_market = {"IDX": getattr(rot, "idx", []), "US": getattr(rot, "us", []),
                      "CRYPTO": getattr(rot, "crypto", [])}
-    intel_by = {a.key: _safe(lambda a=a: db.intel_for(a.market, a.symbol, days=7), [], f"Intel {a.symbol}") or []
+    intel_by = {a.key: _safe(lambda a=a: db.intel_for(a.market, a.symbol, days=7), [], "Intel aset") or []
                 for a, _ in short}
 
     def context_for(m: str) -> dict:

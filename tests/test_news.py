@@ -2,12 +2,37 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import httpx
+import pytest
 
-from hedge.intel import news
+from hedge.intel import news, official
 from hedge.intel.sources import Source, load_sources
 
 FX = Path(__file__).parent / "fixtures" / "news"
 SINCE = datetime(2026, 12, 1, tzinfo=timezone.utc)
+
+
+class _State:
+    def __init__(self):
+        self.data, self.sent = {}, []
+
+    def get(self, key):
+        return self.data.get(key)
+
+    def set(self, key, value):
+        self.data[key] = value
+
+    def send(self, text):
+        self.sent.append(text)
+
+    def run(self, job, ok, error):
+        pass
+
+
+@pytest.fixture(autouse=True)
+def st(monkeypatch):
+    s = _State()
+    monkeypatch.setattr(official, "STATE", s)
+    return s
 
 
 def client_for(mapping, seen=None):
@@ -109,3 +134,26 @@ def test_one_source_failing_does_not_stop_others():
     warnings: list[str] = []
     items = news.fetch_news(SINCE, client=c, sources=[bad, good], warnings=warnings)
     assert len(items) == 3 and any("mati" in w for w in warnings)
+
+
+def test_dead_source_reported_after_consecutive_failures(st):
+    good = Source(id="cnbcid", type="rss", url="https://www.cnbcindonesia.com/market/rss", market="IDX",
+                  default_kind="berita", prior=0.7)
+    bad = Source(id="mati", type="rss", url="https://mati.example.com/rss", market="US", default_kind="berita", prior=0.5)
+    c = client_for({"cnbcindonesia": httpx.Response(200, content=(FX / "cnbcid.xml").read_bytes()),
+                    "mati.example": httpx.Response(500)})
+    for _ in range(news.FAIL_ALERT_AFTER - 1):
+        news.fetch_news(SINCE, client=c, sources=[bad, good])
+    assert st.sent == []
+    news.fetch_news(SINCE, client=c, sources=[bad, good])
+    assert len(st.sent) == 1 and "mati" in st.sent[0]
+    assert st.data["news_fail_streak"] == {"mati": news.FAIL_ALERT_AFTER}
+
+
+def test_failure_streak_resets_on_success(st):
+    src = Source(id="cnbcid", type="rss", url="https://www.cnbcindonesia.com/market/rss", market="IDX",
+                 default_kind="berita", prior=0.7)
+    st.data["news_fail_streak"] = {"cnbcid": 3}
+    c = client_for({"cnbcindonesia": httpx.Response(200, content=(FX / "cnbcid.xml").read_bytes())})
+    news.fetch_news(SINCE, client=c, sources=[src])
+    assert st.data["news_fail_streak"] == {}

@@ -167,6 +167,9 @@ select job, started_at, ok, error from runs where job like 'intel%' order by sta
 | `/cek` dibalas "GitHub dispatch gagal" | token kedaluwarsa / izin kurang | Buat ulang token (A.5), set lagi secret `GITHUB_TOKEN`. |
 | "⚠️ Sumber intel Keterbukaan Informasi BEI gagal" | IP runner diblokir BEI, relai mati, atau format JSON BEI berubah | Cek `IDX_RELAY_URLS`/`IDX_RELAY_SECRET` (A.6.4), log fungsi `idx-relay`. Kalau format berubah, perbaiki `parse_idx_announcements` di `hedge/intel/official.py`. Alert diulang paling cepat 6 jam sekali. |
 | "⚠️ Sumber intel SEC EDGAR gagal" | `SEC_USER_AGENT` kosong/tanpa email, atau SEC membatasi (HTTP 403/429) | Isi secret dengan format `Nama email@domain`. Kode sudah membatasi ±8 permintaan/detik. |
+| "⚠️ Sumber intel BEI gagal: hasil terpotong" | Lebih dari 3.000 pengumuman sejak keberhasilan terakhir (biasanya setelah job mati berhari-hari) | Kursor tidak dimajukan supaya tidak ada yang dianggap terbaca. Jalankan `python -m hedge.intel.official --backfill` dari komputer rumah, atau tunggu: celah > 7 hari dilewati otomatis. |
+| "⚠️ Sumber intel <id> gagal: gagal 6 kali berturut-turut" | Feed berita/rumor mati, pindah alamat, atau jadi berbayar | Cari alamat feed baru yang gratis dan ganti di `data/sources.yaml` (bagian G), atau hapus barisnya. Jangan ganti dengan sumber berbayar. |
+| "⚠️ Job intel berjalan dengan gangguan: ..." | Satu langkah job intel gagal (mis. penilaian AI, tesis, simpan klaster); job tetap jalan | Lihat daftar langkah di pesan. Maks sekali per 6 jam. Kalau yang gagal "Simpan intel", job ditandai gagal penuh dan kursor tidak maju. |
 | Berita dari satu media hilang | RSS media itu pindah alamat atau mati | Buka alamatnya di browser. Ganti `url` atau hapus barisnya di `data/sources.yaml` (bagian G). |
 | Reddit/CryptoPanic tidak pernah muncul | kunci belum diisi | Isi secret di A.6. Tanpa kunci sumber itu sengaja dilewati. |
 | "Kuota AI ... habis" / `/cek` membalas kuota habis | jatah harian di `settings.ai_budget` terpakai | Tunggu reset 00.00 WIB, atau naikkan angka di `ai_budget` (bagian I) bila kuota Gemini/Groq masih cukup. |
@@ -222,7 +225,7 @@ Kolom: `date,market,kind,title,source_url`. `kind` salah satu `fomc`, `inflasi`,
 ## I. Tesis, kuota AI, dan aturan rumor
 
 - **Tesis hidup** dibuat atau diperbarui saat: (1) aset terpilih di rapat pagi, (2) kamu menjalankan `/cek`, (3) ada intel baru untuk aset yang punya tesis, rekomendasi terbuka, atau posisimu. Aset yang hanya masuk shortlist pagi **tidak** otomatis dibuatkan tesis (hemat kuota). Lihat dengan `/tesis KODE`.
-- **Syarat gugur** dicek mesin tiap job intel. Level harga untuk syarat "harga tutup di bawah" diambil dari rekomendasi, bukan dari AI. Tiap syarat hanya memberi alert sekali per versi tesis.
+- **Syarat gugur** dicek mesin tiap job intel. Level harga untuk syarat "harga tutup di bawah" diambil dari rekomendasi (atau dari stop loss posisimu bila tidak ada rekomendasi), bukan dari AI, dan memakai harga penutupan hari bursa terakhir yang sudah selesai. Tiap syarat memberi alert sekali selama kondisinya terpenuhi (tidak terulang walau tesis ditulis ulang), lalu siap memberi alert lagi setelah kondisinya pulih. Status ini ada di `settings.thesis_rule_state`.
 - **Kuota AI harian** (reset 00.00 WIB) ada di `settings.ai_budget`: `morning` 34, `morning_cio` 6 (cadangan khusus CIO), `cek` 60, `intel` 80, `evening` 10. Pemakaian hari ini di `settings.ai_used`. Ubah angka dengan SQL `update settings set value = '{...}' where key = 'ai_budget';`.
 - **Rumor** tidak pernah jadi satu-satunya alasan: pilihan CIO yang semua alasannya rumor dibuang otomatis.
 

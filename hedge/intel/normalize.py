@@ -143,33 +143,65 @@ def _when(i: IntelItem) -> datetime:
     return i.published_at or i.fetched_at
 
 
-def _clusters(items: list[IntelItem]) -> list[list[int]]:
+def _similar(ta: str, tb: str, wa: set[str] | None = None, wb: set[str] | None = None) -> bool:
     from difflib import SequenceMatcher
 
-    n = len(items)
-    parent = list(range(n))
+    if wa is not None and wb is not None and wa and wb:
+        # saring murah: judul yang mirip ≥ 0,8 per huruf hampir pasti berbagi ≥ separuh katanya
+        if len(wa & wb) * 2 < min(len(wa), len(wb)):
+            return False
+    sm = SequenceMatcher(None, ta, tb, autojunk=False)
+    return sm.real_quick_ratio() >= SIMILAR and sm.quick_ratio() >= SIMILAR and sm.ratio() >= SIMILAR
 
-    def find(x: int) -> int:
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
+
+def _linkable(a: IntelItem, b: IntelItem) -> bool:
+    """Dua item boleh langsung disatukan: beda sumber, tidak menyangkut aset yang berbeda, ≤ 48 jam."""
+    if a.source == b.source:  # sumber sama tidak pernah dihitung dua kali (judul generik BEI/SEC mirip semua)
+        return False
+    if a.assets and b.assets and not set(map(tuple, a.assets)) & set(map(tuple, b.assets)):
+        return False
+    return abs(_when(a) - _when(b)) <= STORY_WINDOW
+
+
+class _Union:
+    def __init__(self, n: int) -> None:
+        self.parent = list(range(n))
+
+    def find(self, x: int) -> int:
+        p = self.parent
+        while p[x] != x:
+            p[x] = p[p[x]]
+            x = p[x]
         return x
 
+    def join(self, a: int, b: int) -> None:
+        self.parent[self.find(b)] = self.find(a)
+
+    def groups(self) -> list[list[int]]:
+        out: dict[int, list[int]] = {}
+        for k in range(len(self.parent)):
+            out.setdefault(self.find(k), []).append(k)
+        return list(out.values())
+
+
+def _clusters(items: list[IntelItem], fixed: int = 0) -> list[list[int]]:
+    """Klaster judul mirip. `fixed` item pertama sudah punya cerita: tidak dibandingkan satu sama lain,
+    hanya disatukan menurut story_id-nya; item sesudahnya dibandingkan dengan semua item."""
+    n = len(items)
+    u = _Union(n)
+    first_of: dict[str, int] = {}
+    for k in range(fixed):
+        sid = items[k].story_id
+        if sid:
+            u.join(first_of.setdefault(sid, k), k)
     titles = [_norm_title(i.title) for i in items]
-    order = sorted(range(n), key=lambda k: _when(items[k]))
-    for a_pos, a in enumerate(order):
-        for b in order[a_pos + 1:]:
-            if _when(items[b]) - _when(items[a]) > STORY_WINDOW:
-                break
-            if find(a) == find(b):
-                continue
-            sm = SequenceMatcher(None, titles[a], titles[b], autojunk=False)
-            if sm.real_quick_ratio() >= SIMILAR and sm.quick_ratio() >= SIMILAR and sm.ratio() >= SIMILAR:
-                parent[find(b)] = find(a)
-    groups: dict[int, list[int]] = {}
-    for k in range(n):
-        groups.setdefault(find(k), []).append(k)
-    return list(groups.values())
+    words = [set(t.split()) for t in titles]
+    for b in range(fixed, n):
+        for a in range(b):
+            if (u.find(a) != u.find(b) and _linkable(items[a], items[b])
+                    and _similar(titles[a], titles[b], words[a], words[b])):
+                u.join(a, b)
+    return u.groups()
 
 
 def group_independent(items: list[IntelItem]) -> dict[str, int]:
@@ -185,19 +217,24 @@ def group_independent(items: list[IntelItem]) -> dict[str, int]:
 def assign_stories(new: list[IntelItem], recent: list[IntelItem]) -> list[IntelItem]:
     """Isi story_id & independent_sources item baru, membandingkan juga dengan item DB 48 jam terakhir.
 
-    Mengembalikan item lama yang jumlah sumbernya berubah (untuk diperbarui di DB).
+    Item lama tidak dibandingkan ulang satu sama lain (sudah punya cerita), jadi biayanya
+    baru × (lama + baru), bukan (lama + baru)². Mengembalikan item lama yang berubah (untuk diperbarui di DB).
     """
     import uuid
 
     allx = list(recent) + list(new)
+    nr = len(recent)
     changed: list[IntelItem] = []
-    for g in _clusters(allx):
-        members = [allx[k] for k in g]
-        sid = next((m.story_id for m in sorted(members, key=_when) if m.story_id), None) or str(uuid.uuid4())
-        count = len({m.source for m in members})
-        for m in members:
+    for g in _clusters(allx, fixed=nr):
+        if all(k < nr for k in g) and len({allx[k].story_id for k in g}) == 1:
+            continue  # cerita lama yang tidak tersentuh item baru
+        members = sorted(g, key=lambda k: _when(allx[k]))
+        sid = next((allx[k].story_id for k in members if allx[k].story_id), None) or str(uuid.uuid4())
+        count = len({allx[k].source for k in g})
+        for k in g:
+            m = allx[k]
             old = (m.story_id, m.independent_sources)
             m.story_id, m.independent_sources = sid, count
-            if m in recent and (m.story_id, m.independent_sources) != old:
+            if k < nr and (m.story_id, m.independent_sources) != old:
                 changed.append(m)
     return changed

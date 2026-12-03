@@ -173,7 +173,7 @@ def cio_decide(market: Market, stance: str, items: list[dict]) -> list[CioPick]:
         try:
             out.append(CioPick.model_validate(raw.model_dump()))
         except ValidationError:
-            log.info("Pilihan %s dibuang: alasannya hanya rumor", raw.symbol)
+            log.info("Satu pilihan CIO dibuang: alasannya hanya rumor")
     return out[:limit]
 
 
@@ -282,7 +282,7 @@ def analyze_market(market: Market, stance: str, candidates: list[tuple[Asset, pd
                 notes.append("Crypto: kuota AI habis, sebagian analisis tokenomics dilewati")
                 break
             except Exception as e:  # noqa: BLE001  (LLMUnavailable, jaringan)
-                log.warning("Tokenomics %s gagal: %s", sym, type(e).__name__)
+                log.warning("Tokenomics satu koin gagal: %s", type(e).__name__)
                 continue
             toks[sym] = tv.model_dump()
 

@@ -147,7 +147,7 @@ def earnings_calendar(keys: Iterable[tuple[str, str]], today: date, horizon_days
         try:
             cal = yf.Ticker(ticker).calendar or {}
         except Exception as e:  # noqa: BLE001
-            log.info("Kalender %s gagal: %s", ticker, type(e).__name__)
+            log.info("Kalender satu emiten gagal: %s", type(e).__name__)
             continue
         url = f"https://finance.yahoo.com/quote/{ticker}"
         for d in cal.get("Earnings Date") or []:
@@ -262,7 +262,7 @@ def collect_catalysts(today: date, horizon_days: int = 30, *, focus: set[tuple[s
         try:
             return fn()
         except Exception as e:  # noqa: BLE001
-            log.warning("Katalis %s gagal: %s", label, e)
+            log.warning("Katalis %s gagal: %s", label, type(e).__name__)
             failures.append(f"Katalis {label}: {type(e).__name__}")
             return []
 

@@ -23,7 +23,7 @@ def _changes(ticker: str) -> dict | None:
     try:
         close = yf.Ticker(ticker).history(period="1mo", interval="1d")["Close"].dropna()
     except Exception as e:  # noqa: BLE001
-        log.warning("Makro %s gagal: %s", ticker, e)
+        log.warning("Makro %s gagal: %s", ticker, e)  # log-aman: ticker indeks/kurs publik, bukan posisi
         return None
     if len(close) < 6:
         return None

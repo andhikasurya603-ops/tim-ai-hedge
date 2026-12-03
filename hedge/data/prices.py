@@ -65,7 +65,7 @@ def _yf_batch(tickers: list[str], days: int) -> dict[str, pd.DataFrame]:
             data = yf.download(chunk, start=str(start), interval="1d", group_by="ticker",
                                auto_adjust=True, progress=False, threads=True)
         except Exception as e:  # noqa: BLE001
-            log.warning("yfinance batch gagal (%d ticker): %s", len(chunk), e)
+            log.warning("yfinance batch gagal (%d ticker): %s", len(chunk), type(e).__name__)
             continue
         if data is None or data.empty:
             continue
@@ -88,7 +88,7 @@ def _toko_idr_bases() -> frozenset[str]:
         markets = ccxt.tokocrypto({"timeout": 20000}).load_markets()
         return frozenset(m.split("/")[0] for m in markets if m.endswith("/IDR"))
     except Exception as e:  # noqa: BLE001
-        log.warning("Daftar pasar Tokocrypto gagal: %s", e)
+        log.warning("Daftar pasar Tokocrypto gagal: %s", e)  # log-aman: daftar seluruh pasar
         return frozenset()
 
 
@@ -102,7 +102,7 @@ def _toko_ohlcv(base: str, timeframe: str, n: int) -> pd.DataFrame | None:
         return None
     df = _from_ms_rows([[row[0], *map(float, row[1:6])] for row in rows])
     if datetime.now(timezone.utc) - df.index[-1].to_pydatetime().replace(tzinfo=timezone.utc) > STALE_AFTER:
-        log.info("Tokocrypto %s/IDR basi (bar terakhir %s), pindah ke harga global", base, df.index[-1])
+        log.info("Satu koin Tokocrypto/IDR basi, pindah ke harga global")
         return None
     return df
 
@@ -117,7 +117,7 @@ def _exchange(eid: str):
         ex.load_markets()
         return ex
     except Exception as e:  # noqa: BLE001
-        log.warning("Exchange %s tidak bisa diakses: %s", eid, e)
+        log.warning("Exchange %s tidak bisa diakses: %s", eid, e)  # log-aman: nama exchange saja
         return None
 
 
@@ -143,7 +143,7 @@ def _global_ohlcv(base: str, timeframe: str, n: int) -> pd.DataFrame | None:
                 df = _from_ms_rows(rows)
                 return df[~df.index.duplicated(keep="last")].tail(n)
         except Exception as e:  # noqa: BLE001
-            log.warning("%s %s/USDT gagal: %s", eid, base, e)
+            log.warning("%s: satu pasangan /USDT gagal: %s", eid, type(e).__name__)
     return None
 
 
@@ -223,7 +223,7 @@ def _crypto(asset: Asset, timeframe: str, n: int) -> pd.DataFrame | None:
         try:
             df = _toko_ohlcv(base, timeframe, n)
         except Exception as e:  # noqa: BLE001 - Tokocrypto gagal/timeout: pindah ke harga global
-            log.info("Tokocrypto %s gagal (%s), pakai harga global", base, e)
+            log.info("Satu koin Tokocrypto gagal (%s), pakai harga global", type(e).__name__)
             df = None
         if df is not None and not df.empty:
             _last_source[asset.key] = SRC_TOKO
@@ -245,7 +245,7 @@ def fetch_daily(asset: Asset, days: int = 400) -> pd.DataFrame | None:
             df = _yf_history(yf_ticker(asset), min(days, STOCK_MAX_DAYS))
         return _normalize(df, MIN_ROWS)
     except Exception as e:  # noqa: BLE001
-        log.warning("Harga harian %s/%s gagal: %s", asset.market, asset.symbol, e)
+        log.warning("Harga harian satu aset %s gagal: %s", asset.market, type(e).__name__)
         return None
 
 
@@ -259,7 +259,7 @@ def fetch_hourly(asset: Asset, hours: int = 168) -> pd.DataFrame | None:
                 df = df.tail(hours)
         return _normalize(df, MIN_HOURLY_ROWS)
     except Exception as e:  # noqa: BLE001
-        log.warning("Harga per jam %s/%s gagal: %s", asset.market, asset.symbol, e)
+        log.warning("Harga per jam satu aset %s gagal: %s", asset.market, type(e).__name__)
         return None
 
 
@@ -271,7 +271,7 @@ def fetch_many(assets: list[Asset], days: int = 400) -> tuple[dict[tuple[str, st
         try:
             raw = _yf_batch([yf_ticker(a) for a in stocks], min(days, STOCK_MAX_DAYS))
         except Exception as e:  # noqa: BLE001
-            log.warning("yfinance batch gagal: %s", e)
+            log.warning("yfinance batch gagal: %s", type(e).__name__)
             raw = {}
         for a in stocks:
             df = _normalize(raw.get(yf_ticker(a)), MIN_ROWS)

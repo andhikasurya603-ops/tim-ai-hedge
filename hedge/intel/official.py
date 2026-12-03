@@ -36,6 +36,7 @@ BROWSER = {
     "Referer": "https://www.idx.co.id/id/perusahaan-tercatat/keterbukaan-informasi/",
 }
 BACKFILL_MAX = timedelta(days=7)
+BACKFILL_OVERLAP = timedelta(hours=1)  # item yang terbit terlambat di sekitar kursor tetap tertangkap (dedup lewat hash)
 ALERT_EVERY = timedelta(hours=6)
 SOURCE_NAME = {"bei": "BEI (keterbukaan informasi)", "sec": "SEC EDGAR", "kucoin": "Pengumuman KuCoin",
                "listing": "Daftar koin exchange lokal"}
@@ -144,7 +145,7 @@ def backfill_since(source: str, now: datetime) -> datetime:
     floor = now - BACKFILL_MAX
     if not last:
         return floor
-    return max(datetime.fromisoformat(last), floor)
+    return max(datetime.fromisoformat(last) - BACKFILL_OVERLAP, floor)
 
 
 def mark_ok(source: str, now: datetime) -> None:
@@ -156,7 +157,7 @@ def mark_ok(source: str, now: datetime) -> None:
 IDX_HOSTS = ("https://www.idx.id", "https://www.idx.co.id")
 IDX_ANN_PATH = "/primary/ListedCompany/GetAnnouncement"
 IDX_PAGE = 100
-IDX_MAX_PAGES = 10
+IDX_MAX_PAGES = 30  # 3.000 pengumuman: cukup untuk isi ulang 7 hari
 IDX_FALLBACK_URL = "https://www.idx.co.id/id/perusahaan-tercatat/keterbukaan-informasi/"
 RELAY_HOSTS = {"www.idx.co.id", "idx.co.id", "www.idx.id", "idx.id"}
 
@@ -251,7 +252,8 @@ def parse_idx_announcements(data: dict) -> list[IntelItem]:
     return out
 
 
-def _idx_fetch(since: datetime, client: httpx.Client | None, now: datetime) -> list[IntelItem]:
+def _idx_fetch(since: datetime, client: httpx.Client | None, now: datetime) -> tuple[list[IntelItem], bool]:
+    """(item, terpotong). Terpotong = BEI punya lebih banyak pengumuman daripada batas halaman."""
     own = client is None
     client = client or httpx.Client(follow_redirects=True)
     try:
@@ -261,13 +263,15 @@ def _idx_fetch(since: datetime, client: httpx.Client | None, now: datetime) -> l
                       "dateFrom": since.astimezone(WIB).strftime("%Y%m%d"),
                       "dateTo": now.astimezone(WIB).strftime("%Y%m%d"), "lang": "id", "keyword": ""}
             data = _idx_get(client, IDX_ANN_PATH, params)
+            if not isinstance(data, dict) or "Replies" not in data:
+                raise ValueError("format jawaban BEI berubah (tidak ada 'Replies')")
             batch = parse_idx_announcements(data)
             items += [i for i in batch if not i.published_at or i.published_at >= since]
             total = int(data.get("ResultCount") or 0)
             if len(batch) < IDX_PAGE or (page + 1) * IDX_PAGE >= total:
-                break
+                return items, False
             _sleep(1.0)
-        return items
+        return items, True
     finally:
         if own:
             client.close()
@@ -277,7 +281,7 @@ def idx_disclosures(since: datetime, client: httpx.Client | None = None, now: da
     """Keterbukaan informasi & pengumuman emiten BEI sejak `since`. Semua jalur diblokir → [] + peringatan."""
     now = now or datetime.now(timezone.utc)
     try:
-        return _idx_fetch(since, client, now)
+        return _idx_fetch(since, client, now)[0]
     except Blocked as e:
         report_failure("bei", f"semua jalur ke situs BEI diblokir ({e})", now)
     except (httpx.HTTPError, ValueError, KeyError) as e:
@@ -287,14 +291,19 @@ def idx_disclosures(since: datetime, client: httpx.Client | None = None, now: da
 
 def collect_idx(now: datetime, client: httpx.Client | None = None) -> list[IntelItem]:
     """Dipakai job intel: isi ulang sejak keberhasilan terakhir; gagal → [] + peringatan (maks 1×/6 jam)."""
+    since = backfill_since("bei", now)
     try:
-        items = _idx_fetch(backfill_since("bei", now), client, now)
+        items, truncated = _idx_fetch(since, client, now)
     except Blocked as e:
         report_failure("bei", f"semua jalur ke situs BEI diblokir ({e})", now)
         return []
     except Exception as e:  # noqa: BLE001
         report_failure("bei", f"{type(e).__name__}: {e}", now)
         return []
+    if truncated:  # kursor tidak dimajukan supaya celah tidak dianggap sudah terbaca
+        report_failure("bei", f"hasil terpotong: lebih dari {IDX_PAGE * IDX_MAX_PAGES} pengumuman sejak "
+                              f"{since.astimezone(WIB):%d-%m-%Y %H.%M} WIB, sebagian terlewat", now)
+        return items
     mark_ok("bei", now)
     return items
 
@@ -404,7 +413,7 @@ def _sec_submission_items(client: httpx.Client, ticker: str, cik: int, since: da
             try:
                 data.update(parse_form4(_sec_get(client, url).text))
             except (httpx.HTTPError, ET.ParseError) as e:
-                log.info("Form 4 %s gagal diurai: %s", acc, type(e).__name__)
+                log.info("Satu Form 4 gagal diurai: %s", type(e).__name__)
         desc = (r.get("primaryDocDescription") or [""] * (i + 1))[i] or ""
         out.append(IntelItem(kind="fakta_resmi", source="sec", source_market="US", source_url=url,
                              title=f"{ticker}: {form} {name}".strip(), summary=desc, published_at=published,
@@ -465,7 +474,7 @@ def sec_filings(tickers: set[str], since: datetime, universe: set[str] | None = 
             try:
                 items += _sec_submission_items(client, t, cik, since, budget)
             except httpx.HTTPError as e:
-                log.info("Submissions %s gagal: %s", t, type(e).__name__)
+                log.info("Submissions satu emiten gagal: %s", type(e).__name__)
         wide = {c: t for c, t in rev.items() if t in {u.upper() for u in (universe or set())} and t not in focus}
         if wide:
             for form in ("8-K", "4"):
@@ -569,9 +578,10 @@ EXCHANGE_URL = {
 
 
 def listing_changes(current: dict[str, set[str]], now: datetime) -> list[IntelItem]:
-    """Koin baru di Tokocrypto/Pintu/Triv/FLOQ dibanding snapshot terakhir (settings.listing_snapshot).
+    """Koin baru di Tokocrypto/Pintu/Triv/FLOQ dibanding snapshot (settings.listing_snapshot).
 
-    Snapshot pertama per exchange hanya disimpan (tanpa item) supaya tidak membanjiri.
+    Snapshot = semua koin yang pernah terlihat per exchange. Snapshot pertama hanya disimpan (tanpa item)
+    supaya tidak membanjiri.
     """
     prev = _get_map("listing_snapshot")
     items: list[IntelItem] = []
@@ -586,7 +596,7 @@ def listing_changes(current: dict[str, set[str]], now: datetime) -> list[IntelIt
                     source_url=f"{EXCHANGE_URL.get(ex, '')}?koin={s}&tgl={now:%Y%m%d}",
                     title=f"{s} kini bisa diperdagangkan di {ex}", published_at=now, assets=[("CRYPTO", s)],
                     data={"jenis": "listing_baru", "exchange": ex, "symbol": s}))
-        prev[ex] = sorted(syms)
+        prev[ex] = sorted(syms | before)  # gabungan yang pernah terlihat: koin yang hilang sekali tidak jadi "baru"
     try:
         STATE.set("listing_snapshot", prev)
     except Exception as e:  # noqa: BLE001
@@ -625,9 +635,12 @@ def main() -> None:
     from hedge.store import db
 
     now = datetime.now(timezone.utc)
-    items = _idx_fetch(backfill_since("bei", now), None, now)
+    items, truncated = _idx_fetch(backfill_since("bei", now), None, now)
     new = db.upsert_intel(items)
-    mark_ok("bei", now)
+    if truncated:
+        print("Peringatan: hasil BEI terpotong, kursor tidak dimajukan. Jalankan lagi nanti.")
+    else:
+        mark_ok("bei", now)
     print(f"{len(items)} item BEI diambil, {len(new)} baru disimpan.")
 
 

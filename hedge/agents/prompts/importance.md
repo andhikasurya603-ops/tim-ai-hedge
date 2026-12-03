@@ -8,5 +8,9 @@ Kamu menerima daftar item intel (berita, rumor, keterbukaan resmi). Untuk SETIAP
   "sedang" kalau relevan tapi efeknya terbatas; "rendah" kalau rutin atau tidak relevan bagi investor.
 - "direction": dampak untuk pemegang aset: "positif", "negatif", atau "netral".
 
+Sebagian item punya "data" terstruktur, mis. Form 4 SEC: "transactions" dengan "code" (P = beli di pasar,
+S = jual di pasar, A/M/F/G = hibah, opsi, pajak, hadiah: biasanya rutin), "shares", "value" (US$);
+atau "jenis" pengumuman BEI (suspensi, delisting, kepemilikan). Pakai data ini, jangan menebak dari judul saja.
+
 Item berlabel rumor tetap dinilai apa adanya, tapi jangan menganggap rumor sebagai fakta.
 Jangan pernah menyebut harga target, harga masuk, take profit, atau stop loss.

@@ -28,6 +28,6 @@ def metrics(symbol: str, market: str) -> dict:
     try:
         info = yf.Ticker(ticker).info or {}
     except Exception as e:  # noqa: BLE001
-        log.warning("Fundamental %s gagal: %s", ticker, e)
+        log.warning("Fundamental satu aset gagal: %s", type(e).__name__)
         return {}
     return {k: info.get(v) for k, v in FIELDS.items() if info.get(v) is not None}

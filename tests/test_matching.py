@@ -70,3 +70,45 @@ def test_assign_stories_reuses_recent_story_id():
     assign_stories(new, recent=[old])
     assert new[0].story_id == old.story_id and new[0].independent_sources == 2
     assert new[1].story_id and new[1].story_id != old.story_id and new[1].independent_sources == 1
+
+
+def test_same_source_filings_with_generic_titles_get_own_story():
+    a = it("BBCA: Laporan Informasi atau Fakta Material", "IDX", source="bei", url="https://idx.co.id/a.pdf")
+    b = it("BBRI: Laporan Informasi atau Fakta Material", "IDX", source="bei", url="https://idx.co.id/b.pdf")
+    a.kind = b.kind = "fakta_resmi"
+    a.assets, b.assets = [("IDX", "BBCA")], [("IDX", "BBRI")]
+    assign_stories([a, b], recent=[])
+    assert a.story_id != b.story_id and a.independent_sources == b.independent_sources == 1
+
+
+def test_similar_titles_about_different_assets_not_merged():
+    a = it("Apple Inc. files 8-K current report", "US", source="sec", url="https://sec.gov/a")
+    b = it("Apple Inc files 8-K current report!", "US", source="news", url="https://n.com/b")
+    a.assets, b.assets = [("US", "AAPL")], [("US", "AAPLX")]
+    assert group_independent([a, b])[b.hash] == 1
+
+
+def test_assign_stories_does_not_regroup_recent_items():
+    r1 = it("Bank Central Asia umumkan dividen interim Rp50", "IDX", source="a", t=T - timedelta(hours=5))
+    r2 = it("Bank Central Asia umumkan dividen interim Rp50.", "IDX", source="b", t=T - timedelta(hours=4))
+    r1.story_id, r2.story_id = "s1", "s2"
+    changed = assign_stories([it("Harga emas dunia turun", "IDX", source="c")], recent=[r1, r2])
+    assert changed == [] and (r1.story_id, r2.story_id) == ("s1", "s2")
+
+
+def test_assign_stories_fast_with_many_recent_items():
+    import random
+    import time
+    rnd = random.Random(1)
+    words = [f"kata{i}" for i in range(400)]
+    recent = []
+    for k in range(800):
+        r = it(" ".join(rnd.choice(words) for _ in range(9)), "IDX", source=f"s{k % 7}",
+               t=T - timedelta(minutes=k), url=f"https://ex.com/r{k}")
+        r.story_id = f"sid{k}"
+        recent.append(r)
+    new = [it(" ".join(rnd.choice(words) for _ in range(9)), "IDX", source="n", url=f"https://ex.com/n{k}")
+           for k in range(20)]
+    t0 = time.perf_counter()
+    assign_stories(new, recent)
+    assert time.perf_counter() - t0 < 2.0

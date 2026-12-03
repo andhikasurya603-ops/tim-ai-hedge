@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from hedge.agents import budget
 from hedge.agents.llm import ask_json
+from hedge.intel.importance import data_brief
 from hedge.agents.roles import load_prompt
 from hedge.data import prices
 from hedge.models import Asset
@@ -94,7 +95,8 @@ def intel_brief(items: list, n: int = 25) -> list[dict]:
         when = it.published_at or it.fetched_at
         out.append({"judul": it.title, "ringkasan": (it.summary or "")[:300], "label": it.kind,
                     "kredibilitas": it.credibility, "penting": it.importance, "arah": it.direction,
-                    "url": it.source_url, "tanggal": when.date().isoformat() if when else None})
+                    "url": it.source_url, "tanggal": when.date().isoformat() if when else None,
+                    "data": data_brief(it.data)})
     return out
 
 
@@ -131,17 +133,47 @@ def update_thesis(market: str, symbol: str, inputs: ThesisInputs, *, job: str, r
 
 # ---------- syarat gugur ----------
 
+CLOSE_HISTORY_DAYS = 120  # fetch_daily butuh ≥ 60 baris (MIN_ROWS)
+SESSION_CLOSE = {"IDX": ("Asia/Jakarta", 16, 15), "US": ("America/New_York", 16, 0)}
+
+
+def last_closed(df, market: str, now: datetime) -> float | None:
+    """Harga tutup candle harian terakhir yang SUDAH selesai (candle hari ini yang masih berjalan dibuang)."""
+    from zoneinfo import ZoneInfo
+
+    if df is None or df.empty:
+        return None
+    if market == "CRYPTO":
+        today, closed = now.astimezone(timezone.utc).date(), False  # candle harian crypto = hari UTC
+    else:
+        tz, h, m = SESSION_CLOSE[market]
+        local = now.astimezone(ZoneInfo(tz))
+        today, closed = local.date(), (local.hour, local.minute) >= (h, m)
+    last = df.index[-1]
+    last_day = last.date() if hasattr(last, "date") else last
+    rows = df["close"]
+    if last_day >= today and not closed:
+        rows = rows.iloc[:-1]
+    return float(rows.iloc[-1]) if len(rows) else None
+
+
 def _eval_close_below(market: str, symbol: str, params: RuleParams, ctx: dict) -> tuple[bool, str]:
     rec = ctx.get("rec")
     level_name = params.level_from or "sl"
     level = (rec or {}).get(level_name)
     if not rec or level is None:
         return False, ""
-    df = prices.fetch_daily(Asset(symbol, market, rec.get("tier") or "L1"), days=30)
-    if df is None or df.empty:
+    df = prices.fetch_daily(Asset(symbol, market, rec.get("tier") or "L1"), days=CLOSE_HISTORY_DAYS)
+    close = last_closed(df, market, ctx["now"])
+    if close is None:
         return False, ""
-    close = float(df["close"].iloc[-1])
     return close < float(level), f"harga tutup terakhir di bawah level {level_name} rekomendasi"
+
+
+def _position_levels(p: dict) -> dict:
+    """Level pengganti untuk posisi milikmu yang tidak punya rekomendasi terbuka."""
+    entry = p.get("entry_price")
+    return {"tier": p.get("tier"), "sl": p.get("stop_current"), "entry_low": entry, "entry_high": entry}
 
 
 def _eval_unlock(market: str, symbol: str, params: RuleParams, ctx: dict) -> tuple[bool, str]:
@@ -185,15 +217,35 @@ EVALUATORS: dict[str, Callable[[str, str, RuleParams, dict], tuple[bool, str]]] 
 }
 
 
+RULE_STATE_KEY = "thesis_rule_state"
+
+
+def _rule_key(market: str, symbol: str, rule: "Rule") -> str:
+    import json
+
+    return f"{market}|{symbol}|{rule.kind}|{json.dumps(rule.params.model_dump(exclude_none=True), sort_keys=True)}"
+
+
 def check_invalidations(now: datetime, send: Callable[[str], Any] | None = None) -> list[Trigger]:
-    """Evaluasi syarat gugur untuk aset dengan rekomendasi/posisi terbuka. Tiap syarat dikirim sekali per versi tesis."""
+    """Evaluasi syarat gugur untuk aset dengan rekomendasi/posisi terbuka.
+
+    Tiap syarat memberi alert sekali selama kondisinya terpenuhi (tidak terulang saat tesis ditulis ulang
+    dengan syarat yang sama), dan siap memberi alert lagi setelah kondisinya kembali tidak terpenuhi.
+    Alert yang gagal terkirim dicoba lagi di job berikutnya.
+    """
     from hedge.notify import telegram
     from hedge.report.format import esc
 
     send = send or telegram.send
     recs = {(r["market"], r["symbol"]): r for r in db.open_recommendations()}
-    keys = set(recs) | db.user_position_keys()
+    for p in db.user_positions():
+        recs.setdefault((p["market"], p["symbol"]), _position_levels(p))
+    keys = set(recs)
+    raw_state = db.get_setting(RULE_STATE_KEY)
+    state = {k: v for k, v in (raw_state if isinstance(raw_state, dict) else {}).items()
+             if tuple(k.split("|", 2)[:2]) in keys}  # aset yang sudah tidak dipantau: lupakan
     out: list[Trigger] = []
+    errors = 0
     for market, symbol in sorted(keys):
         t = db.get_thesis(market, symbol)
         if not t:
@@ -208,22 +260,28 @@ def check_invalidations(now: datetime, send: Callable[[str], Any] | None = None)
             fn = EVALUATORS.get(rule.kind)
             if fn is None:
                 continue
-            reason = f"gugur:{rule.kind}"
-            if db.thesis_triggered(market, symbol, t["version"], reason):
-                continue
+            rk = _rule_key(market, symbol, rule)
             try:
                 hit, detail = fn(market, symbol, rule.params, {"rec": recs.get((market, symbol)), "now": now})
-            except Exception as e:  # noqa: BLE001
-                log.warning("Syarat %s %s gagal dicek: %s", rule.kind, symbol, e)
+            except Exception:  # noqa: BLE001
+                errors += 1
                 continue
             if not hit:
+                state.pop(rk, None)  # kondisi pulih: siap memberi alert lagi
                 continue
-            trig = Trigger(market, symbol, rule.kind, rule.description, detail)
-            db.log_thesis_trigger(market, symbol, t["version"], t.get("body") or {}, reason, detail)
-            out.append(trig)
+            if rk in state:
+                continue
             try:
                 send(f"⚠️ Tesis <b>{esc(symbol)}</b> gugur: {esc(rule.description or RULE_NAME[rule.kind])}"
                      f" ({esc(detail)}). Tinjau ulang posisimu; ketik /tesis {esc(symbol)} untuk detail.")
             except Exception as e:  # noqa: BLE001
                 log.warning("Kirim alert tesis gagal: %s", type(e).__name__)
+                continue  # tidak ditandai: dicoba lagi di job berikutnya
+            state[rk] = now.isoformat()
+            out.append(Trigger(market, symbol, rule.kind, rule.description, detail))
+            db.log_thesis_trigger(market, symbol, t["version"], t.get("body") or {}, f"gugur:{rule.kind}", detail)
+    if errors:
+        log.warning("%d syarat gugur gagal dicek", errors)
+    if state != raw_state:
+        db.set_setting(RULE_STATE_KEY, state)
     return out

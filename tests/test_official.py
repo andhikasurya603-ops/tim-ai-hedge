@@ -116,7 +116,7 @@ def test_blocked_source_returns_empty_and_warns_once_per_6h(st):
 
 def test_idx_backfill_since_last_success(st):
     st.set("intel_last_ok", {"bei": (NOW - timedelta(days=2)).isoformat()})
-    assert official.backfill_since("bei", NOW) == NOW - timedelta(days=2)
+    assert official.backfill_since("bei", NOW) == NOW - timedelta(days=2) - official.BACKFILL_OVERLAP
     st.set("intel_last_ok", {"bei": (NOW - timedelta(days=30)).isoformat()})
     assert official.backfill_since("bei", NOW) == NOW - timedelta(days=7)
     st.set("intel_last_ok", {})
@@ -207,3 +207,41 @@ def test_listing_diff_creates_items_only_after_first_snapshot(st):
     assert items[0].assets == [("CRYPTO", "NEWC")] and "Pintu" in items[0].title
     assert items[0].data == {"jenis": "listing_baru", "exchange": "Pintu", "symbol": "NEWC"}
     assert official.listing_changes(cur2, NOW) == []
+
+
+def test_coin_missing_one_run_is_not_new_when_it_returns(st):
+    official.listing_changes({"Pintu": {"BTC", "ETH", "SOL"}}, NOW)
+    assert official.listing_changes({"Pintu": {"BTC", "ETH"}}, NOW) == []  # SOL hilang sekali (halaman terpotong)
+    assert official.listing_changes({"Pintu": {"BTC", "ETH", "SOL"}}, NOW) == []
+
+
+def _idx_json(n, total):
+    base = json.loads((FX / "idx_announcement.json").read_text(encoding="utf-8"))
+    rep = base["Replies"][0]
+    reps = []
+    for i in range(n):
+        r = json.loads(json.dumps(rep))
+        r["pengumuman"]["JudulPengumuman"] = f"Pengumuman nomor {i}"
+        r["pengumuman"]["TglPengumuman"] = (NOW - timedelta(hours=1)).astimezone(official.WIB).strftime("%Y-%m-%dT%H:%M:%S")
+        for a in r.get("attachments") or []:
+            a["FullSavePath"] = f"https://idx.co.id/f{i}.pdf"
+        reps.append(r)
+    return {"ResultCount": total, "Replies": reps}
+
+
+def test_idx_truncated_backfill_warns_and_keeps_cursor(st):
+    last = (NOW - timedelta(days=3)).isoformat()
+    st.set("intel_last_ok", {"bei": last})
+    c = transport(lambda r: httpx.Response(200, json=_idx_json(official.IDX_PAGE, 100_000)), [])
+    items = official.collect_idx(NOW, client=c)
+    assert len(items) == official.IDX_PAGE * official.IDX_MAX_PAGES
+    assert st.get("intel_last_ok")["bei"] == last
+    assert st.sent and "terpotong" in st.sent[0]
+
+
+def test_idx_unexpected_shape_is_failure_not_empty_success(st):
+    last = (NOW - timedelta(days=1)).isoformat()
+    st.set("intel_last_ok", {"bei": last})
+    c = transport(lambda r: httpx.Response(200, json={"pesan": "format baru"}), [])
+    assert official.collect_idx(NOW, client=c) == []
+    assert st.get("intel_last_ok")["bei"] == last and st.sent
