@@ -267,3 +267,12 @@ Deno.test("weekly basi setelah Minggu 20.00 WIB", async () => {
   await runMonitor({ ...x2.d, db: db3 });
   assertEquals(x2.sent.filter((t) => t.includes("weekly")).length, 0);
 });
+
+Deno.test("onchain dan listing basi: tidak ada run ok dalam 1 jam → peringatan", async () => {
+  const db = new FakeDb();
+  db.runs = { onchain: "2026-12-07T01:50:00Z", listing: "2026-12-07T02:45:00Z" };
+  const x = deps(db, {}, MON_10_WIB);
+  await runMonitor(x.d);
+  assert(x.sent.some((t) => t.includes("onchain") && t.includes("basi")), x.sent.join("|"));
+  assertEquals(x.sent.filter((t) => t.includes("listing")).length, 0);
+});

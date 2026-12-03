@@ -237,6 +237,8 @@ function lastWeeklyDue(now: Date): Date {
 async function checkStaleJobs(db: Db, now: Date, send: (t: string) => Promise<void>): Promise<void> {
   const checks: { job: string; due: Date | null; text: string }[] = [
     { job: "intel", due: new Date(now.getTime() - 2 * HOUR), text: "tidak ada run berhasil dalam 2 jam" },
+    { job: "onchain", due: new Date(now.getTime() - HOUR), text: "tidak ada run berhasil dalam 1 jam" },
+    { job: "listing", due: new Date(now.getTime() - HOUR), text: "tidak ada run berhasil dalam 1 jam" },
     { job: "evening", due: lastEveningDue(now), text: "ringkasan sore/malam terakhir tidak jalan" },
     { job: "weekly", due: (() => { const w = lastWeeklyDue(now); return new Date(w.getTime() - 20 * HOUR); })(),
       text: "laporan mingguan belum jalan sejak Minggu" },
