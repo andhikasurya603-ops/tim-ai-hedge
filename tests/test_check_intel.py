@@ -8,7 +8,6 @@ from hedge.store import db
 from tests.test_check import ai  # noqa: F401  (fixture)
 
 TS = datetime(2026, 12, 3, 2, tzinfo=timezone.utc)
-CLOSING = "Aspek whale on-chain dan kesehatan koin aktif mulai Fase 3."
 
 
 def _intel(monkeypatch):
@@ -44,7 +43,7 @@ def test_check_crypto_includes_tokenomics(ai, monkeypatch):  # noqa: F811
     text = check.run_check("APT")
     order = ["Teknikal", "Tokenomics & whitepaper", "Gas jaringan Aptos", "Unlock tim besar",
              "Berita & keterbukaan informasi", "APT naik", "Rumor", "Rumor APT ETF", "Katalis", "Unlock APT",
-             "Tesis", "Ekosistem Aptos tumbuh.", "Unlock &gt; 2% suplai", "Zona masuk", "Sumber", CLOSING]
+             "Tesis", "Ekosistem Aptos tumbuh.", "Unlock &gt; 2% suplai", "Zona masuk", "Sumber"]
     pos = [text.index(k) for k in order]
     assert pos == sorted(pos)
     assert "skor 0,72" in text
@@ -65,7 +64,7 @@ def test_check_budget_exhausted_message(ai, monkeypatch):  # noqa: F811
     text = check.run_check("APT")
     assert "Kuota analisis hari ini habis, coba lagi besok setelah 07.00 WIB" in text
     # bagian tanpa AI tetap tampil
-    for k in ("Zona masuk", "TP1", "APT naik", "Rumor APT ETF", "Unlock APT", CLOSING):
+    for k in ("Zona masuk", "TP1", "APT naik", "Rumor APT ETF", "Unlock APT", "Whale"):
         assert k in text, k
     assert ai == [text]
 
@@ -103,3 +102,26 @@ def test_check_health_shown_when_ai_quota_exhausted(ai, monkeypatch):  # noqa: F
     monkeypatch.setattr(roles, "macro_view", out)
     text = check.run_check("APT")
     assert "Lolos cek kesehatan koin" in text
+
+
+def test_check_shows_whale_section_and_no_phase_note(ai, monkeypatch):  # noqa: F811
+    from hedge.whale import stocks
+
+    seen = {}
+
+    def whale(market, symbol, *, now=None, save=True):
+        seen["args"] = (market, symbol, save)
+        return stocks.WhaleView(market, symbol, ["Orang dalam (Form 4, 90 hari): beli US$2 jt (1×)"],
+                                {"form4_90h": {"bersih_usd": 2_000_000}})
+
+    monkeypatch.setattr(stocks, "whale_view", whale)
+    techs = []
+    monkeypatch.setattr(roles, "technical_views", lambda m, items: techs.extend(items) or [
+        roles.TechView(symbol=i["symbol"], style="swing", quality=8, notes="Tren naik rapi") for i in items])
+    monkeypatch.setattr(check, "lookup", lambda s: [Asset(symbol="NVDA", market="US", tier="L1", venues=["Ajaib"])])
+    text = check.run_check("NVDA")
+    assert seen["args"] == ("US", "NVDA", True)
+    assert "<b>Whale</b>" in text and "beli US$2 jt" in text
+    assert text.index("<b>Whale</b>") < text.index("Makro")
+    assert techs[0]["whale"] == {"form4_90h": {"bersih_usd": 2_000_000}}
+    assert "Fase 3" not in text and "mulai Fase" not in text

@@ -75,7 +75,7 @@ class Debate(BaseModel):
     bear: str
 
 
-ReasonKind = Literal["teknikal", "fundamental", "tokenomics", "katalis", "fakta_resmi", "berita", "rumor", "makro"]
+ReasonKind = Literal["teknikal", "fundamental", "tokenomics", "katalis", "fakta_resmi", "berita", "rumor", "makro", "whale"]
 
 
 class Reason(BaseModel):
@@ -227,7 +227,8 @@ def analyze_market(market: Market, stance: str, candidates: list[tuple[Asset, pd
                    notes: list[str] | None = None) -> list[Analyzed]:
     """technical → compute_levels → fundamental/tokenomics → debat → CIO.
 
-    `context`: {"intel": {sym: [...]}, "katalis": {sym: [...]}, "rotasi": {...}} (semua opsional).
+    `context`: {"intel": {sym: [...]}, "katalis": {sym: [...]}, "whale": {sym: {...}}, "rotasi": {...}}
+    (semua opsional).
     Raise LLMUnavailable/BudgetExhausted kalau teknikal atau CIO gagal; fundamental, tokenomics, dan debat
     dilewati (dicatat di `notes`) bila kuota habis, supaya CIO (anggaran cadangan) tetap bisa memutuskan.
     """
@@ -237,6 +238,7 @@ def analyze_market(market: Market, stance: str, candidates: list[tuple[Asset, pd
     notes = notes if notes is not None else []
     intel = ctx.get("intel") or {}
     cats = ctx.get("katalis") or {}
+    whale = ctx.get("whale") or {}
     market_ctx = {"rotasi": ctx["rotasi"]} if ctx.get("rotasi") else None
 
     def extra(sym: str) -> dict:
@@ -245,6 +247,8 @@ def analyze_market(market: Market, stance: str, candidates: list[tuple[Asset, pd
             d["intel_7_hari"] = intel[sym]
         if cats.get(sym):
             d["katalis_14_hari"] = cats[sym]
+        if whale.get(sym):
+            d["whale"] = whale[sym]
         return d
 
     by_sym = {a.symbol: (a, df) for a, df in candidates}

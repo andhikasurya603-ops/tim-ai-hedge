@@ -20,6 +20,7 @@ from hedge.notify import telegram
 from hedge.report.format import MARKET_NAME, format_morning
 from hedge.risk.sizing import apply_micin_cap, size_position
 from hedge.store import db
+from hedge.whale import stocks
 
 log = logging.getLogger(__name__)
 
@@ -207,6 +208,8 @@ def run_morning(now: datetime, *, dry_run: bool = False) -> str:
                      "CRYPTO": getattr(rot, "crypto", [])}
     intel_by = {a.key: _safe(lambda a=a: db.intel_for(a.market, a.symbol, days=7), [], "Intel aset") or []
                 for a, _ in short}
+    whale_by = {a.key: _safe(lambda a=a: stocks.whale_view(a.market, a.symbol, now=now, save=not dry_run), None,
+                             "Whale") for a, _ in short}
 
     def context_for(m: str) -> dict:
         keys = [a.key for a, _ in short if a.market == m]
@@ -214,6 +217,7 @@ def run_morning(now: datetime, *, dry_run: bool = False) -> str:
                 "katalis": {k[1]: thesis.catalyst_brief(_cat_rows([c for c in cats if (c.market, c.symbol) == k],
                                                                   today, CATALYST_AGENT_DAYS))
                             for k in keys if any((c.market, c.symbol) == k for c in cats)},
+                "whale": {k[1]: whale_by[k].data for k in keys if whale_by.get(k) is not None and whale_by[k].data},
                 "rotasi": _rotation_brief(rot_by_market[m]) if rot_by_market[m] else None}
 
     macro_ctx = {"rotasi": {m: _rotation_brief(rows) for m, rows in rot_by_market.items() if rows},

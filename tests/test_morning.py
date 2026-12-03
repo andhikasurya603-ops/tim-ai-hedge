@@ -85,6 +85,14 @@ def fake(monkeypatch):
     monkeypatch.setattr(db, "intel_for", lambda m, s, days=7: [])
     monkeypatch.setattr(db, "recent_intel", lambda hours=48: [])
     monkeypatch.setattr(db, "user_position_keys", lambda: set())
+    from hedge.whale import stocks
+    f.whale_calls = []
+
+    def whale(market, symbol, *, now=None, save=True):
+        f.whale_calls.append((market, symbol, save))
+        return stocks.WhaleView(market, symbol, ["Asing net beli: 5 hari +Rp5 M"], {"asing_net_5h": 5e9})
+
+    monkeypatch.setattr(stocks, "whale_view", whale)
     monkeypatch.setattr(thesis, "update_thesis",
                         lambda m, s, inputs, *, job, reason=None: f.theses.append((m, s, job)))
     return f

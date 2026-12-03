@@ -123,3 +123,14 @@ export async function fetchBar(symbol: string, market: Market, since: Date, f: F
   }
   throw new Error(`harga ${base} tidak tersedia di Tokocrypto/Gate/KuCoin`);
 }
+
+// Penutupan kemarin dan harga terendah hari ini untuk saham IDX (alert ARB). Yahoo chart range=1d.
+export async function fetchIdxDay(symbol: string, f: FetchFn = fetch): Promise<{ prevClose: number; low: number } | null> {
+  // deno-lint-ignore no-explicit-any
+  const j: any = await getJson(f, `https://query1.finance.yahoo.com/v8/finance/chart/${
+    encodeURIComponent(yahooTicker(symbol, "IDX"))}?interval=1d&range=1d`);
+  const m = j?.chart?.result?.[0]?.meta;
+  const prevClose = Number(m?.chartPreviousClose);
+  const low = Number(m?.regularMarketDayLow);
+  return Number.isFinite(prevClose) && Number.isFinite(low) && prevClose > 0 && low > 0 ? { prevClose, low } : null;
+}

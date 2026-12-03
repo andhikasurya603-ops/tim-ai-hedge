@@ -23,10 +23,10 @@ from hedge.report.format import (MARKET_NAME, STYLE_NAME, TIER_NAME, esc, fmt_ca
 from hedge.risk.levels import compute_levels
 from hedge.risk.sizing import size_position
 from hedge.store import db
+from hedge.whale import stocks
 
 log = logging.getLogger(__name__)
 
-PHASE_NOTE = "Aspek whale on-chain dan kesehatan koin aktif mulai Fase 3."
 QUOTA_TEXT = "Kuota analisis hari ini habis, coba lagi besok setelah 07.00 WIB"
 FALLBACK_STYLE = "swing"
 INTEL_MAX = 5
@@ -177,12 +177,13 @@ def _sources_line(asset: Asset, *, fund: bool, tok: bool, intel: bool, ai: bool 
 
 
 def _no_ai(header: str, asset: Asset, df, summary: dict, intel: list, cats: list[dict], reason: str,
-           health_lines: list[str] | None = None) -> str:
+           health_lines: list[str] | None = None, whale_lines: list[str] | None = None) -> str:
     """Balasan saat AI tidak bisa dipakai: tetap tampilkan level hitungan kode, data, dan intel tersimpan."""
     lines = [header, "", reason,
              f"<b>Teknikal</b> (data tanpa penilaian AI): RSI {summary['rsi14']} · rasio volume "
              f"{summary['rasio_volume']} · perubahan 5 hari {summary['chg_5h_pct']}%"]
     lines += health_lines or []
+    lines += whale_lines or []
     lines += _intel_sections(intel, cats)
     lines += _thesis_lines(_stored_thesis(asset.market, asset.symbol), saved=False)
     levels = compute_levels(df, asset.market, asset.tier, FALLBACK_STYLE)
@@ -192,7 +193,7 @@ def _no_ai(header: str, asset: Asset, df, summary: dict, intel: list, cats: list
                      " bukan rekomendasi.</i>")
     else:
         lines += ["", "Tidak ada level beli: rasio untung:rugi di bawah syarat minimum untuk gaya swing."]
-    lines += [_sources_line(asset, fund=False, tok=False, intel=bool(intel), ai=False), "", f"<i>{PHASE_NOTE}</i>"]
+    lines.append(_sources_line(asset, fund=False, tok=False, intel=bool(intel), ai=False))
     return "\n".join(lines)
 
 
@@ -256,6 +257,10 @@ def build_check(symbol: str, market: str | None = None, *, save_thesis: bool = T
     if cats:
         ctx["katalis_30_hari"] = thesis.catalyst_brief(cats[:10])
     hl = _health_section(sym, save=save_thesis) if asset.market == "CRYPTO" else []
+    whale = stocks.whale_view(asset.market, sym, save=save_thesis)
+    if whale is not None and whale.data:
+        ctx["whale"] = whale.data
+    wl = stocks.whale_lines(whale)
     tok = None
     try:
         snap = macro.snapshot()
@@ -287,9 +292,9 @@ def build_check(symbol: str, market: str | None = None, *, save_thesis: bool = T
         deb = (roles.debate(asset.market, [item]) or [roles.Debate(symbol=sym, bull="-", bear="-")])[0]
         picks = roles.cio_decide(asset.market, mv.stance, [{**item, "bull": deb.bull, "bear": deb.bear}])
     except budget.BudgetExhausted:
-        return _no_ai(header, asset, df, summary, intel, cats, f"<b>{QUOTA_TEXT}</b>", hl)
+        return _no_ai(header, asset, df, summary, intel, cats, f"<b>{QUOTA_TEXT}</b>", hl, wl)
     except LLMUnavailable as e:
-        return _no_ai(header, asset, df, summary, intel, cats, f"Analisis AI tidak tersedia saat ini: {esc(e)}", hl)
+        return _no_ai(header, asset, df, summary, intel, cats, f"Analisis AI tidak tersedia saat ini: {esc(e)}", hl, wl)
 
     # tesis hidup: selalu dibuat/diperbarui oleh /cek (anggaran "cek"); gagal → tampilkan yang tersimpan
     th, saved = None, False
@@ -328,6 +333,7 @@ def build_check(symbol: str, market: str | None = None, *, save_thesis: bool = T
     else:
         lines.append("<b>Tokenomics & whitepaper</b>: data tidak tersedia saat ini")
     lines += hl
+    lines += wl
     lines += [f"<b>Makro</b>: sikap {esc(mv.stance)}: {esc(mv.notes)}",
               f"🐂 Bull: {esc(deb.bull)}", f"🐻 Bear: {esc(deb.bear)}"]
     lines += _intel_sections(intel, cats)
@@ -342,7 +348,7 @@ def build_check(symbol: str, market: str | None = None, *, save_thesis: bool = T
     else:
         lines += ["", "Tidak ada level beli: rasio untung:rugi di bawah syarat minimum "
                       "(1:2, micin 1:3) untuk gaya ini."]
-    lines += [_sources_line(asset, fund=bool(fund), tok=bool(tok), intel=bool(intel)), "", f"<i>{PHASE_NOTE}</i>"]
+    lines.append(_sources_line(asset, fund=bool(fund), tok=bool(tok), intel=bool(intel)))
     return "\n".join(lines)
 
 

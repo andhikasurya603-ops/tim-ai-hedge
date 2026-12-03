@@ -89,3 +89,38 @@ def test_stored_catalysts_merged_into_report(fake, monkeypatch):  # noqa: F811
     text = morning.run_morning(NOW)
     assert "Rilis inflasi BI tersimpan" in text
     assert text.count("Rapat FOMC") == 1  # katalis yang sama tidak dobel
+
+
+def test_whale_view_reaches_agents_context(fake, monkeypatch):  # noqa: F811
+    seen = {}
+
+    def analyze(market, stance, cands, macro_notes="", *, context=None, notes=None):
+        seen[market] = context
+        return []
+
+    monkeypatch.setattr(roles, "analyze_market", analyze)
+    morning.run_morning(NOW)
+    assert seen["IDX"]["whale"] == {"BBCA": {"asing_net_5h": 5e9}}
+    assert seen["US"]["whale"] == {"NVDA": {"asing_net_5h": 5e9}}
+    assert ("IDX", "BBCA", True) in fake.whale_calls
+    fake.whale_calls.clear()
+    morning.run_morning(NOW, dry_run=True)
+    assert fake.whale_calls and all(save is False for _, _, save in fake.whale_calls)
+
+
+def test_analyze_market_passes_whale_to_technical(monkeypatch):
+    import pandas as pd
+
+    from hedge.models import Asset
+    from tests.test_morning import make_df
+
+    got = {}
+
+    def tech(market, items, context=None):
+        got["items"] = items
+        return [roles.TechView(symbol=i["symbol"], style="swing", quality=1, notes="") for i in items]
+
+    monkeypatch.setattr(roles, "technical_views", tech)
+    a = Asset(symbol="BBCA", market="IDX", tier="L1", venues=[])
+    roles.analyze_market("IDX", "normal", [(a, make_df([100.0] * 80))], context={"whale": {"BBCA": {"x": 1}}})
+    assert got["items"][0]["whale"] == {"x": 1}

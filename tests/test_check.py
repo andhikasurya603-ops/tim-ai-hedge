@@ -51,6 +51,9 @@ def ai(monkeypatch):
     monkeypatch.setattr(health, "check_health", lambda symbol, now=None: health.Health(
         ok=True, reasons=[], top10_pct=0.2, unlock_30d_pct=0.0, volume_24h_idr=5e9, security_flags={}))
     monkeypatch.setattr(db, "save_health", lambda h: None)
+    from hedge.whale import stocks
+
+    monkeypatch.setattr(stocks, "whale_view", lambda market, symbol, *, now=None, save=True: None)
     return sent
 
 
@@ -66,10 +69,11 @@ def test_check_full_sections_in_order(ai, monkeypatch):
     monkeypatch.setattr(check, "lookup", lambda symbol: [Asset(symbol="BBCA", market="IDX", tier="L1",
                                                                 venues=["aplikasi sekuritas"])])
     text = check.run_check("BBCA")
-    order = ["Layak beli", "Teknikal", "Fundamental", "Buffett", "Makro", "Bull", "Bear", "Zona masuk",
-             "Sumber", "Aspek whale on-chain dan kesehatan koin aktif mulai Fase 3."]
+    order = ["Layak beli", "Teknikal", "Fundamental", "Buffett", "Whale", "Makro", "Bull", "Bear", "Zona masuk",
+             "Sumber"]
     pos = [text.index(k) for k in order]
     assert pos == sorted(pos)
+    assert text.rstrip().splitlines()[-1].startswith("Sumber")  # baris penutup fase sudah dihapus
 
 
 def test_check_unlisted_asset_marked_not_recommended(ai, monkeypatch):

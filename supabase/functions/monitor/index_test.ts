@@ -276,3 +276,13 @@ Deno.test("onchain dan listing basi: tidak ada run ok dalam 1 jam → peringatan
   assert(x.sent.some((t) => t.includes("onchain") && t.includes("basi")), x.sent.join("|"));
   assertEquals(x.sent.filter((t) => t.includes("listing")).length, 0);
 });
+
+Deno.test("monitor menjalankan alert darurat pasar bila sumber harian IDX ada", async () => {
+  const db = new FakeDb();
+  const x = deps(db, { "CRYPTO:BTC": { open: 1_600_000_000, high: 1_600_000_000, low: 1_500_000_000, close: 1_500_000_000 } },
+    MON_10_WIB);
+  await runMonitor(x.d);
+  assertEquals(x.sent.length, 0); // tanpa fetchIdxDay: alert darurat tidak jalan
+  await runMonitor({ ...x.d, fetchIdxDay: async () => null });
+  assert(x.sent.some((t) => t.startsWith("🚨 BTC turun")), x.sent.join(" | "));
+});

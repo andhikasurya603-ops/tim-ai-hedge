@@ -5,12 +5,15 @@ import { type Bar, type LifeEvent, type RecState, type Status, step } from "../_
 import { isOpen, type Market, wibDate, wibHour, wibMidnight } from "../_shared/markethours.ts";
 import { applyMicinCap, sizePosition } from "../_shared/sizing.ts";
 import { esc, fmtPrice } from "../_shared/telegram.ts";
+import { type IdxDay, runMarketAlerts } from "./market_alert.ts";
 
 export interface MonitorDeps {
   db: Db;
   now: Date;
   send(text: string): Promise<void>;
   fetchBar(symbol: string, market: Market, since: Date): Promise<Bar | null>;
+  // Alert darurat pasar (BTC jatuh, ARB) hanya jalan bila sumber harian IDX tersedia.
+  fetchIdxDay?(symbol: string): Promise<IdxDay | null>;
 }
 
 const MARKET_NAME: Record<Market, string> = { IDX: "Saham Indo", US: "Saham US", CRYPTO: "Crypto" };
@@ -170,6 +173,17 @@ export async function runMonitor(d: MonitorDeps): Promise<{ errors: string[] }> 
     }
   }
 
+  // ---------- alert darurat pasar ----------
+  if (d.fetchIdxDay) {
+    const fetchIdxDay = d.fetchIdxDay;
+    try {
+      errors.push(...await runMarketAlerts({ db, now, send: trySend, fetchBar: (s, m, since) => d.fetchBar(s, m, since),
+        fetchIdxDay }, recs, positions));
+    } catch (e) {
+      errors.push(`alert darurat pasar: ${(e as Error).message}`);
+    }
+  }
+
   // ---------- laporan pagi hilang (sekali per hari, mulai 08.00 WIB) ----------
   if (wibHour(now) >= 8) {
     const today = wibDate(now);
@@ -305,12 +319,13 @@ if (import.meta.main) {
       return new Response("unauthorized", { status: 401 });
     }
     const { createSupabaseDb } = await import("../_shared/db.ts");
-    const { fetchBar } = await import("../_shared/prices.ts");
+    const { fetchBar, fetchIdxDay } = await import("../_shared/prices.ts");
     const { sendTelegram } = await import("../_shared/telegram.ts");
     const db = await createSupabaseDb();
     const now = new Date();
     try {
-      const { errors } = await runMonitor({ db, now, send: (t) => sendTelegram(t), fetchBar: (s, m, since) => fetchBar(s, m, since) });
+      const { errors } = await runMonitor({ db, now, send: (t) => sendTelegram(t), fetchBar: (s, m, since) => fetchBar(s, m, since),
+        fetchIdxDay: (s) => fetchIdxDay(s) });
       return Response.json({ ok: true, errors: errors.length });
     } catch (e) {
       const msg = (e as Error).message ?? String(e);
