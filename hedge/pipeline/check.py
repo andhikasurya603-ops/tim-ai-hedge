@@ -13,7 +13,7 @@ from hedge import config, runlog
 from hedge.agents import roles
 from hedge.agents.llm import LLMUnavailable
 from hedge.analysis import fundamentals, macro
-from hedge.data import listings, prices
+from hedge.data import listings, prices, universe
 from hedge.data.universe import IDX_MANUAL, IDX_VENUES, classify_tier
 from hedge.models import Asset
 from hedge.notify import telegram
@@ -63,7 +63,15 @@ def lookup(symbol: str) -> list[Asset]:
             out.append(Asset(symbol=symbol, market="IDX", tier=classify_tier("IDX", mcap, symbol), name=r.get("name", ""),
                              venues=list(IDX_VENUES), mcap=mcap))
     if any(listings.norm_us(r["symbol"]) == symbol for r in _csv_rows(listings.US_AVAILABLE)):
-        out.append(Asset(symbol=symbol, market="US", tier="L3", venues=["Ajaib"]))
+        # Halaman Ajaib kadang memuat kode non-US (mis. BBCA): wajib ada juga di bursa US (screener Nasdaq).
+        try:
+            row = next((r for r in universe._nasdaq_screener() if listings.norm_us(r["symbol"]) == symbol), None)
+        except Exception as e:  # noqa: BLE001
+            log.warning("Screener Nasdaq gagal: %s", e)
+            row = {"mcap": None, "name": ""}
+        if row is not None:
+            out.append(Asset(symbol=symbol, market="US", tier=classify_tier("US", row.get("mcap"), symbol),
+                             name=row.get("name") or "", venues=["Ajaib"], mcap=row.get("mcap")))
     venues = sorted({r["exchange"] for r in _csv_rows(listings.CRYPTO_MANUAL) if r["symbol"].upper() == symbol})
     if venues:
         out.append(Asset(symbol=symbol, market="CRYPTO", tier=classify_tier("CRYPTO", None, symbol), venues=venues))

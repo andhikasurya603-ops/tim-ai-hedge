@@ -91,3 +91,23 @@ def test_check_not_saved_as_recommendation(ai, monkeypatch):
     monkeypatch.setattr(check, "lookup", lambda symbol: [Asset(symbol="BBCA", market="IDX", tier="L1",
                                                                 venues=["aplikasi sekuritas"])])
     check.run_check("BBCA")
+
+
+def test_lookup_fallback_ignores_us_symbol_not_on_us_exchange(monkeypatch, tmp_path):
+    from hedge.data import listings, universe
+
+    monkeypatch.delenv("SUPABASE_URL", raising=False)
+    idx = tmp_path / "idx.csv"
+    idx.write_text("symbol,name,mcap\nBBCA,Bank Central Asia,700000000000000\n")
+    us = tmp_path / "us.csv"
+    us.write_text("symbol\nBBCA\nCOIN\n")
+    cr = tmp_path / "cr.csv"
+    cr.write_text("exchange,symbol\n")
+    monkeypatch.setattr(check, "IDX_MANUAL", idx)
+    monkeypatch.setattr(listings, "US_AVAILABLE", us)
+    monkeypatch.setattr(listings, "CRYPTO_MANUAL", cr)
+    monkeypatch.setattr(universe, "_nasdaq_screener", lambda: [{"symbol": "COIN", "name": "Coinbase", "price": 200.0,
+                                                                "mcap": 5e10}])
+    assert [a.market for a in check.lookup("BBCA")] == ["IDX"]
+    coin = check.lookup("COIN")
+    assert [(a.market, a.tier) for a in coin] == [("US", "L1")]
