@@ -1,0 +1,33 @@
+import { assertEquals } from "jsr:@std/assert@1";
+import { handleRelay } from "./index.ts";
+
+const ok = (async () => new Response('{"ResultCount":0}', { status: 200 })) as unknown as typeof fetch;
+
+function req(url: string, secret = "s") {
+  return new Request(`https://x.supabase.co/functions/v1/idx-relay?url=${encodeURIComponent(url)}`,
+    { headers: { "x-relay-secret": secret } });
+}
+
+Deno.test("relai menolak domain di luar daftar putih", async () => {
+  const seen: string[] = [];
+  const f = (async (u: string) => (seen.push(String(u)), new Response("x"))) as unknown as typeof fetch;
+  for (const u of ["https://evil.example.com/a", "https://idx.co.id.evil.com/a", "http://www.idx.co.id/a",
+    "https://user@evil.com/a", "file:///etc/passwd"]) {
+    assertEquals((await handleRelay(req(u), "s", f)).status, 400, u);
+  }
+  assertEquals(seen, []);
+});
+
+Deno.test("relai butuh header rahasia", async () => {
+  assertEquals((await handleRelay(req("https://www.idx.id/primary/x", "salah"), "s", ok)).status, 401);
+  assertEquals((await handleRelay(req("https://www.idx.id/primary/x", "s"), "", ok)).status, 401);
+});
+
+Deno.test("relai meneruskan ke domain BEI", async () => {
+  const seen: string[] = [];
+  const f = (async (u: string) => (seen.push(String(u)), new Response('{"a":1}', { status: 200 }))) as unknown as typeof fetch;
+  const r = await handleRelay(req("https://www.idx.id/primary/ListedCompany/GetAnnouncement?pageSize=1"), "s", f);
+  assertEquals(r.status, 200);
+  assertEquals(await r.text(), '{"a":1}');
+  assertEquals(seen, ["https://www.idx.id/primary/ListedCompany/GetAnnouncement?pageSize=1"]);
+});

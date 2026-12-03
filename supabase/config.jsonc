@@ -161,7 +161,8 @@
   // `monitor` dipanggil pg_cron dengan header Bearer MONITOR_SECRET (dari Vault).
   "functions": {
     "bot": { "verify_jwt": false },
-    "monitor": { "verify_jwt": false }
+    "monitor": { "verify_jwt": false },
+    "idx-relay": { "verify_jwt": false }
   },
 
   "analytics": {
