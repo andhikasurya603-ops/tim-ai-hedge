@@ -1,0 +1,50 @@
+name: evening
+
+on:
+  schedule:
+    - cron: "30 9 * * 1-5"   # 16.30 WIB: ringkasan sore (dilewati saat libur bursa)
+    - cron: "0 13 * * *"     # 20.00 WIB: briefing malam
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "sore atau malam"
+        type: choice
+        options: [sore, malam]
+        default: malam
+
+concurrency:
+  group: evening
+  cancel-in-progress: false
+
+jobs:
+  evening:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      GROQ_MODEL: ${{ vars.GROQ_MODEL }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      IDX_RELAY_URLS: ${{ secrets.IDX_RELAY_URLS }}
+      IDX_RELAY_SECRET: ${{ secrets.IDX_RELAY_SECRET }}
+      SCHEDULE: ${{ github.event.schedule }}
+      MODE_INPUT: ${{ inputs.mode }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install .
+      # Repo publik: log tidak boleh mencetak modal, posisi, atau isi ringkasan.
+      - run: python -m hedge.pipeline.evening --schedule "$SCHEDULE" --mode "$MODE_INPUT"
+      - name: Kabari Telegram kalau job crash sebelum/di luar Python
+        if: failure()
+        run: |
+          curl -s -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+            --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+            --data-urlencode "text=⚠️ Workflow evening gagal. Lihat ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" > /dev/null

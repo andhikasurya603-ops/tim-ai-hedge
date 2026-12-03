@@ -79,8 +79,8 @@ def fmt_pct(x: float) -> str:
     return f"{_trim(fmt_num(x * 100, 2))}%"
 
 
-def fmt_signed_pct(x: float) -> str:
-    return ("+" if x > 0 else "") + _trim(fmt_num(x, 1)) + "%"
+def fmt_signed_pct(x: float, decimals: int = 1) -> str:
+    return ("+" if x > 0 else "") + _trim(fmt_num(x, decimals)) + "%"
 
 
 def fmt_intel_line(it) -> str:
