@@ -2,6 +2,17 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from hedge import rules
+
+
+@pytest.fixture(autouse=True)
+def _default_rules(monkeypatch):
+    """Tes tidak membaca tabel `rules`: versi terbaru = versi 1 (default config.py), kecuali tes menggantinya."""
+    monkeypatch.setattr(rules, "_fetch", lambda version: None)
+    rules.clear_cache()
+    yield
+    rules.clear_cache()
+
 
 def make_df(closes, highs=None, lows=None, opens=None, volumes=None, start="2026-01-01"):
     closes = list(map(float, closes))

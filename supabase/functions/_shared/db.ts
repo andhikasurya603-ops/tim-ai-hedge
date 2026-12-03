@@ -32,6 +32,7 @@ export interface Rec {
   last_price_at?: string | null;
   status_at?: string;
   force_exit_reason?: string | null;
+  rule_version?: number; // versi aturan saat rekomendasi dibuat (Fase 4)
 }
 
 export interface Position {

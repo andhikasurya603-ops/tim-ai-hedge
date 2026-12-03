@@ -4,15 +4,9 @@ from __future__ import annotations
 import math
 from dataclasses import replace
 
-from hedge.config import (
-    FULL_CONVICTION,
-    MAX_POSITION_VALUE,
-    MICIN_MAX_EXPOSURE,
-    RISK_PCT,
-    Market,
-    Tier,
-)
+from hedge.config import Market, Tier
 from hedge.models import Sizing
+from hedge.rules import Rules, load_rules
 
 
 def size_position(
@@ -23,16 +17,18 @@ def size_position(
     entry: float,
     sl: float,
     fx_to_idr: float = 1.0,
+    rules: Rules | None = None,
 ) -> Sizing:
-    """`entry` = entry_mid. Level dalam quote_ccy; modal dan nilai dalam IDR."""
-    risk_pct = RISK_PCT[tier] * (1.0 if conviction >= FULL_CONVICTION else 0.5)
+    """`entry` = entry_mid. Level dalam quote_ccy; modal dan nilai dalam IDR. RISK_PCT tidak tunable."""
+    rules = rules or load_rules()
+    risk_pct = rules.risk_pct[tier] * (1.0 if conviction >= rules.full_conviction else 0.5)
     per_unit_risk = (entry - sl) * fx_to_idr
     if per_unit_risk <= 0:
         raise ValueError("entry harus di atas sl")
     units = capital_idr * risk_pct / per_unit_risk
     flag: str | None = None
 
-    cap_value = MAX_POSITION_VALUE * capital_idr
+    cap_value = rules.max_position_value * capital_idr
     if units * entry * fx_to_idr > cap_value + 1e-9:
         units = cap_value / (entry * fx_to_idr)
         flag = "batas_posisi"
@@ -52,9 +48,10 @@ def apply_micin_cap(
     tiers: list[Tier],
     capital: float,
     existing_micin_value: float,
+    rules: Rules | None = None,
 ) -> list[Sizing]:
     """Pangkas porsi micin berurutan supaya total nilai micin ≤ MICIN_MAX_EXPOSURE·modal."""
-    room = MICIN_MAX_EXPOSURE * capital - existing_micin_value
+    room = (rules or load_rules()).micin_max_exposure * capital - existing_micin_value
     out: list[Sizing] = []
     for s, tier in zip(picks_sizing, tiers, strict=True):
         if tier != "MICIN":

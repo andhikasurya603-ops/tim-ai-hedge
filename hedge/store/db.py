@@ -5,10 +5,13 @@ import os
 
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from hedge.config import QUOTE_CCY, SL_ATR_MULT, Market
+from hedge.config import QUOTE_CCY, Market
 from hedge.models import Asset, Pick, Sizing
+
+if TYPE_CHECKING:
+    from hedge.rules import Rules
 
 
 @lru_cache(maxsize=1)
@@ -66,15 +69,27 @@ def open_keys() -> set[tuple[str, str]]:
     return {(r["market"], r["symbol"]) for r in rows}
 
 
+def rules_row(version: int | None = None) -> dict | None:
+    """Baris tabel `rules` (`None` = versi terbaru)."""
+    q = client().table("rules").select("version,params")
+    q = q.eq("version", version) if version is not None else q.order("version", desc=True).limit(1)
+    rows = q.execute().data
+    return rows[0] if rows else None
+
+
 def insert_recommendation(pick: Pick, sizing: Sizing, *, fx_at_entry: float, expires_at: datetime,
-                          price_source: str) -> str:
+                          price_source: str, rules: "Rules | None" = None) -> str:
+    """`rules` = aturan yang dipakai menghitung level (None = versi terbaru); versinya disimpan di `rule_version`."""
+    from hedge.rules import load_rules
+
+    rules = rules or load_rules()
     lv = pick.levels
     row = {
         "market": pick.asset.market, "symbol": pick.asset.symbol, "tier": pick.asset.tier, "style": pick.style,
         "venues": pick.asset.venues, "quote_ccy": pick.asset.quote_ccy or QUOTE_CCY[pick.asset.market],
         "fx_at_entry": fx_at_entry,
         "entry_low": lv.entry_low, "entry_high": lv.entry_high, "sl": lv.sl, "tp1": lv.tp1, "tp2": lv.tp2,
-        "rr": lv.rr, "atr": lv.atr, "trail_mult": SL_ATR_MULT[pick.style],
+        "rr": lv.rr, "atr": lv.atr, "trail_mult": rules.sl_atr_mult[pick.style], "rule_version": rules.version,
         "conviction": pick.conviction, "risk_pct": sizing.risk_pct, "thesis": pick.thesis, "bull": pick.bull,
         "bear": pick.bear, "sources": pick.sources, "price_source": price_source,
         "status": "menunggu", "status_at": _now(), "expires_at": expires_at.isoformat(),

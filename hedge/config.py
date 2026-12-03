@@ -27,6 +27,10 @@ MAX_POSITION_VALUE = 0.20
 SIM_START_CAPITAL = 10_000_000
 
 SL_ATR_MULT: dict[str, float] = {"harian": 1.0, "swing": 1.5, "investasi": 2.5}
+# Bobot skor pemindai (dinormalkan) dan bobot kredibilitas rumor (jumlah = 1). Fase 4: nilai default tabel `rules`.
+SCANNER_WEIGHTS: dict[str, float] = {"trend": 0.25, "momentum": 0.25, "volume": 0.25, "breakout": 0.25}
+CREDIBILITY_WEIGHTS: dict[str, float] = {"source_rep": 0.35, "independent_sources": 0.25, "market_confirms": 0.25,
+                                         "official_followup": 0.15}
 RESISTANCE_LOOKBACK: dict[str, int] = {"harian": 20, "swing": 60, "investasi": 250}
 
 # Batas waktu rekomendasi.

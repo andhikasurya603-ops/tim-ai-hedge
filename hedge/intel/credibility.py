@@ -4,6 +4,7 @@ from __future__ import annotations
 import pandas as pd
 
 from hedge.analysis.indicators import atr, volume_ratio
+from hedge.rules import Rules, load_rules
 
 PRIOR_WEIGHT = 5
 
@@ -12,9 +13,12 @@ def source_rep(prior: float, hits: int, misses: int) -> float:
     return (prior * PRIOR_WEIGHT + hits) / (PRIOR_WEIGHT + hits + misses)
 
 
-def credibility(source_rep: float, independent_sources: int, market_confirms: bool, official_followup: bool) -> float:
-    v = (0.35 * source_rep + 0.25 * min(max(independent_sources, 0), 5) / 5
-         + 0.25 * (1 if market_confirms else 0) + 0.15 * (1 if official_followup else 0))
+def credibility(source_rep: float, independent_sources: int, market_confirms: bool, official_followup: bool,
+                rules: Rules | None = None) -> float:
+    w = (rules or load_rules()).credibility_weights
+    v = (w["source_rep"] * source_rep + w["independent_sources"] * min(max(independent_sources, 0), 5) / 5
+         + w["market_confirms"] * (1 if market_confirms else 0)
+         + w["official_followup"] * (1 if official_followup else 0))
     return round(min(1.0, max(0.0, v)), 4)
 
 

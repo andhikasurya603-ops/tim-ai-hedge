@@ -9,8 +9,9 @@ import math
 import pandas as pd
 
 from hedge.analysis.indicators import atr, resistance
-from hedge.config import MIN_RR, RESISTANCE_LOOKBACK, SL_ATR_MULT, Market, Style, Tier
+from hedge.config import RESISTANCE_LOOKBACK, Market, Style, Tier
 from hedge.models import Levels
+from hedge.rules import Rules, load_rules
 
 
 def idx_tick(price: float) -> int:
@@ -37,13 +38,15 @@ def round_price(price: float, market: Market) -> float:
 INTRADAY_MIN_CANDLES = 48
 
 
-def _levels(close: float, a: float, res: float | None, market: Market, tier: Tier, style: Style) -> Levels | None:
+def _levels(close: float, a: float, res: float | None, market: Market, tier: Tier, style: Style,
+            rules: Rules | None) -> Levels | None:
+    rules = rules or load_rules()
     if not a or math.isnan(a) or a <= 0:
         return None
     raw_high = close
     raw_low = close - 0.25 * a
     raw_mid = (raw_low + raw_high) / 2
-    raw_sl = raw_mid - SL_ATR_MULT[style] * a
+    raw_sl = raw_mid - rules.sl_atr_mult[style] * a
     raw_r = raw_mid - raw_sl
     raw_tp1 = raw_mid + raw_r
     raw_tp2 = raw_mid + 3 * raw_r if res is None else res
@@ -62,17 +65,20 @@ def _levels(close: float, a: float, res: float | None, market: Market, tier: Tie
     if r <= 0 or sl >= entry_low:
         return None
     rr = (tp2 - entry_mid) / r
-    if rr < MIN_RR[tier] or tp2 <= tp1:
+    if rr < rules.min_rr(tier) or tp2 <= tp1:
         return None
     return Levels(entry_low=entry_low, entry_high=entry_high, sl=sl, tp1=tp1, tp2=tp2, rr=round(rr, 4), atr=a)
 
 
-def compute_levels(df: pd.DataFrame, market: Market, tier: Tier, style: Style) -> Levels | None:
+def compute_levels(df: pd.DataFrame, market: Market, tier: Tier, style: Style,
+                   rules: Rules | None = None) -> Levels | None:
+    """`rules` None = aturan versi terbaru."""
     return _levels(float(df["close"].iloc[-1]), atr(df), resistance(df, RESISTANCE_LOOKBACK[style]),
-                   market, tier, style)
+                   market, tier, style, rules)
 
 
-def compute_levels_intraday(df_1h: pd.DataFrame | None, market: Market, tier: Tier) -> Levels | None:
+def compute_levels_intraday(df_1h: pd.DataFrame | None, market: Market, tier: Tier,
+                            rules: Rules | None = None) -> Levels | None:
     """Koin dengan riwayat harian < 60 hari: level gaya harian dari candle 1 jam.
 
     ATR 1 jam × √24 sebagai pendekatan ATR harian; resistance = high tertinggi 48 candle sebelum candle terakhir.
@@ -81,4 +87,4 @@ def compute_levels_intraday(df_1h: pd.DataFrame | None, market: Market, tier: Ti
     if df_1h is None or len(df_1h) < INTRADAY_MIN_CANDLES:
         return None
     return _levels(float(df_1h["close"].iloc[-1]), atr(df_1h) * math.sqrt(24),
-                   resistance(df_1h, INTRADAY_MIN_CANDLES), market, tier, "harian")
+                   resistance(df_1h, INTRADAY_MIN_CANDLES), market, tier, "harian", rules)

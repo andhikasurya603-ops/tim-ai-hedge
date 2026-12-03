@@ -8,6 +8,7 @@ import pandas as pd
 from hedge.analysis.indicators import ema, rsi, volume_ratio
 from hedge.config import LIQUIDITY_MIN, Market
 from hedge.models import Asset
+from hedge.rules import Rules, load_rules
 
 MAX_PER_MARKET = 10
 MAX_PER_TIER = 4
@@ -21,8 +22,8 @@ def _momentum(r: float) -> float:
     return max(0.0, (90 - r) / 20)
 
 
-def score(df: pd.DataFrame, market: Market) -> float | None:
-    """Skor 0–1 (rata-rata tren, momentum, volume, breakout). None kalau tidak likuid."""
+def score(df: pd.DataFrame, market: Market, rules: Rules | None = None) -> float | None:
+    """Skor 0–1 (rata-rata berbobot tren, momentum, volume, breakout). None kalau tidak likuid."""
     if len(df) < 51:
         return None
     turnover = (df["close"] * df["volume"]).iloc[-20:].mean()
@@ -36,7 +37,9 @@ def score(df: pd.DataFrame, market: Market) -> float | None:
     vol = min(volume_ratio(df), 3.0) / 3.0
     prior_high = float(df["high"].iloc[-21:-1].max())
     breakout = 1.0 if c >= prior_high else 0.0
-    return (trend + mom + vol + breakout) / 4
+    w = (rules or load_rules()).scanner_weights
+    parts = {"trend": trend, "momentum": mom, "volume": vol, "breakout": breakout}
+    return sum(w[k] * v for k, v in parts.items()) / sum(w[k] for k in parts)
 
 
 def shortlist(assets: list[Asset], frames: dict[tuple[str, str], pd.DataFrame],

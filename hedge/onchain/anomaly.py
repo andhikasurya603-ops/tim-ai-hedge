@@ -1,4 +1,4 @@
-"""Detektor on-chain berbasis aturan (tanpa AI). Angka ambang di `hedge.config.ANOMALY`.
+"""Detektor on-chain berbasis aturan (tanpa AI). Angka ambang dari `Rules.anomaly` (default `hedge.config.ANOMALY`).
 
 Alamat exchange, pool DEX, dan burn tidak pernah dihitung sebagai pembeli, whale, atau dompet anomali.
 """
@@ -10,9 +10,9 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
 
-from hedge.config import ANOMALY
 from hedge.onchain.quota import Transfer
 from hedge.report.format import fmt_num
+from hedge.rules import Rules, load_rules
 
 Direction = Literal["beli", "jual", "ke_exchange", "dari_exchange", "transfer"]
 SignalKind = Literal["akumulasi_berulang", "dompet_baru_serempak", "dompet_tim_bergerak", "whale_ke_exchange"]
@@ -88,13 +88,15 @@ def _amt(x: float, symbol: str) -> str:
 
 def detect(symbol: str, activities: list[Activity], volume_24h: float | None, circulating: float | None, *,
            now: datetime, labels: LabelFn,
-           wallet_age: Callable[[str, str], "timedelta | None"] | None = None) -> list[Signal]:
+           wallet_age: Callable[[str, str], "timedelta | None"] | None = None,
+           rules: Rules | None = None) -> list[Signal]:
     """`volume_24h` dan `circulating` dalam unit token. `wallet_age(chain, alamat)` → umur dompet (None = tidak tahu)."""
+    A = (rules or load_rules()).anomaly
     acts = [a for a in activities if labels(a.chain, a.address) not in EXCLUDED]
     out: list[Signal] = []
 
     # akumulasi berulang
-    since = now - timedelta(hours=ANOMALY["repeat_window_h"])
+    since = now - timedelta(hours=A["repeat_window_h"])
     buys: dict[tuple[str, str], list[Activity]] = defaultdict(list)
     for a in acts:
         if a.direction == "beli" and a.at >= since:
@@ -103,25 +105,25 @@ def detect(symbol: str, activities: list[Activity], volume_24h: float | None, ci
         for (chain, address), lst in sorted(buys.items()):
             total = sum(a.amount for a in lst)
             share = total / volume_24h
-            if len(lst) >= ANOMALY["repeat_buys"] and share >= ANOMALY["repeat_min_share_of_volume"]:
+            if len(lst) >= A["repeat_buys"] and share >= A["repeat_min_share_of_volume"]:
                 out.append(Signal("akumulasi_berulang", [address],
-                                  f"satu dompet membeli {len(lst)} kali dalam {ANOMALY['repeat_window_h']} jam, "
+                                  f"satu dompet membeli {len(lst)} kali dalam {A['repeat_window_h']} jam, "
                                   f"total {_amt(total, symbol)} ({fmt_num(share * 100, 1)}% volume 24 jam)",
                                   share, chain))
 
     # dompet baru membeli serempak
-    fresh_since = now - timedelta(hours=ANOMALY["fresh_window_h"])
+    fresh_since = now - timedelta(hours=A["fresh_window_h"])
     recent = sorted({(a.chain, a.address) for a in acts if a.direction == "beli" and a.at >= fresh_since})
-    if wallet_age and len(recent) >= ANOMALY["fresh_wallets"]:
+    if wallet_age and len(recent) >= A["fresh_wallets"]:
         young = []
         for chain, address in recent:
             age = wallet_age(chain, address)
-            if age is not None and age < timedelta(days=ANOMALY["fresh_age_days"]):
+            if age is not None and age < timedelta(days=A["fresh_age_days"]):
                 young.append((chain, address))
-        if len(young) >= ANOMALY["fresh_wallets"]:
+        if len(young) >= A["fresh_wallets"]:
             out.append(Signal("dompet_baru_serempak", [a for _, a in young],
-                              f"{len(young)} dompet berumur < {ANOMALY['fresh_age_days']} hari membeli dalam "
-                              f"{ANOMALY['fresh_window_h']} jam", len(young) / ANOMALY["fresh_wallets"], young[0][0]))
+                              f"{len(young)} dompet berumur < {A['fresh_age_days']} hari membeli dalam "
+                              f"{A['fresh_window_h']} jam", len(young) / A["fresh_wallets"], young[0][0]))
 
     # dompet tim bergerak
     team: dict[tuple[str, str], float] = defaultdict(float)
@@ -137,7 +139,7 @@ def detect(symbol: str, activities: list[Activity], volume_24h: float | None, ci
         for a in acts:
             if a.direction == "ke_exchange":
                 inflow[(a.chain, a.address)] += a.amount
-        limit = ANOMALY["exchange_inflow_min_share"] * circulating
+        limit = A["exchange_inflow_min_share"] * circulating
         for (chain, address), total in sorted(inflow.items()):
             if total >= limit:
                 out.append(Signal("whale_ke_exchange", [address],

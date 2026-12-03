@@ -12,6 +12,7 @@ from typing import Any
 import httpx
 
 from hedge.config import HEALTH
+from hedge.rules import Rules, load_rules
 from hedge.data import prices
 from hedge.models import Asset
 from hedge.onchain import labels
@@ -183,7 +184,8 @@ def _volume_24h(symbol: str) -> float | None:
     return float((tail["close"] * tail["volume"]).sum())
 
 
-def check_health(symbol: str, now: datetime | None = None) -> Health:
+def check_health(symbol: str, now: datetime | None = None, rules: Rules | None = None) -> Health:
+    H = (rules or load_rules()).health
     now = now or datetime.now(timezone.utc)
     symbol = symbol.upper()
     reasons: list[str] = []
@@ -207,24 +209,24 @@ def check_health(symbol: str, now: datetime | None = None) -> Health:
                 ok = False
                 reasons += bad
             top10 = _top10(contract["chain"], contract["address"], sec)
-            if top10 is not None and top10 > HEALTH["top10_max"]:
+            if top10 is not None and top10 > H["top10_max"]:
                 ok = False
-                reasons.append(f"10 holder teratas memegang {_pct(top10)} suplai (batas {_pct(HEALTH['top10_max'])})")
+                reasons.append(f"10 holder teratas memegang {_pct(top10)} suplai (batas {_pct(H['top10_max'])})")
 
     unlock, unknown = _unlock(symbol, now)
     if unknown:
         reasons.append("unlock 30 hari: porsi suplai tidak diketahui")
-    if unlock is not None and unlock > HEALTH["unlock_30d_max"]:
+    if unlock is not None and unlock > H["unlock_30d_max"]:
         ok = False
-        reasons.append(f"unlock 30 hari {_pct(unlock)} suplai beredar (batas {_pct(HEALTH['unlock_30d_max'])})")
+        reasons.append(f"unlock 30 hari {_pct(unlock)} suplai beredar (batas {_pct(H['unlock_30d_max'])})")
 
     vol = _volume_24h(symbol)
     if vol is None:
         ok = False
         reasons.append("volume 24 jam tidak tersedia")
-    elif vol < HEALTH["volume_24h_min_idr"]:
+    elif vol < H["volume_24h_min_idr"]:
         ok = False
-        reasons.append(f"volume 24 jam {fmt_idr(vol)} (minimal {fmt_idr(HEALTH['volume_24h_min_idr'])})")
+        reasons.append(f"volume 24 jam {fmt_idr(vol)} (minimal {fmt_idr(H['volume_24h_min_idr'])})")
 
     return Health(ok=ok, reasons=reasons, top10_pct=top10, unlock_30d_pct=unlock, volume_24h_idr=vol,
                   security_flags=flags)

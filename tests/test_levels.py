@@ -68,7 +68,8 @@ def test_levels_at_new_high_uses_3r():
 
 
 def test_no_price_field_from_outside():
-    assert list(inspect.signature(compute_levels).parameters) == ["df", "market", "tier", "style"]
+    # `rules` (Fase 4) hanya membawa pengali ATR dan rasio minimal, bukan harga.
+    assert list(inspect.signature(compute_levels).parameters) == ["df", "market", "tier", "style", "rules"]
 
 
 def test_cheap_idx_stock_rounding_never_zero_risk():
