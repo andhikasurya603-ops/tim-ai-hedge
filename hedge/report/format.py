@@ -18,8 +18,26 @@ FLAG_TEXT = {
 }
 
 
+BULAN = ("", "Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des")
+INTEL_LABEL = {"fakta_resmi": "resmi", "berita": "berita", "rumor": "rumor", "onchain": "on-chain"}
+
+
 def esc(s: object) -> str:
     return html.escape(str(s), quote=False)
+
+
+def fmt_link(title: str, url: str | None) -> str:
+    if not url or not url.startswith(("https://", "http://")):
+        return esc(title)
+    return f'<a href="{html.escape(url, quote=True)}">{esc(title)}</a>'
+
+
+def fmt_day(d) -> str:
+    from datetime import date as _date
+
+    if isinstance(d, str):
+        d = _date.fromisoformat(d[:10])
+    return f"{d.day} {BULAN[d.month]}"
 
 
 def fmt_num(x: float, decimals: int = 0) -> str:
@@ -61,6 +79,46 @@ def fmt_pct(x: float) -> str:
     return f"{_trim(fmt_num(x * 100, 2))}%"
 
 
+def fmt_signed_pct(x: float) -> str:
+    return ("+" if x > 0 else "") + _trim(fmt_num(x, 1)) + "%"
+
+
+def fmt_intel_line(it) -> str:
+    """Satu baris intel: tanggal, judul bertaut, label; rumor dengan skor kredibilitas."""
+    when = it.published_at or it.fetched_at
+    line = f"• {fmt_day(when.date()) + ' · ' if when else ''}{fmt_link(it.title, it.source_url)}"
+    line += f" ({INTEL_LABEL.get(it.kind, it.kind)}"
+    if it.kind == "rumor":
+        line += f", skor {fmt_num(it.credibility or 0.0, 2)}"
+    return line + ")"
+
+
+def fmt_catalyst_line(c: dict) -> str:
+    sym = f"{esc(c['symbol'])} · " if c.get("symbol") else ""
+    line = f"• {fmt_day(str(c['date']))} · {sym}{fmt_link(c['title'], c.get('source_url'))}"
+    if c.get("kind") == "unlock":
+        pct = (c.get("data") or {}).get("pct_circ")
+        line += (" (porsi suplai beredar tidak diketahui)" if pct is None
+                 else f" ({_trim(fmt_num(float(pct), 2))}% suplai beredar)")
+    return line
+
+
+def format_rotation(rot) -> list[str]:
+    """Seksi Rotasi: kelompok yang paling kuat/lemah relatif terhadap pembandingnya (tanpa AI)."""
+    lines = []
+    for label, rows in (("Sektor IDX", getattr(rot, "idx", [])), ("Sektor US", getattr(rot, "us", [])),
+                        ("Narasi crypto", getattr(rot, "crypto", []))):
+        if not rows:
+            continue
+        rows = sorted(rows, key=lambda r: r.score, reverse=True)
+        top = ", ".join(f"{esc(r.name)} ({fmt_signed_pct(r.rel5)})" for r in rows[:3])
+        line = f"• {label} menguat: {top}"
+        if len(rows) > 4:
+            line += "; melemah: " + ", ".join(f"{esc(r.name)} ({fmt_signed_pct(r.rel5)})" for r in rows[-2:])
+        lines.append(line)
+    return lines
+
+
 def fmt_units(sizing: Sizing, market: str) -> str:
     if market == "IDX":
         return f"{sizing.lots or 0} lot ({fmt_num(sizing.units, 0)} lembar)"
@@ -88,11 +146,14 @@ def format_pick(pick: Pick, sizing: Sizing) -> str:
         f"🐻 Bear: {esc(pick.bear)}",
         f"Sumber: {esc('; '.join(pick.sources) or '-')}",
     ]
+    if pick.links:
+        lines.append("Intel: " + " · ".join(fmt_link(t, u) for t, u in pick.links[:3]))
     return "\n".join(lines)
 
 
 def format_morning(stance: str, picks_by_market: dict, failures: list[str], sim_equity: float,
-                   ai_ok: bool, notes: list[str] | None = None) -> str:
+                   ai_ok: bool, notes: list[str] | None = None, catalysts: list[dict] | None = None,
+                   rotation=None) -> str:
     out = ["<b>☀️ Laporan Pagi Tim AI</b>", f"Sikap makro: {STANCE_NAME.get(stance, esc(stance))}"]
     if not ai_ok:
         out += ["", "Analisis AI tidak tersedia hari ini, jadi tidak ada rekomendasi."]
@@ -107,6 +168,11 @@ def format_morning(stance: str, picks_by_market: dict, failures: list[str], sim_
                 if i:
                     out.append("")
                 out.append(format_pick(pick, sizing))
+    if catalysts:
+        out += ["", "<b>📅 Katalis 7 hari ke depan</b>"] + [fmt_catalyst_line(c) for c in catalysts]
+    rot_lines = format_rotation(rotation) if rotation is not None else []
+    if rot_lines:
+        out += ["", "<b>🔄 Rotasi</b> (kinerja relatif 5 hari)"] + rot_lines
     out += ["", f"📈 Portofolio simulasi: {fmt_idr(sim_equity)}"]
     if notes:
         out += [f"ℹ️ {esc(n)}" for n in notes]

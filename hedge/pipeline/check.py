@@ -8,24 +8,30 @@ import argparse
 import csv
 import logging
 import os
+from datetime import datetime, timedelta, timezone
 
 from hedge import config, runlog
-from hedge.agents import roles
-from hedge.agents import budget
+from hedge.agents import budget, roles, thesis, tokenomics
 from hedge.agents.llm import LLMUnavailable
 from hedge.analysis import fundamentals, macro
 from hedge.data import listings, prices, universe
 from hedge.data.universe import IDX_MANUAL, IDX_VENUES, classify_tier
 from hedge.models import Asset
 from hedge.notify import telegram
-from hedge.report.format import MARKET_NAME, STYLE_NAME, TIER_NAME, esc, fmt_idr, fmt_price, fmt_rr, fmt_units
+from hedge.report.format import (MARKET_NAME, STYLE_NAME, TIER_NAME, esc, fmt_catalyst_line, fmt_idr,
+                                 fmt_intel_line, fmt_price, fmt_rr, fmt_units)
 from hedge.risk.levels import compute_levels
 from hedge.risk.sizing import size_position
 from hedge.store import db
 
 log = logging.getLogger(__name__)
 
-PHASE_NOTE = "Aspek berita, rumor, whale on-chain, tesis, dan whitepaper aktif mulai Fase 2–3."
+PHASE_NOTE = "Aspek whale on-chain dan kesehatan koin aktif mulai Fase 3."
+QUOTA_TEXT = "Kuota analisis hari ini habis, coba lagi besok setelah 07.00 WIB"
+FALLBACK_STYLE = "swing"
+INTEL_MAX = 5
+RUMOR_MAX = 3
+CATALYST_MAX = 5
 NOT_AVAILABLE = "⚠️ Tidak tersedia di aplikasimu, tidak direkomendasikan."
 MARKET_LABEL = {"IDX": "saham Indo", "US": "saham US", "CRYPTO": "crypto"}
 MARKET_ARG = {"IDX": "saham", "US": "us", "CRYPTO": "crypto"}
@@ -87,7 +93,108 @@ def _decide(available: bool, has_levels: bool, quality: int, conviction: int | N
     return "Hindari"
 
 
-def build_check(symbol: str, market: str | None = None) -> str:
+def _safe_list(fn, what: str) -> list:
+    try:
+        return list(fn() or [])
+    except Exception as e:  # noqa: BLE001
+        log.warning("%s gagal: %s", what, type(e).__name__)
+        return []
+
+
+def _intel_sections(intel: list, cats: list[dict]) -> list[str]:
+    """Seksi tanpa AI: berita & keterbukaan informasi, rumor (dengan skor), katalis."""
+    news = [it for it in thesis.top_intel(intel) if it.kind != "rumor"][:INTEL_MAX]
+    rumors = [it for it in thesis.top_intel(intel) if it.kind == "rumor"][:RUMOR_MAX]
+    lines = ["", "<b>Berita & keterbukaan informasi</b> (7 hari)"]
+    lines += [fmt_intel_line(it) for it in news] or ["• belum ada"]
+    lines += ["<b>Rumor</b> (skor kredibilitas 0–1; rumor tidak pernah jadi satu-satunya alasan)"]
+    lines += [fmt_intel_line(it) for it in rumors] or ["• belum ada"]
+    lines += ["<b>Katalis</b> (30 hari)"]
+    lines += [fmt_catalyst_line(c) for c in cats[:CATALYST_MAX]] or ["• belum ada yang terjadwal"]
+    return lines
+
+
+def _thesis_lines(t: dict | None, saved: bool) -> list[str]:
+    if not t or not t.get("story"):
+        return ["<b>Tesis</b>: belum ada"]
+    lines = [f"<b>Tesis</b>{'' if saved else ' (tersimpan, belum diperbarui)'}: {esc(t['story'])}"]
+    if t.get("catalysts"):
+        lines.append(f"• Katalis: {esc('; '.join(t['catalysts']))}")
+    if t.get("risks"):
+        lines.append(f"• Risiko: {esc('; '.join(t['risks']))}")
+    rules = [r.get("description") or thesis.RULE_NAME.get(r.get("kind"), r.get("kind")) for r in t.get("invalidation") or []]
+    if rules:
+        lines.append(f"• Syarat gugur: {esc('; '.join(rules))}")
+    return lines
+
+
+def _stored_thesis(market: str, symbol: str) -> dict | None:
+    try:
+        row = db.get_thesis(market, symbol)
+    except Exception as e:  # noqa: BLE001
+        log.warning("Baca tesis gagal: %s", type(e).__name__)
+        return None
+    if not row:
+        return None
+    return {**(row.get("body") or {}), "invalidation": row.get("invalidation") or []}
+
+
+def _tokenomics_lines(tok) -> list[str]:
+    lines = [f"<b>Tokenomics & whitepaper</b> (skor {tok.score}/10"
+             f"{', whitepaper dibaca' if tok.whitepaper_used else ', whitepaper tidak terbaca'}): {esc(tok.utility or '-')}"]
+    for label, val in (("Suplai", tok.supply_notes), ("Distribusi", tok.distribution), ("Tim", tok.team),
+                       ("Audit", tok.audit)):
+        if val:
+            lines.append(f"• {label}: {esc(val)}")
+    if tok.red_flags:
+        lines.append(f"• 🚩 Tanda bahaya: {esc('; '.join(tok.red_flags))}")
+    return lines
+
+
+def _levels_lines(asset: Asset, levels, conviction: int | None, fx_to_idr: float | None) -> list[str]:
+    ccy = asset.quote_ccy or "IDR"
+    lines = ["", f"Zona masuk: {fmt_price(levels.entry_low, ccy)}–{fmt_price(levels.entry_high, ccy)}",
+             f"TP1: {fmt_price(levels.tp1, ccy)} · TP2: {fmt_price(levels.tp2, ccy)} · "
+             f"SL: {fmt_price(levels.sl, ccy)} · Rasio {fmt_rr(levels.rr)}"]
+    fx = float(fx_to_idr or 0) if ccy == "USD" else 1.0
+    if fx > 0 and conviction:
+        s = size_position(capital(), asset.market, asset.tier, conviction, levels.entry_mid, levels.sl, fx)
+        lines.append(f"Porsi untuk modalmu: {fmt_units(s, asset.market)} ≈ {fmt_idr(s.value)}")
+    return lines
+
+
+def _sources_line(asset: Asset, *, fund: bool, tok: bool, intel: bool, ai: bool = True) -> str:
+    src = [prices.price_source(asset), "Makro: Yahoo Finance & CoinGecko"]
+    if fund:
+        src.append("Fundamental: Yahoo Finance")
+    if tok:
+        src.append("Tokenomics: CoinGecko & whitepaper")
+    if intel:
+        src.append("Intel: BEI/SEC/media/komunitas (lihat tautan)")
+    if ai:
+        src.append("Analisis: tim AI (Gemini/Groq)")
+    return f"Sumber: {esc('; '.join(src))}"
+
+
+def _no_ai(header: str, asset: Asset, df, summary: dict, intel: list, cats: list[dict], reason: str) -> str:
+    """Balasan saat AI tidak bisa dipakai: tetap tampilkan level hitungan kode, data, dan intel tersimpan."""
+    lines = [header, "", reason,
+             f"<b>Teknikal</b> (data tanpa penilaian AI): RSI {summary['rsi14']} · rasio volume "
+             f"{summary['rasio_volume']} · perubahan 5 hari {summary['chg_5h_pct']}%"]
+    lines += _intel_sections(intel, cats)
+    lines += _thesis_lines(_stored_thesis(asset.market, asset.symbol), saved=False)
+    levels = compute_levels(df, asset.market, asset.tier, FALLBACK_STYLE)
+    if levels:
+        lines += _levels_lines(asset, levels, None, None)
+        lines.append(f"<i>Level dihitung kode untuk gaya {STYLE_NAME[FALLBACK_STYLE].lower()}, tanpa keputusan AI;"
+                     " bukan rekomendasi.</i>")
+    else:
+        lines += ["", "Tidak ada level beli: rasio untung:rugi di bawah syarat minimum untuk gaya swing."]
+    lines += [_sources_line(asset, fund=False, tok=False, intel=bool(intel), ai=False), "", f"<i>{PHASE_NOTE}</i>"]
+    return "\n".join(lines)
+
+
+def build_check(symbol: str, market: str | None = None, *, save_thesis: bool = True) -> str:
     sym = symbol.strip().upper()
     if sym.endswith(".JK"):
         sym, market = sym[:-3], "IDX"
@@ -120,28 +227,64 @@ def build_check(symbol: str, market: str | None = None) -> str:
     header = (f"<b>🔎 /cek {esc(sym)}</b> · {MARKET_NAME[asset.market]} · {TIER_NAME[asset.tier]}"
               f" · beli di: {esc(', '.join(asset.venues) or 'tidak ada di aplikasimu')}")
     summary = roles.indicator_summary(asset, df)
+    key = (asset.market, sym)
+    today = datetime.now(timezone.utc).date()
+    intel = _safe_list(lambda: db.intel_for(asset.market, sym, days=7), "Intel")
+    cats = _safe_list(lambda: db.catalysts_between(today, today + timedelta(days=30), keys={key}), "Katalis")
+    ctx = {}
+    if intel:
+        ctx["intel_7_hari"] = thesis.intel_brief(intel, 8)
+    if cats:
+        ctx["katalis_30_hari"] = thesis.catalyst_brief(cats[:10])
+    tok = None
     try:
         snap = macro.snapshot()
         mv = roles.macro_view(snap)
-        tech_list = roles.technical_views(asset.market, [summary])
+        tech_list = roles.technical_views(asset.market, [{**summary, **ctx}])
         if not tech_list:
             raise LLMUnavailable("agent teknikal tidak memberi penilaian")
         tech = tech_list[0]
         levels = compute_levels(df, asset.market, asset.tier, tech.style)
         fund = None
         if asset.market != "CRYPTO":
-            fl = roles.fundamental_views(asset.market, [{"symbol": sym, "metrik": fundamentals.metrics(sym, asset.market)}])
+            fl = roles.fundamental_views(asset.market, [{"symbol": sym, "metrik": fundamentals.metrics(sym, asset.market),
+                                                         **ctx}])
             fund = fl[0] if fl else None
+        else:
+            try:
+                tok = tokenomics.tokenomics_view(sym, job="cek")
+            except budget.BudgetExhausted:
+                raise
+            except Exception as e:  # noqa: BLE001  (LLMUnavailable, jaringan)
+                log.warning("Tokenomics %s gagal: %s", sym, type(e).__name__)
         item = {"symbol": sym, "nama": asset.name, "lapis": asset.tier, "gaya": tech.style,
                 "teknikal": {"kualitas": tech.quality, "catatan": tech.notes}, "makro": mv.notes,
-                "rasio_untung_rugi": round(levels.rr, 2) if levels else "tidak memenuhi syarat"}
+                "rasio_untung_rugi": round(levels.rr, 2) if levels else "tidak memenuhi syarat", **ctx}
         if fund:
             item["fundamental"] = fund.model_dump()
+        if tok:
+            item["tokenomics"] = tok.model_dump(exclude={"data"})
         deb = (roles.debate(asset.market, [item]) or [roles.Debate(symbol=sym, bull="-", bear="-")])[0]
         picks = roles.cio_decide(asset.market, mv.stance, [{**item, "bull": deb.bull, "bear": deb.bear}])
+    except budget.BudgetExhausted:
+        return _no_ai(header, asset, df, summary, intel, cats, f"<b>{QUOTA_TEXT}</b>")
     except LLMUnavailable as e:
-        return "\n".join([header, "", f"Analisis AI tidak tersedia saat ini: {esc(e)}",
-                          f"RSI {summary['rsi14']} · rasio volume {summary['rasio_volume']}"])
+        return _no_ai(header, asset, df, summary, intel, cats, f"Analisis AI tidak tersedia saat ini: {esc(e)}")
+
+    # tesis hidup: selalu dibuat/diperbarui oleh /cek (anggaran "cek"); gagal → tampilkan yang tersimpan
+    th, saved = None, False
+    if save_thesis:
+        inputs = thesis.ThesisInputs(tech=tech.model_dump(), fund=fund.model_dump() if fund else None,
+                                     tokenomics=tok.model_dump() if tok else None,
+                                     intel=thesis.intel_brief(intel), catalysts=thesis.catalyst_brief(cats))
+        try:
+            t = thesis.update_thesis(asset.market, sym, inputs, job="cek", reason="/cek")
+            th, saved = {**t.model_dump(exclude={"invalidation"}),
+                         "invalidation": [r.model_dump() for r in t.invalidation]}, True
+        except Exception as e:  # noqa: BLE001  (kuota habis, AI mati, DB)
+            log.warning("Tesis %s tidak diperbarui: %s", sym, type(e).__name__)
+    if th is None:
+        th = _stored_thesis(asset.market, sym)
 
     pick = picks[0] if picks else None
     conviction = pick.conviction if pick else None
@@ -155,41 +298,39 @@ def build_check(symbol: str, market: str | None = None) -> str:
     if asset.market != "CRYPTO":
         if fund:
             lines.append(f"<b>Fundamental</b> (skor {fund.score}/10): {esc(fund.notes)}")
-            for key, name in (("buffett", "Buffett"), ("graham", "Graham"), ("lynch", "Lynch")):
-                if fund.personas.get(key):
-                    lines.append(f"• {name}: {esc(fund.personas[key])}")
+            for k, name in (("buffett", "Buffett"), ("graham", "Graham"), ("lynch", "Lynch")):
+                if fund.personas.get(k):
+                    lines.append(f"• {name}: {esc(fund.personas[k])}")
         else:
             lines.append("<b>Fundamental</b>: data tidak tersedia")
+    elif tok:
+        lines += _tokenomics_lines(tok)
+    else:
+        lines.append("<b>Tokenomics & whitepaper</b>: data tidak tersedia saat ini")
     lines += [f"<b>Makro</b>: sikap {esc(mv.stance)}: {esc(mv.notes)}",
               f"🐂 Bull: {esc(deb.bull)}", f"🐻 Bear: {esc(deb.bear)}"]
+    lines += _intel_sections(intel, cats)
+    lines += [""] + _thesis_lines(th, saved)
+    if pick:
+        lines.append(f"Pendapat CIO: {esc(pick.thesis)}")
+        if pick.reasons:
+            lines.append("Alasan: " + esc("; ".join(f"{r.kind.replace('_', ' ')} ({r.ref})" if r.ref else r.kind
+                                                    for r in pick.reasons)))
     if levels:
-        ccy = asset.quote_ccy or "IDR"
-        fx = float(snap.get("fx_to_idr") or 0) if ccy == "USD" else 1.0
-        lines += ["", f"Zona masuk: {fmt_price(levels.entry_low, ccy)}–{fmt_price(levels.entry_high, ccy)}",
-                  f"TP1: {fmt_price(levels.tp1, ccy)} · TP2: {fmt_price(levels.tp2, ccy)} · "
-                  f"SL: {fmt_price(levels.sl, ccy)} · Rasio {fmt_rr(levels.rr)}"]
-        if fx > 0:
-            s = size_position(capital(), asset.market, asset.tier, conviction or 5, levels.entry_mid, levels.sl, fx)
-            lines.append(f"Porsi untuk modalmu: {fmt_units(s, asset.market)} ≈ {fmt_idr(s.value)}")
+        lines += _levels_lines(asset, levels, conviction or 5, snap.get("fx_to_idr"))
     else:
         lines += ["", "Tidak ada level beli: rasio untung:rugi di bawah syarat minimum "
                       "(1:2, micin 1:3) untuk gaya ini."]
-    if pick:
-        lines.append(f"Tesis: {esc(pick.thesis)}")
-    src = [prices.price_source(asset), "Makro: Yahoo Finance & CoinGecko", "Analisis: tim AI (Gemini/Groq)"]
-    if fund:
-        src.insert(1, "Fundamental: Yahoo Finance")
-    lines += [f"Sumber: {esc('; '.join(src))}", "", f"<i>{PHASE_NOTE}</i>"]
+    lines += [_sources_line(asset, fund=bool(fund), tok=bool(tok), intel=bool(intel)), "", f"<i>{PHASE_NOTE}</i>"]
     return "\n".join(lines)
 
 
-QUOTA_TEXT = "Kuota analisis hari ini habis. Coba lagi besok (kuota reset pukul 00.00 WIB)."
 
 
 def run_check(symbol: str, market: str | None = None, *, dry_run: bool = False) -> str:
     try:
         with budget.job("cek"):
-            text = build_check(symbol, market)
+            text = build_check(symbol, market, save_thesis=not dry_run)
     except budget.BudgetExhausted:
         text = QUOTA_TEXT
     if not dry_run:

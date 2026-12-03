@@ -57,6 +57,7 @@ class Pick:
     bull: str
     bear: str
     sources: list[str] = field(default_factory=list)
+    links: list[tuple[str, str]] = field(default_factory=list)  # (judul, url) intel teratas, maks 3
 
 
 @dataclass

@@ -76,18 +76,39 @@ def _rule_dump(r: Rule) -> dict:
     return {"kind": r.kind, "description": r.description, "params": r.params.model_dump(exclude_none=True)}
 
 
+IMPORTANCE_RANK = {"tinggi": 2, "sedang": 1, "rendah": 0}
+
+
+def top_intel(items: list, n: int | None = None) -> list:
+    """Urutkan intel: penting dulu, fakta/berita sebelum rumor, kredibilitas, lalu terbaru."""
+    epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+    ranked = sorted(items, key=lambda it: (IMPORTANCE_RANK.get(it.importance or "", 0), it.kind != "rumor",
+                                           it.credibility or 0.0, it.published_at or it.fetched_at or epoch),
+                    reverse=True)
+    return ranked[:n] if n is not None else ranked
+
+
+def intel_brief(items: list, n: int = 25) -> list[dict]:
+    out = []
+    for it in top_intel(items, n):
+        when = it.published_at or it.fetched_at
+        out.append({"judul": it.title, "ringkasan": (it.summary or "")[:300], "label": it.kind,
+                    "kredibilitas": it.credibility, "penting": it.importance, "arah": it.direction,
+                    "url": it.source_url, "tanggal": when.date().isoformat() if when else None})
+    return out
+
+
+def catalyst_brief(rows: list[dict]) -> list[dict]:
+    return [{"tanggal": str(c["date"]), "jenis": c["kind"], "judul": c["title"], "url": c.get("source_url"),
+             "data": c.get("data")} for c in rows]
+
+
 def inputs_for(market: str, symbol: str, **extra: Any) -> ThesisInputs:
     """Kumpulkan intel 7 hari & katalis 30 hari dari DB untuk satu aset."""
-    intel = []
-    for it in db.intel_for(market, symbol, days=7)[:25]:
-        intel.append({"judul": it.title, "ringkasan": (it.summary or "")[:300], "label": it.kind,
-                      "kredibilitas": it.credibility, "penting": it.importance, "arah": it.direction,
-                      "url": it.source_url, "tanggal": (it.published_at or it.fetched_at).date().isoformat()})
     today = datetime.now(timezone.utc).date()
-    cats = [{"tanggal": str(c["date"]), "jenis": c["kind"], "judul": c["title"], "url": c.get("source_url"),
-             "data": c.get("data")}
-            for c in db.catalysts_between(today, today + timedelta(days=30), keys={(market, symbol)})]
-    return ThesisInputs(intel=intel, catalysts=cats, **extra)
+    cats = db.catalysts_between(today, today + timedelta(days=30), keys={(market, symbol)})
+    return ThesisInputs(intel=intel_brief(db.intel_for(market, symbol, days=7)), catalysts=catalyst_brief(cats),
+                        **extra)
 
 
 def update_thesis(market: str, symbol: str, inputs: ThesisInputs, *, job: str, reason: str | None = None) -> Thesis:

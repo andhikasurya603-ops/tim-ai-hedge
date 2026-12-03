@@ -11,8 +11,12 @@ from tests.conftest import make_df
 def no_network(monkeypatch):
     from hedge.analysis import fundamentals
     monkeypatch.setattr(fundamentals, "metrics", lambda symbol, market: {"per": 10.0})
+    from hedge.agents import tokenomics
+    monkeypatch.setattr(tokenomics, "tokenomics_view", lambda symbol, *, job, now=None: tokenomics.TokenomicsView(
+        utility="Gas jaringan", score=6))
 
 
+TEK = [{"kind": "teknikal", "ref": "tren naik"}]
 FORBIDDEN = re.compile(r"^(price|harga|entry|tp\d*|sl|target|stop)$")
 
 
@@ -72,7 +76,7 @@ class FakeAsk:
             return roles.Arguments(arguments=[roles.Argument(symbol=s, argument="arg") for s in syms])
         if schema is roles.CioPicks:
             picks = syms if self.n_picks is None else syms[: self.n_picks]
-            return roles.CioPicks(picks=[roles.CioPick(symbol=s, conviction=self.conviction, thesis="tesis")
+            return roles.CioPicks(picks=[roles.CioPick(symbol=s, conviction=self.conviction, thesis="tesis", reasons=TEK)
                                          for s in picks])
         raise AssertionError(schema)
 
@@ -116,8 +120,8 @@ def test_cio_ignores_unknown_symbols(monkeypatch):
             return roles.FundViews(views=[])
         if schema is roles.Arguments:
             return roles.Arguments(arguments=[])
-        return roles.CioPicks(picks=[roles.CioPick(symbol="HALU", conviction=9, thesis="x"),
-                                     roles.CioPick(symbol="S0", conviction=9, thesis="y")])
+        return roles.CioPicks(picks=[roles.CioPick(symbol="HALU", conviction=9, thesis="x", reasons=TEK),
+                                     roles.CioPick(symbol="S0", conviction=9, thesis="y", reasons=TEK)])
     monkeypatch.setattr(roles, "ask_json", ask)
     out = roles.analyze_market("US", "normal", cands(1))
     assert [r.asset.symbol for r in out] == ["S0"]
@@ -126,8 +130,9 @@ def test_cio_ignores_unknown_symbols(monkeypatch):
 def test_crypto_skips_fundamentals(monkeypatch):
     fake = FakeAsk(quality={"S0": 8})
     monkeypatch.setattr(roles, "ask_json", fake)
-    roles.analyze_market("CRYPTO", "normal", cands(1, market="CRYPTO"))
+    out = roles.analyze_market("CRYPTO", "normal", cands(1, market="CRYPTO"))
     assert "FundViews" not in [n for n, _ in fake.calls]
+    assert out[0].tokenomics["utility"] == "Gas jaringan"  # fundamental crypto = tokenomics
 
 
 def test_prompts_exist_and_forbid_prices():

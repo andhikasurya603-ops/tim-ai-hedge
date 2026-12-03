@@ -49,7 +49,7 @@ def fake(monkeypatch):
     monkeypatch.setattr(roles, "macro_view", lambda snap: roles.MacroView(stance="normal", notes="ok"))
     f.conviction = {"BBCA": 8, "NVDA": 4}
 
-    def analyze(market, stance, cands, macro_notes=""):
+    def analyze(market, stance, cands, macro_notes="", **kw):
         out = []
         for a, _ in cands:
             lv = Levels(entry_low=95, entry_high=100, sl=90, tp1=107.5, tp2=125, rr=3.0, atr=5)
@@ -74,6 +74,18 @@ def fake(monkeypatch):
 
     monkeypatch.setattr(db, "insert_recommendation", insert)
     monkeypatch.setattr(telegram, "send", lambda text, **k: f.sent.append(text))
+    # konteks intel (Fase 2): hermetis, tanpa jaringan/DB
+    from hedge.agents import thesis
+    from hedge.intel import catalysts, rotation
+    f.theses = []
+    monkeypatch.setattr(catalysts, "collect_catalysts", lambda today, horizon_days=30, **kw: [])
+    monkeypatch.setattr(rotation, "rotation_snapshot", lambda now=None: rotation.RotationView())
+    monkeypatch.setattr(db, "upsert_catalysts", lambda rows: None)
+    monkeypatch.setattr(db, "intel_for", lambda m, s, days=7: [])
+    monkeypatch.setattr(db, "recent_intel", lambda hours=48: [])
+    monkeypatch.setattr(db, "user_position_keys", lambda: set())
+    monkeypatch.setattr(thesis, "update_thesis",
+                        lambda m, s, inputs, *, job, reason=None: f.theses.append((m, s, job)))
     return f
 
 
@@ -121,6 +133,9 @@ def test_dry_run_no_send_no_db_write(fake, monkeypatch):
 
     monkeypatch.setattr(db, "set_setting", forbidden)
     monkeypatch.setattr(db, "save_assets", forbidden)
+    monkeypatch.setattr(db, "upsert_catalysts", forbidden)
+    from hedge.agents import thesis
+    monkeypatch.setattr(thesis, "update_thesis", forbidden)
     text = morning.run_morning(NOW, dry_run=True)
     assert "BBCA" in text
     assert fake.sent == [] and fake.inserted == []
@@ -182,3 +197,8 @@ def test_budget_exhausted_reported_and_job_is_morning(fake, monkeypatch):
     text = morning.run_morning(NOW)
     assert seen == ["morning"]
     assert "Kuota AI" in text
+
+
+def test_thesis_updated_for_each_pick_with_morning_budget(fake):
+    morning.run_morning(NOW)
+    assert fake.theses == [("IDX", "BBCA", "morning")]

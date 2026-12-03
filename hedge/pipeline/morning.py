@@ -10,11 +10,11 @@ from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from hedge import config, runlog
-from hedge.agents import roles
-from hedge.agents import budget
+from hedge.agents import budget, roles, thesis
 from hedge.agents.llm import LLMUnavailable
 from hedge.analysis import macro, scanner
 from hedge.data import prices, universe
+from hedge.intel import catalysts, rotation
 from hedge.models import Asset, Pick, Sizing
 from hedge.notify import telegram
 from hedge.report.format import MARKET_NAME, format_morning
@@ -27,6 +27,9 @@ WIB = ZoneInfo("Asia/Jakarta")
 NY = ZoneInfo("America/New_York")
 SESSION_END = {"IDX": (WIB, time(16, 15)), "US": (NY, time(16, 0))}
 HEARTBEAT_MAX_AGE = timedelta(minutes=10)
+CATALYST_REPORT_DAYS = 7
+CATALYST_AGENT_DAYS = 14
+CATALYST_REPORT_MAX = 15
 
 
 # ---------- batas waktu ----------
@@ -84,11 +87,49 @@ def _check_heartbeat(now: datetime, dry_run: bool) -> None:
                       "Cek pg_cron dan log Edge Function monitor (lihat runbook).")
 
 
-def _sources(asset: Asset, has_fund: bool) -> list[str]:
+def _sources(asset: Asset, has_fund: bool, has_tok: bool = False) -> list[str]:
     src = [prices.price_source(asset), "Makro: Yahoo Finance & CoinGecko", "Analisis: tim AI (Gemini/Groq)"]
     if has_fund:
         src.insert(1, "Fundamental: Yahoo Finance")
+    if has_tok:
+        src.insert(1, "Tokenomics: CoinGecko & whitepaper")
     return src
+
+
+def _rotation_brief(rows) -> dict:
+    """Ringkasan rotasi untuk AI: nama kelompok terkuat dan terlemah (kinerja relatif 5 & 20 hari)."""
+    rows = sorted(rows, key=lambda r: r.score, reverse=True)
+    pick = lambda rs: [{"nama": r.name, "relatif_5h_pct": round(r.rel5, 2),  # noqa: E731
+                        "relatif_20h_pct": None if r.rel20 is None else round(r.rel20, 2)} for r in rs]
+    return {"menguat": pick(rows[:3]), "melemah": pick(rows[-3:]) if len(rows) > 3 else []}
+
+
+def _cat_rows(cats: list, today: date, days: int, keys: set | None = None) -> list[dict]:
+    """Katalis dalam `days` hari; keys=None → semua; selain itu katalis makro + aset di keys."""
+    end = today + timedelta(days=days)
+    return [c.row() for c in cats if today <= c.date <= end
+            and (keys is None or c.symbol is None or (c.market, c.symbol) in keys)]
+
+
+def _update_theses(picks_by_market: dict, analyzed: dict, intel_by: dict, cats: list, today: date) -> None:
+    """Perbarui tesis tiap pilihan pagi (anggaran "morning"). Kuota habis → berhenti, tidak menggagalkan job."""
+    by_key = {r.asset.key: r for m in analyzed for r in analyzed[m]}
+    for m in config.MARKETS:
+        for pick, _ in picks_by_market.get(m) or []:
+            key = pick.asset.key
+            r = by_key.get(key)
+            inputs = thesis.ThesisInputs(
+                tech=r.tech.model_dump() if r else None, fund=r.fund.model_dump() if r and r.fund else None,
+                tokenomics=r.tokenomics if r else None, intel=thesis.intel_brief(intel_by.get(key, [])),
+                catalysts=thesis.catalyst_brief(_cat_rows([c for c in cats if (c.market, c.symbol) == key],
+                                                          today, 30)))
+            try:
+                thesis.update_thesis(key[0], key[1], inputs, job="morning", reason="rekomendasi pagi")
+            except (budget.BudgetExhausted, LLMUnavailable) as e:
+                log.warning("Pembaruan tesis berhenti: %s", type(e).__name__)
+                return
+            except Exception as e:  # noqa: BLE001
+                log.warning("Tesis %s gagal diperbarui: %s", key[1], type(e).__name__)
 
 
 # ---------- pipeline ----------
@@ -128,32 +169,68 @@ def run_morning(now: datetime, *, dry_run: bool = False) -> str:
         _safe(lambda: db.set_setting("shortlist_today", [[a.market, a.symbol] for a, _ in short]), None,
               "Simpan shortlist", failures)
 
-    # 2. tim AI
+    # 2. konteks intel (tanpa AI): katalis, rotasi, intel 7 hari per kandidat
+    today = now.astimezone(WIB).date()
+    user_keys = _safe(db.user_position_keys, set(), "Daftar posisi pengguna") or set()
+    focus = {a.key for a, _ in short} | set(open_keys) | set(user_keys)
+    cats = _safe(lambda: catalysts.collect_catalysts(
+        today, 30, focus={k for k in focus if k[0] != "CRYPTO"},
+        intel_items=_safe(lambda: db.recent_intel(48), [], "Intel terbaru"),
+        crypto_symbols={a.symbol for a in assets_by_market.get("CRYPTO", [])}, failures=failures),
+        [], "Kalender katalis", failures) or []
+    if not dry_run and cats:
+        _safe(lambda: db.upsert_catalysts([c.row() for c in cats]), None, "Simpan katalis", failures)
+    rot = _safe(lambda: rotation.rotation_snapshot(now), None, "Rotasi", failures)
+    if rot is not None:
+        failures += rot.failures
+    rot_by_market = {"IDX": getattr(rot, "idx", []), "US": getattr(rot, "us", []),
+                     "CRYPTO": getattr(rot, "crypto", [])}
+    intel_by = {a.key: _safe(lambda a=a: db.intel_for(a.market, a.symbol, days=7), [], f"Intel {a.symbol}") or []
+                for a, _ in short}
+
+    def context_for(m: str) -> dict:
+        keys = [a.key for a, _ in short if a.market == m]
+        return {"intel": {k[1]: thesis.intel_brief(intel_by.get(k, []), 8) for k in keys if intel_by.get(k)},
+                "katalis": {k[1]: thesis.catalyst_brief(_cat_rows([c for c in cats if (c.market, c.symbol) == k],
+                                                                  today, CATALYST_AGENT_DAYS))
+                            for k in keys if any((c.market, c.symbol) == k for c in cats)},
+                "rotasi": _rotation_brief(rot_by_market[m]) if rot_by_market[m] else None}
+
+    macro_ctx = {"rotasi": {m: _rotation_brief(rows) for m, rows in rot_by_market.items() if rows},
+                 "katalis_makro": thesis.catalyst_brief([c for c in _cat_rows(cats, today, CATALYST_AGENT_DAYS)
+                                                         if c["symbol"] is None])}
+
+    # 3. tim AI
     snap = _safe(macro.snapshot, {}, "Data makro", failures)
     fx_usd = snap.get("fx_to_idr")
     ai_ok = True
     stance = "normal"
+    mv = None
     analyzed: dict[str, list] = {m: [] for m in config.MARKETS}
     try:
         with budget.job("morning"):
-            mv = roles.macro_view(snap)
+            mv = roles.macro_view({**snap, **macro_ctx})
             stance = mv.stance
             for m in config.MARKETS:
                 cands = [(a, frames[a.key]) for a, _ in short if a.market == m]
                 if m == "US" and cands and not fx_usd:
                     failures.append("Saham US: kurs USD/IDR gagal, porsi tidak bisa dihitung")
                     continue
-                analyzed[m] = roles.analyze_market(m, stance, cands, mv.notes)
+                analyzed[m] = roles.analyze_market(m, stance, cands, mv.notes, context=context_for(m), notes=notes)
     except LLMUnavailable as e:
         ai_ok = False
         failures.append(f"AI: {e}")
         analyzed = {m: [] for m in config.MARKETS}
     except budget.BudgetExhausted:
-        ai_ok = False
-        failures.append("Kuota AI rapat pagi hari ini habis")
-        analyzed = {m: [] for m in config.MARKETS}
+        if mv is None:
+            ai_ok = False
+            failures.append("Kuota AI rapat pagi hari ini habis")
+        else:  # hasil pasar yang sudah dianalisis tetap dilaporkan
+            done = [MARKET_NAME[m] for m in config.MARKETS if analyzed[m]]
+            failures.append("Kuota AI habis di tengah rapat: pasar yang belum selesai dianalisis dilewati"
+                            + (f" (selesai: {', '.join(done)})" if done else ""))
 
-    # 3. porsi
+    # 4. porsi
     capital = float(_safe(lambda: db.get_setting("capital"), None, "Modal") or config.SIM_START_CAPITAL)
     existing_micin = float(_safe(lambda: db.micin_exposure("user"), 0.0, "Paparan micin") or 0.0)
     picks_by_market: dict[str, list[tuple[Pick, Sizing]]] = {}
@@ -166,9 +243,11 @@ def run_morning(now: datetime, *, dry_run: bool = False) -> str:
             fx = float(fx_usd) if r.asset.quote_ccy == "USD" else 1.0
             s = size_position(capital, r.asset.market, r.asset.tier, r.conviction, r.levels.entry_mid,
                               r.levels.sl, fx)
+            links = [(it.title, it.source_url) for it in thesis.top_intel(intel_by.get(r.asset.key, []))
+                     if it.source_url][:3]
             pick = Pick(asset=r.asset, style=r.style, levels=r.levels, conviction=r.conviction,
                         risk_pct=s.risk_pct, thesis=r.thesis, bull=r.bull, bear=r.bear,
-                        sources=_sources(r.asset, r.fund is not None))
+                        sources=_sources(r.asset, r.fund is not None, r.tokenomics is not None), links=links)
             fx_by_key[r.asset.key] = fx
             rows.append((pick, s))
         picks_by_market[m] = rows
@@ -177,7 +256,7 @@ def run_morning(now: datetime, *, dry_run: bool = False) -> str:
     it = iter(capped)
     picks_by_market = {m: [(p, next(it)) for p, _ in picks_by_market[m]] for m in config.MARKETS}
 
-    # 4. simpan
+    # 5. simpan
     if not dry_run:
         for m in config.MARKETS:
             for p, s in picks_by_market[m]:
@@ -186,12 +265,16 @@ def run_morning(now: datetime, *, dry_run: bool = False) -> str:
                                          price_source=prices.price_source(p.asset))
         _safe(lambda: db.snapshot_equity(now.astimezone(WIB).date()), None, "Snapshot ekuitas", failures)
 
-    # 5. laporan
+    # 6. laporan
     sim_eq = float(_safe(db.sim_equity, config.SIM_START_CAPITAL, "Ekuitas simulasi") or 0)
-    text = format_morning(stance, picks_by_market, failures, sim_eq, ai_ok, notes)
+    pick_keys = {p.asset.key for m in config.MARKETS for p, _ in picks_by_market[m]}
+    report_cats = _cat_rows(cats, today, CATALYST_REPORT_DAYS, pick_keys | set(open_keys) | set(user_keys))
+    text = format_morning(stance, picks_by_market, failures, sim_eq, ai_ok, notes,
+                          catalysts=report_cats[:CATALYST_REPORT_MAX], rotation=rot)
     if not dry_run:
         telegram.send(text)
         _check_heartbeat(now, dry_run)
+        _update_theses(picks_by_market, analyzed, intel_by, cats, today)
     return text
 
 

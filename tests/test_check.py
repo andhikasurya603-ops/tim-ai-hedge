@@ -31,10 +31,21 @@ def ai(monkeypatch):
     monkeypatch.setattr(roles, "debate", lambda m, items: [
         roles.Debate(symbol=i["symbol"], bull="Momentum kuat", bear="Rawan koreksi") for i in items])
     monkeypatch.setattr(roles, "cio_decide", lambda m, stance, items: [
-        roles.CioPick(symbol=i["symbol"], conviction=8, thesis="Tesis bagus") for i in items])
+        roles.CioPick(symbol=i["symbol"], conviction=8, thesis="Tesis bagus",
+                      reasons=[{"kind": "teknikal", "ref": "tren"}]) for i in items])
     monkeypatch.setattr(prices, "fetch_daily", lambda asset, days=400: up_df())
     monkeypatch.setattr(prices, "price_source", lambda a: "Yahoo Finance (delay ±15 mnt)")
     monkeypatch.setattr(check, "capital", lambda: 10_000_000.0)
+    # konteks intel (Fase 2): hermetis, tanpa jaringan/DB
+    from hedge.agents import thesis, tokenomics
+    from hedge.store import db
+    monkeypatch.setattr(db, "intel_for", lambda m, s, days=7: [])
+    monkeypatch.setattr(db, "catalysts_between", lambda d1, d2, keys=None: [])
+    monkeypatch.setattr(db, "get_thesis", lambda m, s: None)
+    monkeypatch.setattr(thesis, "update_thesis", lambda m, s, inputs, *, job, reason=None: thesis.Thesis(
+        story="Cerita tesis"))
+    monkeypatch.setattr(tokenomics, "tokenomics_view", lambda symbol, *, job, now=None: tokenomics.TokenomicsView(
+        utility="u", score=5))
     return sent
 
 
@@ -51,7 +62,7 @@ def test_check_full_sections_in_order(ai, monkeypatch):
                                                                 venues=["aplikasi sekuritas"])])
     text = check.run_check("BBCA")
     order = ["Layak beli", "Teknikal", "Fundamental", "Buffett", "Makro", "Bull", "Bear", "Zona masuk",
-             "Sumber", "Aspek berita, rumor, whale on-chain, tesis, dan whitepaper aktif mulai Fase 2–3."]
+             "Sumber", "Aspek whale on-chain dan kesehatan koin aktif mulai Fase 3."]
     pos = [text.index(k) for k in order]
     assert pos == sorted(pos)
 
