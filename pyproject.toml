@@ -11,6 +11,10 @@ dependencies = [
   "pydantic>=2.7",
   "supabase>=2.5",
   "beautifulsoup4>=4.12",
+  "feedparser>=6",
+  "pypdf>=4",
+  "selectolax>=0.3",
+  "PyYAML>=6",
 ]
 
 [project.optional-dependencies]

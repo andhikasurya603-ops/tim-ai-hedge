@@ -111,3 +111,20 @@ def test_lookup_fallback_ignores_us_symbol_not_on_us_exchange(monkeypatch, tmp_p
     assert [a.market for a in check.lookup("BBCA")] == ["IDX"]
     coin = check.lookup("COIN")
     assert [(a.market, a.tier) for a in coin] == [("US", "L1")]
+
+
+def test_check_budget_exhausted_reply(ai, monkeypatch):
+    from hedge.agents import budget
+
+    monkeypatch.setattr(check, "lookup", lambda symbol: [Asset(symbol="BBCA", market="IDX", tier="L1",
+                                                                venues=["aplikasi sekuritas"])])
+    seen = []
+
+    def exhausted(*a, **k):
+        seen.append(budget.current_job())
+        raise budget.BudgetExhausted("cek")
+
+    monkeypatch.setattr(roles, "macro_view", exhausted)
+    text = check.run_check("BBCA")
+    assert "Kuota analisis hari ini habis" in text
+    assert seen == ["cek"]

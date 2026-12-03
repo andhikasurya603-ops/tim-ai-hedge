@@ -167,3 +167,18 @@ def test_expires_at_other_styles():
     assert (morning.expires_at("investasi", "US", NOW) - NOW).days == 90
     harian_us = morning.expires_at("harian", "US", NOW).astimezone(ZoneInfo("America/New_York"))
     assert harian_us.date().isoformat() == "2026-12-03" and harian_us.hour == 16
+
+
+def test_budget_exhausted_reported_and_job_is_morning(fake, monkeypatch):
+    from hedge.agents import budget
+
+    seen = []
+
+    def exhausted(*a, **k):
+        seen.append(budget.current_job())
+        raise budget.BudgetExhausted("morning")
+
+    monkeypatch.setattr(roles, "macro_view", exhausted)
+    text = morning.run_morning(NOW)
+    assert seen == ["morning"]
+    assert "Kuota AI" in text

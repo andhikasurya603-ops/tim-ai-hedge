@@ -5,6 +5,7 @@ Skema keluaran AI tidak punya field harga. Semua level harga dari risk.levels.co
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -14,6 +15,7 @@ import pandas as pd
 from pydantic import BaseModel, Field
 
 from hedge import config
+from hedge.agents import budget
 from hedge.agents.llm import ask_json
 from hedge.analysis import fundamentals
 from hedge.analysis.indicators import atr, ema, rsi, volume_ratio
@@ -132,8 +134,11 @@ def cio_decide(market: Market, stance: str, items: list[dict]) -> list[CioPick]:
     if not items:
         return []
     limit = max_picks(stance)
-    res = ask_json(load_prompt("cio"),
-                   _dump({"pasar": market, "sikap_makro": stance, "maks_pilihan": limit, "kandidat": items}), CioPicks)
+    reserved = budget.RESERVED.get(budget.current_job() or "")
+    with budget.job(reserved) if reserved else nullcontext():
+        res = ask_json(load_prompt("cio"),
+                       _dump({"pasar": market, "sikap_makro": stance, "maks_pilihan": limit, "kandidat": items}),
+                       CioPicks)
     known = {i["symbol"] for i in items}
     out: list[CioPick] = []
     for p in res.picks:

@@ -14,6 +14,8 @@ from typing import TypeVar
 import httpx
 from pydantic import BaseModel, ValidationError
 
+from hedge.agents import budget
+
 log = logging.getLogger(__name__)
 
 T = TypeVar("T", bound=BaseModel)
@@ -45,7 +47,7 @@ def _system_with_schema(system: str, schema: type[BaseModel]) -> str:
             f"yang sesuai skema JSON berikut:\n{json.dumps(schema.model_json_schema(), ensure_ascii=False)}")
 
 
-def _gemini(client: httpx.Client, system: str, user: str) -> str:
+def _gemini(client: httpx.Client, system: str, user: str) -> tuple[str, int]:
     key = os.environ.get("GEMINI_API_KEY")
     if not key:
         raise _SwitchProvider("GEMINI_API_KEY kosong")
@@ -62,11 +64,13 @@ def _gemini(client: httpx.Client, system: str, user: str) -> str:
     )
     if r.status_code != 200:
         raise _SwitchProvider(f"Gemini HTTP {r.status_code}")
-    parts = r.json()["candidates"][0]["content"]["parts"]
-    return "".join(p.get("text", "") for p in parts)
+    j = r.json()
+    parts = j["candidates"][0]["content"]["parts"]
+    tokens = int((j.get("usageMetadata") or {}).get("totalTokenCount") or 0)
+    return "".join(p.get("text", "") for p in parts), tokens
 
 
-def _groq(client: httpx.Client, system: str, user: str) -> str:
+def _groq(client: httpx.Client, system: str, user: str) -> tuple[str, int]:
     key = os.environ.get("GROQ_API_KEY")
     if not key:
         raise _SwitchProvider("GROQ_API_KEY kosong")
@@ -84,23 +88,34 @@ def _groq(client: httpx.Client, system: str, user: str) -> str:
     )
     if r.status_code != 200:
         raise _SwitchProvider(f"Groq HTTP {r.status_code}")
-    return r.json()["choices"][0]["message"]["content"]
+    j = r.json()
+    tokens = int((j.get("usage") or {}).get("total_tokens") or 0)
+    return j["choices"][0]["message"]["content"], tokens
 
 
 PROVIDERS = (("gemini", _gemini), ("groq", _groq))
+KEY_ENV = {"gemini": "GEMINI_API_KEY", "groq": "GROQ_API_KEY"}
 
 
 def ask_json(system: str, user: str, schema: type[T], client: httpx.Client | None = None) -> T:
+    """Raise BudgetExhausted kalau kuota job aktif (budget.job) habis; LLMUnavailable kalau semua provider gagal."""
+    job = budget.current_job()
     own = client is None
     client = client or httpx.Client()
     sys_full = _system_with_schema(system, schema)
     errors: list[str] = []
     try:
         for name, call in PROVIDERS:
+            if not os.environ.get(KEY_ENV.get(name, "")):
+                errors.append(f"{name}: {KEY_ENV.get(name)} kosong")
+                continue
             for attempt in range(2):  # satu retry kalau JSON tidak valid
+                if job and not budget.take(job):
+                    raise budget.BudgetExhausted(job)
                 try:
                     CALLS[name] += 1
-                    text = call(client, sys_full, user)
+                    text, tokens = call(client, sys_full, user)
+                    budget.add_tokens(name, tokens)
                 except _SwitchProvider as e:
                     if "kosong" in str(e):
                         CALLS[name] -= 1

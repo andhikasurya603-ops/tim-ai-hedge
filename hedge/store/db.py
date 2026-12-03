@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
 from typing import Any
 
@@ -135,3 +135,109 @@ def run_finish(run_id: int, ok: bool, error: str | None = None) -> None:
         .eq("id", run_id).execute()
 
 
+
+
+# ---------- intel (Fase 2) ----------
+
+def _intel_row(it) -> dict:
+    return {
+        "kind": it.kind, "source": it.source, "source_market": it.source_market, "source_url": it.source_url,
+        "hash": it.hash, "title": it.title[:1000], "summary": (it.summary or "")[:4000],
+        "published_at": it.published_at.isoformat() if it.published_at else None,
+        "fetched_at": it.fetched_at.isoformat(), "credibility": it.credibility,
+        "independent_sources": it.independent_sources, "importance": it.importance, "direction": it.direction,
+        "data": it.data, "story_id": it.story_id, "alerted": it.alerted,
+    }
+
+
+def _item_from_row(r: dict, assets: list[tuple[str, str]] | None = None):
+    from hedge.intel.normalize import IntelItem
+
+    fields = {k: r.get(k) for k in IntelItem.model_fields if k in r and r.get(k) is not None}
+    if fields.get("credibility") is not None:
+        fields["credibility"] = float(fields["credibility"])
+    return IntelItem(**fields, assets=assets or [])
+
+
+def upsert_intel(items: list) -> list:
+    """Simpan item yang hash-nya belum ada. Mengembalikan hanya item baru (dengan `id` terisi)."""
+    uniq: dict[str, Any] = {}
+    for it in items:
+        uniq.setdefault(it.hash, it)
+    if not uniq:
+        return []
+    existing: set[str] = set()
+    hashes = list(uniq)
+    for i in range(0, len(hashes), 200):
+        rows = client().table("intel_items").select("hash").in_("hash", hashes[i : i + 200]).execute().data
+        existing |= {r["hash"] for r in rows}
+    new = [it for h, it in uniq.items() if h not in existing]
+    if not new:
+        return []
+    inserted = client().table("intel_items").upsert([_intel_row(it) for it in new], on_conflict="hash",
+                                                   ignore_duplicates=True).execute().data
+    ids = {r["hash"]: r["id"] for r in inserted}
+    out = []
+    links = []
+    for it in new:
+        if it.hash not in ids:
+            continue  # disisipkan proses lain di antara cek dan insert
+        it.id = ids[it.hash]
+        out.append(it)
+        links += [{"intel_id": it.id, "market": m, "symbol": s} for m, s in dict.fromkeys(it.assets)]
+    if links:
+        client().table("intel_assets").upsert(links).execute()
+    return out
+
+
+def intel_for(market: str, symbol: str, days: int = 7) -> list:
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    links = (client().table("intel_assets").select("intel_id").eq("market", market).eq("symbol", symbol)
+             .execute().data)
+    ids = [r["intel_id"] for r in links]
+    out = []
+    for i in range(0, len(ids), 200):
+        rows = (client().table("intel_items").select("*").in_("id", ids[i : i + 200])
+                .or_(f"published_at.gte.{since},and(published_at.is.null,fetched_at.gte.{since})").execute().data)
+        out += [_item_from_row(r, [(market, symbol)]) for r in rows]
+    out.sort(key=lambda it: it.published_at or it.fetched_at, reverse=True)
+    return out
+
+
+def mark_alerted(ids: list[str]) -> None:
+    for i in range(0, len(ids), 200):
+        client().table("intel_items").update({"alerted": True}).in_("id", ids[i : i + 200]).execute()
+
+
+# ---------- tesis ----------
+
+def get_thesis(market: str, symbol: str) -> dict | None:
+    rows = client().table("theses").select("*").eq("market", market).eq("symbol", symbol).execute().data
+    return rows[0] if rows else None
+
+
+def save_thesis(market: str, symbol: str, body: dict, invalidation: list, reason: str, sources: list) -> int:
+    cur = get_thesis(market, symbol)
+    version = (cur["version"] + 1) if cur else 1
+    client().table("theses").upsert({"market": market, "symbol": symbol, "version": version, "body": body,
+                                     "invalidation": invalidation, "updated_at": _now()}).execute()
+    client().table("thesis_history").insert({"market": market, "symbol": symbol, "version": version, "body": body,
+                                             "change_reason": reason, "sources": sources, "at": _now()}).execute()
+    return version
+
+
+# ---------- katalis ----------
+
+def upsert_catalysts(rows: list[dict]) -> None:
+    clean = [{k: (v.isoformat() if isinstance(v, date) else v) for k, v in r.items()} for r in rows]
+    for i in range(0, len(clean), 500):
+        client().table("catalysts").upsert(clean[i : i + 500], on_conflict="date,market,symbol,kind,title",
+                                           ignore_duplicates=True).execute()
+
+
+def catalysts_between(d1: date, d2: date, keys: set[tuple[str, str]] | None = None) -> list[dict]:
+    rows = (client().table("catalysts").select("*").gte("date", d1.isoformat()).lte("date", d2.isoformat())
+            .order("date").execute().data)
+    if keys is not None:
+        rows = [r for r in rows if (r["market"], r["symbol"]) in keys]
+    return rows

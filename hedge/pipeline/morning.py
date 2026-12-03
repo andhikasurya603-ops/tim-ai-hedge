@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 
 from hedge import config, runlog
 from hedge.agents import roles
+from hedge.agents import budget
 from hedge.agents.llm import LLMUnavailable
 from hedge.analysis import macro, scanner
 from hedge.data import prices, universe
@@ -134,17 +135,22 @@ def run_morning(now: datetime, *, dry_run: bool = False) -> str:
     stance = "normal"
     analyzed: dict[str, list] = {m: [] for m in config.MARKETS}
     try:
-        mv = roles.macro_view(snap)
-        stance = mv.stance
-        for m in config.MARKETS:
-            cands = [(a, frames[a.key]) for a, _ in short if a.market == m]
-            if m == "US" and cands and not fx_usd:
-                failures.append("Saham US: kurs USD/IDR gagal, porsi tidak bisa dihitung")
-                continue
-            analyzed[m] = roles.analyze_market(m, stance, cands, mv.notes)
+        with budget.job("morning"):
+            mv = roles.macro_view(snap)
+            stance = mv.stance
+            for m in config.MARKETS:
+                cands = [(a, frames[a.key]) for a, _ in short if a.market == m]
+                if m == "US" and cands and not fx_usd:
+                    failures.append("Saham US: kurs USD/IDR gagal, porsi tidak bisa dihitung")
+                    continue
+                analyzed[m] = roles.analyze_market(m, stance, cands, mv.notes)
     except LLMUnavailable as e:
         ai_ok = False
         failures.append(f"AI: {e}")
+        analyzed = {m: [] for m in config.MARKETS}
+    except budget.BudgetExhausted:
+        ai_ok = False
+        failures.append("Kuota AI rapat pagi hari ini habis")
         analyzed = {m: [] for m in config.MARKETS}
 
     # 3. porsi

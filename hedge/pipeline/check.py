@@ -11,6 +11,7 @@ import os
 
 from hedge import config, runlog
 from hedge.agents import roles
+from hedge.agents import budget
 from hedge.agents.llm import LLMUnavailable
 from hedge.analysis import fundamentals, macro
 from hedge.data import listings, prices, universe
@@ -182,8 +183,15 @@ def build_check(symbol: str, market: str | None = None) -> str:
     return "\n".join(lines)
 
 
+QUOTA_TEXT = "Kuota analisis hari ini habis. Coba lagi besok (kuota reset pukul 00.00 WIB)."
+
+
 def run_check(symbol: str, market: str | None = None, *, dry_run: bool = False) -> str:
-    text = build_check(symbol, market)
+    try:
+        with budget.job("cek"):
+            text = build_check(symbol, market)
+    except budget.BudgetExhausted:
+        text = QUOTA_TEXT
     if not dry_run:
         telegram.send(text)
     return text
