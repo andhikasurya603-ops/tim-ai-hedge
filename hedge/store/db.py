@@ -304,3 +304,128 @@ def log_thesis_trigger(market: str, symbol: str, version: int, body: dict, reaso
 
 def user_positions() -> list[dict]:
     return _open_positions("user")
+
+
+# ---------- on-chain & listing (Fase 3) ----------
+
+def _iso(v: Any) -> Any:
+    return v.isoformat() if isinstance(v, (datetime, date)) else v
+
+
+def insert_activity(rows: list[dict]) -> int:
+    """Simpan aktivitas dompet; transaksi yang sudah ada (chain, tx_hash, address, symbol) diabaikan. Return jumlah baru."""
+    seen, clean = set(), []
+    for r in rows:
+        k = (r["chain"], r["tx_hash"], r["address"], r["symbol"])
+        if k not in seen:
+            seen.add(k)
+            clean.append({k2: _iso(v) for k2, v in r.items()})
+    added = 0
+    for i in range(0, len(clean), 500):
+        res = (client().table("wallet_activity").upsert(clean[i : i + 500], on_conflict="chain,tx_hash,address,symbol",
+                                                        ignore_duplicates=True).execute())
+        added += len(res.data or [])
+    return added
+
+
+def activity(symbol: str, since: datetime) -> list[dict]:
+    out, start = [], 0
+    while True:
+        rows = (client().table("wallet_activity").select("*").eq("symbol", symbol).gte("at", since.isoformat())
+                .order("at").range(start, start + 999).execute().data)
+        out += rows
+        if len(rows) < 1000:
+            return out
+        start += 1000
+
+
+def upsert_listings(rows: list[dict]) -> None:
+    """Upsert per (exchange, symbol). Kolom yang tidak disebut di baris tetap (tidak ditimpa)."""
+    for r in rows:
+        row = {k: _iso(v) for k, v in r.items()} | {"updated_at": _now()}
+        client().table("listings").upsert(row, on_conflict="exchange,symbol").execute()
+
+
+def listing_status(exchange: str, symbol: str) -> dict | None:
+    rows = client().table("listings").select("*").eq("exchange", exchange).eq("symbol", symbol).execute().data
+    return rows[0] if rows else None
+
+
+def all_listings() -> list[dict]:
+    return client().table("listings").select("*").execute().data
+
+
+def upsert_wallet(chain: str, address: str, label: str, *, score: float | None = None,
+                  first_seen: datetime | None = None, notes: str | None = None) -> None:
+    row: dict[str, Any] = {"chain": chain, "address": address, "label": label, "updated_at": _now()}
+    if score is not None:
+        row["score"] = score
+    if notes is not None:
+        row["notes"] = notes
+    existing = (client().table("wallets").select("first_seen").eq("chain", chain).eq("address", address)
+                .execute().data)
+    if not existing:
+        row["first_seen"] = _iso(first_seen) if first_seen else _now()
+    client().table("wallets").upsert(row, on_conflict="chain,address").execute()
+
+
+def save_health(h: dict) -> None:
+    client().table("coin_health").upsert({k: _iso(v) for k, v in h.items()}, on_conflict="symbol").execute()
+
+
+def get_health(symbol: str) -> dict | None:
+    rows = client().table("coin_health").select("*").eq("symbol", symbol).execute().data
+    return rows[0] if rows else None
+
+
+def save_contracts(rows: list[dict]) -> None:
+    rows = [r | {"updated_at": _now()} for r in rows]
+    for i in range(0, len(rows), 500):
+        client().table("token_contracts").upsert(rows[i : i + 500], on_conflict="symbol,chain").execute()
+
+
+def contracts_for(symbols: list[str]) -> list[dict]:
+    if not symbols:
+        return []
+    return client().table("token_contracts").select("*").in_("symbol", list(symbols)).execute().data
+
+
+def set_contract_monitored(symbol: str, chain: str, monitored: bool) -> None:
+    (client().table("token_contracts").update({"monitored": monitored, "updated_at": _now()})
+     .eq("symbol", symbol).eq("chain", chain).execute())
+
+
+def wallet_labels() -> dict[tuple[str, str], str]:
+    out, start = {}, 0
+    while True:
+        rows = (client().table("wallets").select("chain,address,label").range(start, start + 999).execute().data)
+        out.update({(r["chain"], r["address"]): r["label"] for r in rows})
+        if len(rows) < 1000:
+            return out
+        start += 1000
+
+
+def take_onchain(provider: str, n: int = 1) -> bool:
+    return bool(client().rpc("take_onchain", {"provider": provider, "n": n}).execute().data)
+
+
+def get_cursor(chain: str, key: str) -> str | None:
+    rows = (client().table("onchain_cursors").select("last_block_or_sig").eq("chain", chain)
+            .eq("address_or_mint", key).execute().data)
+    return rows[0]["last_block_or_sig"] if rows else None
+
+
+def set_cursor(chain: str, key: str, value: str) -> None:
+    client().table("onchain_cursors").upsert({"chain": chain, "address_or_mint": key, "last_block_or_sig": value,
+                                              "updated_at": _now()}, on_conflict="chain,address_or_mint").execute()
+
+
+def force_exit(market: str, symbol: str, reason: str) -> None:
+    """Tandai rekomendasi terbuka untuk ditutup monitor (mis. delist) di harga terakhir."""
+    (client().table("recommendations").update({"force_exit_reason": reason}).eq("market", market)
+     .eq("symbol", symbol).in_("status", list(OPEN_STATUSES)).execute())
+
+
+def set_rec_venues(market: str, symbol: str, venues: list[str]) -> None:
+    (client().table("recommendations").update({"venues": venues}).eq("market", market).eq("symbol", symbol)
+     .in_("status", list(OPEN_STATUSES)).execute())

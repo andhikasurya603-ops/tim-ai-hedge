@@ -52,3 +52,19 @@ CRYPTO_ALT_MCAP = 500e6
 LIQUIDITY_MIN: dict[str, float] = {"IDX": 1e9, "US": 5e6, "CRYPTO": 500e6}
 
 QUOTE_CCY: dict[str, str] = {"IDX": "IDR", "US": "USD", "CRYPTO": "IDR"}
+
+# ---------- Fase 3: on-chain, listing, kesehatan koin (dipindah ke tabel rules di Fase 4) ----------
+HEALTH = {
+    "top10_max": 0.50,  # porsi suplai di 10 holder teratas (exchange/burn/pool tidak dihitung)
+    "unlock_30d_max": 0.05,  # unlock 30 hari / suplai beredar
+    "volume_24h_min_idr": 500_000_000,
+    "security_block": ["is_honeypot", "is_mintable", "can_take_back_ownership", "hidden_owner", "is_blacklisted",
+                       "transfer_pausable"],
+}
+ANOMALY = {
+    "repeat_buys": 3, "repeat_window_h": 24, "repeat_min_share_of_volume": 0.01,
+    "fresh_wallets": 5, "fresh_age_days": 7, "fresh_window_h": 1,
+    "exchange_inflow_min_share": 0.005,  # bagian dari suplai beredar
+}
+# Nilai monitor dibaca dari settings.market_alert (di-seed 0004); ini salinan default untuk Python.
+MARKET_ALERT = {"btc_drop_1h": -0.05, "cooldown_h": 6}
