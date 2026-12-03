@@ -1,0 +1,54 @@
+"""Konstanta dari spec (docs/superpowers/specs/2026-12-03-tim-ai-hedge-design.md)."""
+from __future__ import annotations
+
+from typing import Literal
+
+Market = Literal["IDX", "US", "CRYPTO"]
+Tier = Literal["L1", "L2", "L3", "MAJOR", "ALT", "MICIN"]
+Style = Literal["harian", "swing", "investasi"]
+
+MARKETS: tuple[Market, ...] = ("IDX", "US", "CRYPTO")
+STYLES: tuple[Style, ...] = ("harian", "swing", "investasi")
+
+# Persen modal yang hilang kalau kena SL.
+RISK_PCT: dict[str, float] = {
+    "L1": 0.02, "MAJOR": 0.02,
+    "L2": 0.015, "ALT": 0.015,
+    "L3": 0.01,
+    "MICIN": 0.005,
+}
+MIN_RR: dict[str, float] = {"L1": 2.0, "L2": 2.0, "L3": 2.0, "MAJOR": 2.0, "ALT": 2.0, "MICIN": 3.0}
+
+MAX_PICKS_PER_MARKET = 3
+MIN_CONVICTION = 5
+FULL_CONVICTION = 7
+MICIN_MAX_EXPOSURE = 0.10
+MAX_POSITION_VALUE = 0.20
+SIM_START_CAPITAL = 10_000_000
+
+SL_ATR_MULT: dict[str, float] = {"harian": 1.0, "swing": 1.5, "investasi": 2.5}
+RESISTANCE_LOOKBACK: dict[str, int] = {"harian": 20, "swing": 60, "investasi": 250}
+
+# Batas waktu rekomendasi.
+# harian: akhir sesi bursa (crypto 24 jam); swing: 10 hari bursa; investasi: 90 hari kalender.
+EXPIRY: dict[str, dict] = {
+    "harian": {"session_end": True, "crypto_hours": 24},
+    "swing": {"trading_days": 10},
+    "investasi": {"calendar_days": 90},
+}
+
+US_MIN_PRICE = 1.0
+
+# Ambang tier.
+IDX_L1_MCAP = 50e12  # Rp50 T
+IDX_L2_MCAP = 5e12   # Rp5 T
+US_L1_MCAP = 10e9
+US_L2_MCAP = 2e9
+US_L3_MCAP = 300e6
+CRYPTO_MAJORS = frozenset({"BTC", "ETH", "SOL", "BNB", "XRP"})
+CRYPTO_ALT_MCAP = 500e6
+
+# Batas likuiditas pemindai: rata-rata nilai transaksi 20 hari, dalam quote_ccy.
+LIQUIDITY_MIN: dict[str, float] = {"IDX": 1e9, "US": 5e6, "CRYPTO": 500e6}
+
+QUOTE_CCY: dict[str, str] = {"IDX": "IDR", "US": "USD", "CRYPTO": "IDR"}
