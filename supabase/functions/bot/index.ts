@@ -1,0 +1,269 @@
+// Edge Function `bot`: webhook Telegram. Deploy dengan --no-verify-jwt; dilindungi secret_token webhook.
+import { type Market, sizePosition, type Tier } from "../_shared/sizing.ts";
+import { esc, fmtIdr, fmtNum, fmtPrice } from "../_shared/telegram.ts";
+import { HELP, parseCommand } from "./commands.ts";
+
+// deno-lint-ignore no-explicit-any
+type Row = Record<string, any>;
+
+export interface BotDb {
+  getSetting(key: string): Promise<unknown>;
+  setSetting(key: string, value: unknown): Promise<void>;
+  assetsBySymbol(symbol: string): Promise<{ symbol: string; market: string; tier: string }[]>;
+  openRecs(): Promise<Row[]>;
+  openUserPositions(): Promise<Row[]>;
+  insertPosition(row: Row): Promise<string>;
+  updatePosition(id: string, patch: Row): Promise<void>;
+  micinExposure(): Promise<number>;
+}
+
+export interface BotDeps {
+  db: BotDb;
+  chatId: string;
+  send(chatId: string, text: string): Promise<void>;
+  dispatchCek(symbol: string, market: string | null): Promise<void>;
+  usdIdr(): Promise<number>;
+}
+
+const MARKET_LABEL: Record<string, string> = { IDX: "saham Indo", US: "saham US", CRYPTO: "crypto" };
+const MARKET_ARG: Record<string, string> = { IDX: "saham", US: "us", CRYPTO: "crypto" };
+const ccyOf = (market: string) => (market === "US" ? "USD" : "IDR");
+
+function units(qty: number, market: string): string {
+  if (market === "IDX") return `${fmtNum(Math.floor(qty / 100))} lot (${fmtNum(qty)} lembar)`;
+  const s = fmtNum(qty, qty < 1 ? 6 : 4).replace(/,?0+$/, "");
+  return `${s} ${market === "US" ? "lembar" : "koin"}`;
+}
+
+function pct(x: number): string {
+  return `${x >= 0 ? "+" : ""}${fmtNum(x * 100, 2)}%`;
+}
+
+async function resolveMarket(deps: BotDeps, symbol: string, market: string | null, recs: Row[]) {
+  if (market) return { market };
+  const fromRecs = [...new Set(recs.filter((r) => r.symbol === symbol).map((r) => r.market as string))];
+  if (fromRecs.length === 1) return { market: fromRecs[0] };
+  const fromAssets = [...new Set((await deps.db.assetsBySymbol(symbol)).map((a) => a.market))];
+  const all = [...new Set([...fromRecs, ...fromAssets])];
+  if (all.length === 1) return { market: all[0] };
+  if (all.length > 1) {
+    return { ask: `${esc(symbol)} yang mana: ${all.map((m) => MARKET_LABEL[m]).join(" atau ")}?` +
+      ` Ulangi dengan menambah pasar, mis. ${all.map((m) => `<code>${esc(symbol)} ${MARKET_ARG[m]}</code>`).join(" / ")}` };
+  }
+  return { market: null };
+}
+
+export async function handleUpdate(update: Row, deps: BotDeps): Promise<void> {
+  const m = update?.message;
+  if (!m?.text || String(m.chat?.id) !== String(deps.chatId)) return;
+  const reply = (t: string) => deps.send(deps.chatId, t);
+  const parsed = parseCommand(m.text);
+  if ("error" in parsed) {
+    await reply(`${esc(parsed.error)}\nContoh: <code>${esc(parsed.usage)}</code>`);
+    return;
+  }
+  const db = deps.db;
+
+  switch (parsed.cmd) {
+    case "bantuan":
+      await reply(esc(HELP));
+      return;
+
+    case "modal": {
+      await db.setSetting("capital", parsed.amount);
+      const lines = [`Modal disimpan: ${fmtIdr(parsed.amount)}.`];
+      const recs = await db.openRecs();
+      if (recs.length) lines.push("", "Porsi untuk rekomendasi yang masih terbuka:");
+      for (const r of recs) {
+        const s = sizePosition(parsed.amount, r.market as Market, r.tier as Tier, r.conviction,
+          (r.entry_low + r.entry_high) / 2, r.sl, r.fx_at_entry ?? 1);
+        lines.push(`• <b>${esc(r.symbol)}</b>: ${units(s.units, r.market)} ≈ ${fmtIdr(s.value)}` +
+          (s.flag === "lot_melebihi_risiko" ? " ⚠️ 1 lot melebihi batas risiko" : ""));
+      }
+      await reply(lines.join("\n"));
+      return;
+    }
+
+    case "cek": {
+      const res = await resolveMarket(deps, parsed.symbol, parsed.market, []);
+      if ("ask" in res) {
+        await reply(res.ask!);
+        return;
+      }
+      await deps.dispatchCek(parsed.symbol, res.market);
+      await reply(`Tim sedang menganalisis <b>${esc(parsed.symbol)}</b>, ±2–5 menit.`);
+      return;
+    }
+
+    case "beli": {
+      const recs = await db.openRecs();
+      const res = await resolveMarket(deps, parsed.symbol, parsed.market, recs);
+      if ("ask" in res) {
+        await reply(res.ask!);
+        return;
+      }
+      if (!res.market) {
+        await reply(`Pasar ${esc(parsed.symbol)} tidak diketahui. Tambahkan pasar, mis. ` +
+          `<code>/beli ${esc(parsed.symbol)} 120 1 us</code> atau <code>... crypto</code>.`);
+        return;
+      }
+      const market = res.market;
+      if (parsed.lots && market !== "IDX") {
+        await reply("Satuan lot hanya untuk saham Indo. Untuk saham US/crypto tulis jumlah unit.");
+        return;
+      }
+      const qty = parsed.lots ? parsed.qty * 100 : parsed.qty;
+      const rec = recs.find((r) => r.symbol === parsed.symbol && r.market === market) ?? null;
+      const asset = (await db.assetsBySymbol(parsed.symbol)).find((a) => a.market === market);
+      const tier = rec?.tier ?? asset?.tier ?? null;
+      const fx = market === "US" ? (rec?.fx_at_entry ?? await deps.usdIdr()) : 1;
+      await db.insertPosition({
+        source: "user", rec_id: rec?.id ?? null, symbol: parsed.symbol, market, tier, qty, qty_open: qty,
+        entry_price: parsed.price, quote_ccy: ccyOf(market), fx_at_entry: fx, status: "aktif",
+        stop_current: rec?.sl ?? null, high_since: parsed.price, tp1_hit: false, realized_pnl: 0,
+        last_price: parsed.price, opened_at: new Date().toISOString(),
+      });
+      const p = (x: number) => fmtPrice(x, ccyOf(market));
+      const lines = [`Tercatat: beli <b>${esc(parsed.symbol)}</b> ${units(qty, market)} @ ${p(parsed.price)}` +
+        ` ≈ ${fmtIdr(qty * parsed.price * fx)}.`];
+      if (rec) {
+        lines.push(`Alert mengikuti level rekomendasi: TP1 ${p(rec.tp1)} · TP2 ${p(rec.tp2)} · SL ${p(rec.sl)}.`);
+      } else {
+        lines.push("Tidak ada rekomendasi terbuka untuk aset ini, jadi posisi dicatat tanpa alert.");
+      }
+      if (tier === "MICIN") {
+        const capital = Number(await db.getSetting("capital") ?? 0);
+        const total = (await db.micinExposure()) + qty * parsed.price * fx;
+        if (capital > 0 && total > 0.1 * capital) {
+          lines.push(`⚠️ Total paparan micin ${fmtIdr(total)} melebihi 10% modal (${fmtIdr(0.1 * capital)}).`);
+        }
+      }
+      await reply(lines.join("\n"));
+      return;
+    }
+
+    case "jual": {
+      const open = (await db.openUserPositions()).filter((p) => p.symbol === parsed.symbol)
+        .sort((a, b) => String(a.opened_at ?? "").localeCompare(String(b.opened_at ?? "")));
+      if (!open.length) {
+        await reply(`Tidak ada posisi terbuka ${esc(parsed.symbol)}.`);
+        return;
+      }
+      const market = open[0].market as string;
+      const totalOpen = open.reduce((a, p) => a + Number(p.qty_open), 0);
+      let remaining = parsed.qty === null ? totalOpen : (parsed.lots ? parsed.qty * 100 : parsed.qty);
+      remaining = Math.min(remaining, totalOpen);
+      const sold = remaining;
+      let pnl = 0;
+      let cost = 0;
+      for (const p of open) {
+        if (remaining <= 1e-12) break;
+        const take = Math.min(remaining, Number(p.qty_open));
+        const fx = Number(p.fx_at_entry ?? 1);
+        const piece = take * (parsed.price - Number(p.entry_price)) * fx;
+        pnl += piece;
+        cost += take * Number(p.entry_price) * fx;
+        remaining -= take;
+        const left = Number(p.qty_open) - take;
+        await db.updatePosition(p.id, {
+          qty_open: left, realized_pnl: Number(p.realized_pnl ?? 0) + piece, last_price: parsed.price,
+          ...(left <= 1e-12 ? { status: "ditutup", closed_at: new Date().toISOString() } : {}),
+        });
+      }
+      await reply(`Tercatat: jual <b>${esc(parsed.symbol)}</b> ${units(sold, market)} @ ` +
+        `${fmtPrice(parsed.price, ccyOf(market))}. Untung/rugi: ${fmtIdr(pnl)} (${pct(cost ? pnl / cost : 0)}).`);
+      return;
+    }
+
+    case "posisi": {
+      const open = await db.openUserPositions();
+      if (!open.length) {
+        await reply("Belum ada posisi terbuka. Catat dengan <code>/beli</code>.");
+        return;
+      }
+      let total = 0;
+      const lines = ["<b>Posisi terbuka</b>"];
+      for (const p of open) {
+        const fx = Number(p.fx_at_entry ?? 1);
+        const last = Number(p.last_price ?? p.entry_price);
+        const pnl = Number(p.qty_open) * (last - Number(p.entry_price)) * fx;
+        total += pnl;
+        const ccy = p.quote_ccy ?? ccyOf(p.market);
+        lines.push(`• <b>${esc(p.symbol)}</b> ${units(Number(p.qty_open), p.market)} · beli ${fmtPrice(p.entry_price, ccy)}` +
+          ` · terakhir ${fmtPrice(last, ccy)} · ${fmtIdr(pnl)} (${pct(last / Number(p.entry_price) - 1)})`);
+      }
+      lines.push(`Total belum terealisasi: ${fmtIdr(total)}`);
+      await reply(lines.join("\n"));
+      return;
+    }
+  }
+}
+
+export async function handleRequest(req: Request, secret: string | undefined, deps: BotDeps): Promise<Response> {
+  if (!secret || req.headers.get("X-Telegram-Bot-Api-Secret-Token") !== secret) {
+    return new Response("unauthorized", { status: 401 });
+  }
+  try {
+    await handleUpdate(await req.json(), deps);
+  } catch (e) {
+    console.error("bot gagal", e);
+    try {
+      await deps.send(deps.chatId, `⚠️ Bot error: ${esc((e as Error).message ?? e)}`);
+    } catch (_e) { /* abaikan */ }
+  }
+  // Selalu 200 supaya Telegram tidak mengulang update yang sama terus-menerus.
+  return new Response("ok");
+}
+
+// ---------- produksi ----------
+async function createBotDb(): Promise<BotDb> {
+  const { createClient } = await import("npm:@supabase/supabase-js@2");
+  const sb = createClient(Deno.env.get("SUPABASE_URL")!,
+    Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? Deno.env.get("SB_SECRET_KEY")!, { auth: { persistSession: false } });
+  // deno-lint-ignore no-explicit-any
+  const ok = (res: { data: any; error: any }) => {
+    if (res.error) throw new Error(res.error.message ?? String(res.error));
+    return res.data;
+  };
+  const openUser = async () => ok(await sb.from("positions").select("*").eq("source", "user").neq("status", "ditutup"));
+  return {
+    getSetting: async (k) => (ok(await sb.from("settings").select("value").eq("key", k))[0]?.value ?? null),
+    setSetting: async (k, v) => void ok(await sb.from("settings").upsert({ key: k, value: v })),
+    assetsBySymbol: async (s) => ok(await sb.from("assets").select("symbol,market,tier").eq("symbol", s)),
+    openRecs: async () => ok(await sb.from("recommendations").select("*").in("status", ["menunggu", "aktif", "tp1"])),
+    openUserPositions: openUser,
+    insertPosition: async (row) => ok(await sb.from("positions").insert(row).select("id").single()).id,
+    updatePosition: async (id, patch) => void ok(await sb.from("positions").update(patch).eq("id", id)),
+    micinExposure: async () =>
+      (await openUser()).filter((p: Row) => p.tier === "MICIN")
+        .reduce((a: number, p: Row) => a + p.qty_open * (p.last_price ?? p.entry_price) * (p.fx_at_entry ?? 1), 0),
+  };
+}
+
+async function dispatchCek(symbol: string, market: string | null): Promise<void> {
+  const repo = Deno.env.get("GITHUB_REPO"); // "pemilik/nama-repo"
+  const token = Deno.env.get("GITHUB_TOKEN");
+  if (!repo || !token) throw new Error("GITHUB_REPO/GITHUB_TOKEN belum di-set");
+  const r = await fetch(`https://api.github.com/repos/${repo}/actions/workflows/cek.yml/dispatches`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "User-Agent": "tim-ai-hedge-bot" },
+    body: JSON.stringify({ ref: Deno.env.get("GITHUB_REF") ?? "main", inputs: { symbol, market: market ?? "" } }),
+  });
+  if (r.status !== 204) throw new Error(`GitHub dispatch gagal: HTTP ${r.status}`);
+}
+
+if (import.meta.main) {
+  Deno.serve(async (req) => {
+    const { sendTelegram } = await import("../_shared/telegram.ts");
+    const { usdIdr } = await import("../_shared/prices.ts");
+    const deps: BotDeps = {
+      db: await createBotDb(),
+      chatId: Deno.env.get("TELEGRAM_CHAT_ID") ?? "",
+      send: (chat, text) => sendTelegram(text, chat),
+      dispatchCek,
+      usdIdr: () => usdIdr(),
+    };
+    return handleRequest(req, Deno.env.get("TELEGRAM_WEBHOOK_SECRET"), deps);
+  });
+}
+

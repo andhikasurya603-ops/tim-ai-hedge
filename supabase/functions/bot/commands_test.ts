@@ -1,0 +1,157 @@
+import { assert, assertEquals } from "jsr:@std/assert@1";
+import { parseCommand, parseNumber } from "./commands.ts";
+import { type BotDb, handleRequest, handleUpdate } from "./index.ts";
+
+Deno.test("parseNumber format Indonesia", () => {
+  assertEquals(parseNumber("9.500"), 9500);
+  assertEquals(parseNumber("2,5"), 2.5);
+  assertEquals(parseNumber("10jt"), 10_000_000);
+  assertEquals(parseNumber("10 juta"), 10_000_000);
+  assertEquals(parseNumber("1,5m"), 1_500_000_000);
+  assertEquals(parseNumber("1,5 miliar"), 1_500_000_000);
+  assertEquals(parseNumber("2,5 juta"), 2_500_000);
+  assertEquals(parseNumber("0.000123"), 0.000123);
+  assertEquals(parseNumber("1.234.567,89"), 1234567.89);
+  assertEquals(parseNumber("abc"), null);
+  assertEquals(parseNumber(""), null);
+});
+
+Deno.test("parseCommand dasar", () => {
+  assertEquals(parseCommand("/modal 10jt"), { cmd: "modal", amount: 10_000_000 });
+  assertEquals(parseCommand("/beli bbca 9.500 10lot"),
+    { cmd: "beli", symbol: "BBCA", price: 9500, qty: 10, lots: true, market: null });
+  assertEquals(parseCommand("/beli NVDA 120,5 0,25 us"),
+    { cmd: "beli", symbol: "NVDA", price: 120.5, qty: 0.25, lots: false, market: "US" });
+  assertEquals(parseCommand("/jual BBCA 9.600"), { cmd: "jual", symbol: "BBCA", price: 9600, qty: null, lots: false });
+  assertEquals(parseCommand("/cek sol crypto"), { cmd: "cek", symbol: "SOL", market: "CRYPTO" });
+  assertEquals(parseCommand("/cek@TimAiBot bbca"), { cmd: "cek", symbol: "BBCA", market: null });
+  assertEquals(parseCommand("/posisi"), { cmd: "posisi" });
+});
+
+Deno.test("/beli tanpa harga → error dengan contoh pemakaian", () => {
+  const r = parseCommand("/beli BBCA");
+  assert("error" in r);
+  assert(r.usage.includes("/beli BBCA 9.500 1lot"));
+});
+
+Deno.test("perintah tanpa argumen tidak crash", () => {
+  for (const t of ["/modal", "/jual", "/cek", "/beli", "/modal abc", "/apaini", "halo"]) {
+    const r = parseCommand(t);
+    assert("error" in r || "cmd" in r);
+  }
+});
+
+class FakeDb implements BotDb {
+  settings: Record<string, unknown> = { capital: 10_000_000 };
+  assets: { symbol: string; market: string; tier: string }[] = [];
+  recs: Record<string, unknown>[] = [];
+  positions: Record<string, unknown>[] = [];
+  async getSetting(k: string) { return this.settings[k] ?? null; }
+  async setSetting(k: string, v: unknown) { this.settings[k] = v; }
+  async assetsBySymbol(s: string) { return this.assets.filter((a) => a.symbol === s); }
+  // deno-lint-ignore no-explicit-any
+  async openRecs(): Promise<any[]> { return this.recs; }
+  // deno-lint-ignore no-explicit-any
+  async openUserPositions(): Promise<any[]> { return this.positions.filter((p) => p.status !== "ditutup"); }
+  // deno-lint-ignore no-explicit-any
+  async insertPosition(row: any) { this.positions.push({ id: `p${this.positions.length}`, ...row }); return "p"; }
+  // deno-lint-ignore no-explicit-any
+  async updatePosition(id: string, patch: any) { Object.assign(this.positions.find((p) => p.id === id)!, patch); }
+  async micinExposure() { return 0; }
+}
+
+function mk(db = new FakeDb()) {
+  const sent: string[] = [];
+  const dispatched: unknown[] = [];
+  return {
+    db, sent, dispatched,
+    deps: {
+      db, chatId: "42",
+      send: async (_chat: string, text: string) => { sent.push(text); },
+      dispatchCek: async (symbol: string, market: string | null) => { dispatched.push([symbol, market]); },
+      usdIdr: async () => 16000,
+    },
+  };
+}
+
+const msg = (text: string, chat = 42) => ({ message: { chat: { id: chat }, text } });
+
+Deno.test("chat asing diabaikan", async () => {
+  const x = mk();
+  await handleUpdate(msg("/modal 10jt", 999), x.deps);
+  assertEquals(x.sent, []);
+  assertEquals(x.db.settings.capital, 10_000_000);
+});
+
+Deno.test("request tanpa secret ditolak", async () => {
+  const x = mk();
+  const req = new Request("http://x/bot", { method: "POST", body: JSON.stringify(msg("/posisi")) });
+  const res = await handleRequest(req, "rahasia", x.deps);
+  assertEquals(res.status, 401);
+  const ok = await handleRequest(new Request("http://x/bot", {
+    method: "POST", body: JSON.stringify(msg("/posisi")),
+    headers: { "X-Telegram-Bot-Api-Secret-Token": "rahasia" },
+  }), "rahasia", x.deps);
+  assertEquals(ok.status, 200);
+});
+
+Deno.test("simbol ambigu meminta pilihan pasar", async () => {
+  const x = mk();
+  x.db.assets = [{ symbol: "SOL", market: "US", tier: "L3" }, { symbol: "SOL", market: "CRYPTO", tier: "MAJOR" }];
+  await handleUpdate(msg("/cek SOL"), x.deps);
+  assertEquals(x.dispatched, []);
+  assert(x.sent[0].includes("SOL yang mana: saham US atau crypto?"), x.sent[0]);
+  await handleUpdate(msg("/cek SOL crypto"), x.deps);
+  assertEquals(x.dispatched, [["SOL", "CRYPTO"]]);
+  assert(x.sent[1].includes("Tim sedang menganalisis"));
+});
+
+Deno.test("/modal menyimpan modal dan membalas porsi rekomendasi terbuka", async () => {
+  const x = mk();
+  x.db.recs = [{ id: "r", market: "IDX", symbol: "BBCA", tier: "L1", conviction: 8, entry_low: 9400,
+    entry_high: 9500, sl: 9000, fx_at_entry: 1, quote_ccy: "IDR", status: "menunggu" }];
+  await handleUpdate(msg("/modal 2,5 juta"), x.deps);
+  assertEquals(x.db.settings.capital, 2_500_000);
+  assert(x.sent[0].includes("Rp2.500.000"));
+  assert(x.sent[0].includes("BBCA"));
+});
+
+Deno.test("/beli lot disimpan dalam unit dan ikut level rekomendasi", async () => {
+  const x = mk();
+  x.db.recs = [{ id: "r1", market: "IDX", symbol: "BBCA", tier: "L1", conviction: 8, entry_low: 9400,
+    entry_high: 9500, sl: 9000, tp1: 9900, tp2: 10700, fx_at_entry: 1, quote_ccy: "IDR", status: "aktif" }];
+  await handleUpdate(msg("/beli bbca 9.500 10lot"), x.deps);
+  const p = x.db.positions[0];
+  assertEquals(p.qty, 1000);
+  assertEquals(p.qty_open, 1000);
+  assertEquals(p.rec_id, "r1");
+  assertEquals(p.source, "user");
+  assert(x.sent[0].includes("10 lot"));
+});
+
+Deno.test("/beli tanpa rekomendasi dicatat tanpa alert", async () => {
+  const x = mk();
+  x.db.assets = [{ symbol: "TLKM", market: "IDX", tier: "L1" }];
+  await handleUpdate(msg("/beli TLKM 3.000 1lot"), x.deps);
+  assertEquals(x.db.positions[0].rec_id, null);
+  assert(x.sent[0].includes("tanpa alert"));
+});
+
+Deno.test("/jual menutup posisi dan menghitung PnL", async () => {
+  const x = mk();
+  x.db.positions = [{ id: "u1", source: "user", symbol: "BBCA", market: "IDX", qty: 100, qty_open: 100,
+    entry_price: 9500, fx_at_entry: 1, quote_ccy: "IDR", status: "aktif", realized_pnl: 0 }];
+  await handleUpdate(msg("/jual BBCA 9.600"), x.deps);
+  assertEquals(x.db.positions[0].status, "ditutup");
+  assertEquals(x.db.positions[0].realized_pnl, 10_000);
+  assert(x.sent[0].includes("Rp10.000"), x.sent[0]);
+});
+
+Deno.test("/posisi menampilkan untung/rugi", async () => {
+  const x = mk();
+  x.db.positions = [{ id: "u1", source: "user", symbol: "BBCA", market: "IDX", qty: 100, qty_open: 100,
+    entry_price: 9500, fx_at_entry: 1, quote_ccy: "IDR", status: "aktif", realized_pnl: 0, last_price: 9700 }];
+  await handleUpdate(msg("/posisi"), x.deps);
+  assert(x.sent[0].includes("BBCA"));
+  assert(x.sent[0].includes("Rp20.000"), x.sent[0]);
+});

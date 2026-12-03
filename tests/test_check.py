@@ -1,0 +1,93 @@
+import pytest
+
+from hedge.agents import roles
+from hedge.agents.llm import LLMUnavailable
+from hedge.analysis import fundamentals, macro
+from hedge.data import prices
+from hedge.models import Asset
+from hedge.notify import telegram
+from hedge.pipeline import check
+from tests.conftest import make_df
+
+
+def up_df(n=80):
+    closes = [100 + i for i in range(n)]
+    return make_df(closes, highs=[c + 0.5 for c in closes], lows=[c - 1 for c in closes], volumes=[1e9] * n)
+
+
+@pytest.fixture
+def ai(monkeypatch):
+    sent = []
+    monkeypatch.setattr(telegram, "send", lambda text, **k: sent.append(text))
+    monkeypatch.setattr(macro, "snapshot", lambda: {"fx_to_idr": 16000.0})
+    monkeypatch.setattr(fundamentals, "metrics", lambda s, m: {"per": 12.0})
+    monkeypatch.setattr(roles, "macro_view", lambda snap: roles.MacroView(stance="normal", notes="Pasar tenang"))
+    monkeypatch.setattr(roles, "technical_views", lambda m, items: [
+        roles.TechView(symbol=i["symbol"], style="swing", quality=8, notes="Tren naik rapi") for i in items])
+    monkeypatch.setattr(roles, "fundamental_views", lambda m, items: [
+        roles.FundView(symbol=i["symbol"], score=7, notes="Laba stabil",
+                       personas={"buffett": "Bisnis kuat", "graham": "Agak mahal", "lynch": "Tumbuh wajar"})
+        for i in items])
+    monkeypatch.setattr(roles, "debate", lambda m, items: [
+        roles.Debate(symbol=i["symbol"], bull="Momentum kuat", bear="Rawan koreksi") for i in items])
+    monkeypatch.setattr(roles, "cio_decide", lambda m, stance, items: [
+        roles.CioPick(symbol=i["symbol"], conviction=8, thesis="Tesis bagus") for i in items])
+    monkeypatch.setattr(prices, "fetch_daily", lambda asset, days=400: up_df())
+    monkeypatch.setattr(prices, "price_source", lambda a: "Yahoo Finance (delay ±15 mnt)")
+    monkeypatch.setattr(check, "capital", lambda: 10_000_000.0)
+    return sent
+
+
+def test_check_unknown_symbol_reply(ai, monkeypatch):
+    monkeypatch.setattr(check, "lookup", lambda symbol: [])
+    monkeypatch.setattr(prices, "fetch_daily", lambda asset, days=400: None)
+    text = check.run_check("ZZZQ")
+    assert "tidak ditemukan" in text
+    assert ai == [text]
+
+
+def test_check_full_sections_in_order(ai, monkeypatch):
+    monkeypatch.setattr(check, "lookup", lambda symbol: [Asset(symbol="BBCA", market="IDX", tier="L1",
+                                                                venues=["aplikasi sekuritas"])])
+    text = check.run_check("BBCA")
+    order = ["Layak beli", "Teknikal", "Fundamental", "Buffett", "Makro", "Bull", "Bear", "Zona masuk",
+             "Sumber", "Aspek berita, rumor, whale on-chain, tesis, dan whitepaper aktif mulai Fase 2–3."]
+    pos = [text.index(k) for k in order]
+    assert pos == sorted(pos)
+
+
+def test_check_unlisted_asset_marked_not_recommended(ai, monkeypatch):
+    monkeypatch.setattr(check, "lookup", lambda symbol: [Asset(symbol="TSMX", market="US", tier="L2", venues=[])])
+    text = check.run_check("TSMX")
+    assert "Tidak tersedia di aplikasimu, tidak direkomendasikan" in text
+    assert "Layak beli" not in text
+
+
+def test_check_ambiguous_asks_market(ai, monkeypatch):
+    monkeypatch.setattr(check, "lookup", lambda symbol: [Asset(symbol="SOL", market="US", tier="L3", venues=["Ajaib"]),
+                                                          Asset(symbol="SOL", market="CRYPTO", tier="MAJOR",
+                                                                venues=["Tokocrypto"])])
+    assert "SOL yang mana" in check.run_check("SOL")
+    text = check.run_check("SOL", market="CRYPTO")
+    assert "Crypto" in text and "Fundamental" not in text
+
+
+def test_check_ai_down(ai, monkeypatch):
+    monkeypatch.setattr(check, "lookup", lambda symbol: [Asset(symbol="BBCA", market="IDX", tier="L1",
+                                                                venues=["aplikasi sekuritas"])])
+
+    def down(*a, **k):
+        raise LLMUnavailable("kuota habis")
+
+    monkeypatch.setattr(roles, "macro_view", down)
+    text = check.run_check("BBCA")
+    assert "Analisis AI tidak tersedia" in text
+
+
+def test_check_not_saved_as_recommendation(ai, monkeypatch):
+    from hedge.store import db
+
+    monkeypatch.setattr(db, "insert_recommendation", lambda *a, **k: (_ for _ in ()).throw(AssertionError()))
+    monkeypatch.setattr(check, "lookup", lambda symbol: [Asset(symbol="BBCA", market="IDX", tier="L1",
+                                                                venues=["aplikasi sekuritas"])])
+    check.run_check("BBCA")
