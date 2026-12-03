@@ -124,3 +124,26 @@ def test_analyze_market_passes_whale_to_technical(monkeypatch):
     a = Asset(symbol="BBCA", market="IDX", tier="L1", venues=[])
     roles.analyze_market("IDX", "normal", [(a, make_df([100.0] * 80))], context={"whale": {"BBCA": {"x": 1}}})
     assert got["items"][0]["whale"] == {"x": 1}
+
+
+def test_report_has_listing_micin_and_whale_sections(fake, monkeypatch):  # noqa: F811
+    from hedge.whale import stocks
+
+    recent = NOW.isoformat()
+    monkeypatch.setattr(db, "all_listings", lambda: [
+        {"exchange": "Tokocrypto", "symbol": "NEWC", "status": "aktif", "live_at": recent, "seeded": False},
+        {"exchange": "Pintu", "symbol": "NEWC", "status": "diumumkan", "announced_at": recent, "seeded": False},
+        {"exchange": "Triv", "symbol": "OLDC", "status": "aktif", "live_at": "2026-11-01T00:00:00+00:00",
+         "seeded": False},
+        {"exchange": "FLOQ", "symbol": "SEED", "status": "aktif", "live_at": recent, "seeded": True}])
+    monkeypatch.setattr(db, "get_health", lambda s: {"ok": False, "reasons": ["likuiditas tipis"]} if s == "NEWC" else None)
+    monkeypatch.setattr(db, "recent_intel", lambda hours=48: [
+        IntelItem(kind="onchain", source="onchain", source_url=f"https://etherscan.io/{i}", title=f"KOIN{i}: akumulasi",
+                  published_at=NOW, data={"kekuatan": i}) for i in range(7)])
+    monkeypatch.setattr(stocks, "top_foreign", lambda now, n=3, save=True: ("2026-12-03", [("BBCA", 4.5e11)],
+                                                                            [("TLKM", -1.2e11)]))
+    text = morning.run_morning(NOW)
+    assert "Listing &amp; Micin" in text and "NEWC" in text and "Tokocrypto, Pintu" in text
+    assert "likuiditas tipis" in text and "OLDC" not in text and "SEED" not in text
+    assert "🐋 Whale" in text and "KOIN6: akumulasi" in text and "KOIN1" not in text  # 5 terkuat saja
+    assert "BBCA +Rp450 M" in text

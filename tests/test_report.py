@@ -101,3 +101,31 @@ def test_send_raises_on_telegram_error(monkeypatch):
     c = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(400, json={"ok": False})))
     with pytest.raises(RuntimeError):
         telegram.send("halo", client=c)
+
+
+def test_morning_listing_micin_and_whale_sections():
+    from hedge.report.format import format_listing_micin, format_whale
+
+    lst = format_listing_micin(
+        [{"symbol": "NEWC", "exchanges": ["Tokocrypto", "Pintu"], "status": "aktif", "source_url": "https://x/n"},
+         {"symbol": "BADC", "exchanges": ["Triv"], "status": "diumumkan", "source_url": None},
+         {"symbol": "UNKC", "exchanges": ["FLOQ"], "status": "aktif", "source_url": None}],
+        {"NEWC": {"ok": True, "reasons": []}, "BADC": {"ok": False, "reasons": ["token honeypot"]}},
+        ["PEPE"])
+    text = "\n".join(lst)
+    assert "NEWC" in text and "Tokocrypto, Pintu" in text and "lolos cek kesehatan" in text
+    assert "BADC" in text and "tidak lolos" in text and "token honeypot" in text
+    assert "UNKC" in text and "belum dicek" in text
+    assert "Micin terpilih: PEPE" in text
+    assert format_listing_micin([], {}, []) == []
+
+    wh = format_whale([{"title": "NEWC: akumulasi berulang", "url": "https://etherscan.io/a", "strength": 0.9}],
+                      buys=[("BBCA", 4.5e11)], sells=[("TLKM", -1.2e11)], day="2026-12-03")
+    wtext = "\n".join(wh)
+    assert "akumulasi berulang" in wtext and "etherscan.io" in wtext
+    assert "BBCA +Rp450 M" in wtext and "TLKM −Rp120 M" in wtext and "3 Des" in wtext
+    assert format_whale([], buys=[], sells=[], day=None) == []
+
+    full = format_morning("normal", {"IDX": [], "US": [], "CRYPTO": []}, [], 10_000_000, True,
+                          listings=lst, whale=wh)
+    assert full.index("Listing &amp; Micin") < full.index("Whale") < full.index("Portofolio simulasi")

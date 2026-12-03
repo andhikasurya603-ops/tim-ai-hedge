@@ -20,6 +20,7 @@ import httpx
 from hedge.intel import official
 from hedge.intel.importance import _form4_trade
 from hedge.onchain import labels
+from hedge.report.format import fmt_big as _short
 from hedge.report.format import fmt_link, fmt_num
 from hedge.store import db
 
@@ -52,17 +53,6 @@ class WhaleView:
     @property
     def empty(self) -> bool:
         return not self.data
-
-
-def _short(x: float, prefix: str = "Rp", signed: bool = False) -> str:
-    """Angka besar singkat format Indonesia: Rp1,2 M (miliar), Rp350 jt, Rp2 T."""
-    sign = ("+" if x > 0 else "−" if x < 0 else "") if signed else ("−" if x < 0 else "")
-    v = abs(x)
-    for div, unit in ((1e12, " T"), (1e9, " M"), (1e6, " jt")):
-        if v >= div:
-            s = fmt_num(v / div, 1)
-            return f"{sign}{prefix}{s[:-2] if s.endswith(',0') else s}{unit}"
-    return f"{sign}{prefix}{fmt_num(v, 0)}"
 
 
 # ---------- saham Indo ----------
@@ -135,6 +125,23 @@ def _trading_days(symbol: str, now: datetime, save: bool) -> list[ForeignFlow]:
                 out.append(flows[symbol])
         d -= timedelta(days=1)
     return out
+
+
+def top_foreign(now: datetime, n: int = 3, *, save: bool = True) -> tuple[str | None, list, list]:
+    """Net asing terbesar (beli dan jual) di hari bursa terakhir yang sudah selesai (sebelum hari ini, WIB).
+
+    Return (tanggal ISO | None, [(kode, net Rp)] beli terbesar, [(kode, net Rp)] jual terbesar)."""
+    d = now.astimezone(WIB).date() - timedelta(days=1)
+    for _ in range(7):
+        if d.weekday() < 5:
+            flows = idx_foreign_flow(d, save=save)
+            if flows:
+                ranked = sorted(flows.items(), key=lambda kv: kv[1].net_value_idr)
+                buys = [(s, f.net_value_idr) for s, f in reversed(ranked) if f.net_value_idr > 0][:n]
+                sells = [(s, f.net_value_idr) for s, f in ranked if f.net_value_idr < 0][:n]
+                return d.isoformat(), buys, sells
+        d -= timedelta(days=1)
+    return None, [], []
 
 
 def _ownership(symbol: str, days: int = 30) -> list:

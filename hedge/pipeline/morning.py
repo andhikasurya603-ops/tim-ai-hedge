@@ -17,7 +17,7 @@ from hedge.data import prices, universe
 from hedge.intel import catalysts, rotation
 from hedge.models import Asset, Pick, Sizing
 from hedge.notify import telegram
-from hedge.report.format import MARKET_NAME, format_morning
+from hedge.report.format import MARKET_NAME, format_listing_micin, format_morning, format_whale
 from hedge.risk.sizing import apply_micin_cap, size_position
 from hedge.store import db
 from hedge.whale import stocks
@@ -152,6 +152,50 @@ def _update_theses(picks_by_market: dict, analyzed: dict, intel_by: dict, cats: 
 
 
 # ---------- pipeline ----------
+
+LISTING_HOURS = 24
+WHALE_SIGNALS = 5
+
+
+def _ts(v) -> datetime | None:
+    if not v:
+        return None
+    return v if isinstance(v, datetime) else datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+
+
+def _listing_section(now: datetime, micin: list[str]) -> list[str]:
+    """Listing baru (bukan seed) dalam 24 jam di aplikasi pengguna, dengan status cek kesehatan tersimpan."""
+    since = now - timedelta(hours=LISTING_HOURS)
+    by_sym: dict[str, dict] = {}
+    for r in db.all_listings():
+        if r.get("seeded") or r.get("status") == "delist":
+            continue
+        at = max([t for t in (_ts(r.get("live_at")), _ts(r.get("announced_at"))) if t], default=None)
+        if at is None or at < since:
+            continue
+        cur = by_sym.setdefault(r["symbol"], {"symbol": r["symbol"], "exchanges": [], "status": "diumumkan",
+                                              "source_url": None})
+        cur["exchanges"].append(r["exchange"])
+        if r.get("status") == "aktif":
+            cur["status"] = "aktif"
+        cur["source_url"] = cur["source_url"] or r.get("source_url")
+    rows = sorted(by_sym.values(), key=lambda x: x["symbol"])
+    health = {}
+    for r in rows:
+        h = _safe(lambda s=r["symbol"]: db.get_health(s), None, "Kesehatan koin")
+        if h is not None:
+            health[r["symbol"]] = h
+    return format_listing_micin(rows, health, micin)
+
+
+def _whale_section(now: datetime, dry_run: bool) -> list[str]:
+    """Sinyal on-chain terkuat 24 jam (maks 5) dan net asing terbesar BEI hari bursa terakhir."""
+    items = [it for it in (_safe(lambda: db.recent_intel(24), [], "Intel on-chain") or []) if it.kind == "onchain"]
+    items.sort(key=lambda it: float((it.data or {}).get("kekuatan") or 0), reverse=True)
+    signals = [{"title": it.title, "url": it.source_url} for it in items[:WHALE_SIGNALS]]
+    day, buys, sells = _safe(lambda: stocks.top_foreign(now, save=not dry_run), None, "Net asing BEI") or (None, [], [])
+    return format_whale(signals, buys=buys, sells=sells, day=day)
+
 
 def run_morning(now: datetime, *, dry_run: bool = False) -> str:
     failures: list[str] = []
@@ -293,8 +337,11 @@ def run_morning(now: datetime, *, dry_run: bool = False) -> str:
     sim_eq = float(_safe(db.sim_equity, config.SIM_START_CAPITAL, "Ekuitas simulasi") or 0)
     pick_keys = {p.asset.key for m in config.MARKETS for p, _ in picks_by_market[m]}
     report_cats = _cat_rows(cats, today, CATALYST_REPORT_DAYS, pick_keys | set(open_keys) | set(user_keys))
+    micin = [p.asset.symbol for p, _ in picks_by_market.get("CRYPTO", []) if p.asset.tier == "MICIN"]
     text = format_morning(stance, picks_by_market, failures, sim_eq, ai_ok, notes,
-                          catalysts=report_cats[:CATALYST_REPORT_MAX], rotation=rot)
+                          catalysts=report_cats[:CATALYST_REPORT_MAX], rotation=rot,
+                          listings=_safe(lambda: _listing_section(now, micin), [], "Listing baru", failures),
+                          whale=_safe(lambda: _whale_section(now, dry_run), [], "Whale", failures))
     if not dry_run:
         telegram.send(text)
         _check_heartbeat(now, dry_run)

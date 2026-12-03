@@ -3,6 +3,7 @@
   python scripts/smoke.py --dry-run            # laporan pagi dengan data nyata, tanpa kirim Telegram & tanpa tulis DB
   python scripts/smoke.py --dry-run --cek BBCA  # /cek satu aset, dicetak ke layar
   python scripts/smoke.py --dry-run --phase 2   # job intel + ringkasan sore + briefing malam (kering)
+  python scripts/smoke.py --dry-run --phase 3   # pemantau listing + on-chain + cek kesehatan PEPE (kering)
 """
 from __future__ import annotations
 
@@ -21,16 +22,53 @@ from hedge.pipeline.intel import run_intel  # noqa: E402
 from hedge.pipeline.morning import run_morning  # noqa: E402
 
 
+def smoke_phase3() -> None:
+    """Listing, on-chain, dan cek kesehatan dengan data nyata (kering: tanpa Telegram, kursor tidak disimpan)."""
+    from hedge.onchain import quota
+    from hedge.pipeline.listing import run_listing
+    from hedge.pipeline.onchain import run_onchain
+    from hedge.risk.health import check_health, health_lines
+    from hedge.store import db
+
+    now = datetime.now(timezone.utc)
+    changes = run_listing(now, dry_run=True)
+    seeds: dict[str, int] = {}
+    for c in changes:
+        if c.seeded:
+            seeds[c.exchange] = seeds.get(c.exchange, 0) + 1
+    real = [c for c in changes if not c.seeded]
+    print(f"== listing: {len(real)} perubahan; seed pertama kali per exchange: {seeds or '-'}")
+    for c in real[:20]:
+        print(f"   {c.exchange} {c.symbol}: {c.from_status or '-'} -> {c.to_status}")
+    r = run_onchain(now, dry_run=True)
+    print(f"== onchain: {r.coins} koin dipantau, {r.activities} aktivitas, {r.signals} sinyal, {r.alerts} alert"
+          f"{' (dilewati: mode hemat kuota)' if r.skipped else ''}")
+    print(f"   gangguan: {r.failures or '-'}")
+    for p in ("etherscan", "helius"):
+        print(f"   kuota {p}: {quota.usage_ratio(p) * 100:.1f}% anggaran terpakai")
+    try:
+        print(f"   onchain_used: {db.get_setting('onchain_used')}")
+    except Exception as e:  # noqa: BLE001
+        print(f"   onchain_used tidak terbaca: {type(e).__name__}")
+    h = check_health("PEPE")
+    print("== cek kesehatan PEPE ==")
+    for line in health_lines(h):
+        print(line)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true", required=True, help="wajib: tidak kirim, tidak tulis DB")
     ap.add_argument("--cek", metavar="SIMBOL")
     ap.add_argument("--market", default=None)
-    ap.add_argument("--phase", type=int, default=1, choices=(1, 2))
+    ap.add_argument("--phase", type=int, default=1, choices=(1, 2, 3))
     a = ap.parse_args()
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
+    if a.phase == 3 and not a.cek:
+        smoke_phase3()
+        return
     if a.phase == 2 and not a.cek:
         now = datetime.now(timezone.utc)
         r = run_intel(now, dry_run=True)

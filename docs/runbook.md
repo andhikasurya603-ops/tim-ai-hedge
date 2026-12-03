@@ -69,6 +69,7 @@ Jangan pernah menempel kunci API ke kode, commit, atau chat. Kunci hanya masuk k
 3. *Settings → Secrets and variables → Actions → Secrets*, tambahkan:
    `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, `GEMINI_API_KEY`, `GROQ_API_KEY`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`.
    Fase 2 menambah: `SEC_USER_AGENT`, `REDDIT_CLIENT_ID`, `REDDIT_CLIENT_SECRET`, `CRYPTOPANIC_TOKEN` (opsional), `IDX_RELAY_URLS`, `IDX_RELAY_SECRET` (lihat A.6).
+   Fase 3 menambah: `ETHERSCAN_API_KEY`, `HELIUS_API_KEY` (lihat A.7).
 4. Tab *Variables* (opsional): `GEMINI_MODEL`, `GROQ_MODEL`.
 5. *Settings → Actions → General → Workflow permissions*: pilih **Read and write** (dipakai workflow `keepalive`).
 
@@ -109,6 +110,30 @@ Semua gratis, tanpa kartu. Tambahkan sebagai **GitHub Secrets** (A.4.3).
    Skema `0003_intel.sql` menambah tabel intel, tesis, katalis, reputasi sumber, cache tokenomics, dan kuota AI harian.
 6. Workflow baru otomatis aktif setelah di-push ke `main`: `intel` (tiap 30 menit) dan `evening` (16.30 WIB hari kerja = ringkasan sore, 20.00 WIB tiap hari = briefing malam).
 
+### 7. Akun tambahan Fase 3 (on-chain, listing, whale)
+
+Semua gratis, tanpa kartu. Tambahkan sebagai **GitHub Secrets** (A.4.3).
+
+1. **Etherscan** (`ETHERSCAN_API_KEY`): daftar di <https://etherscan.io/register> → *API Keys* → *Add*. Satu kunci berlaku untuk Ethereum, Base, BSC, Arbitrum, dan Polygon (API V2). Kuota gratis ±100.000 panggilan/hari; kode memakai paling banyak 80% (`settings.onchain_budget`).
+   Syarat kunci gratis: repo publik **wajib** mencantumkan atribusi Etherscan. Kalimatnya sudah ada di `README.md` ("Powered by Etherscan.io APIs"); jangan dihapus.
+   Tanpa kunci ini, data EVM diambil lewat RPC publik gratis (lebih lambat, riwayat lebih pendek).
+2. **Helius** (`HELIUS_API_KEY`): daftar di <https://dashboard.helius.dev> (paket *Free*) → salin *API Key*. Kuota gratis ±1 juta kredit/bulan; kode memakai paling banyak 80%.
+   Tanpa kunci ini, koin Solana tidak dipantau on-chain (diberi tahu sekali lewat Telegram).
+3. Terapkan skema dan deploy ulang fungsi:
+   ```
+   npx supabase db push
+   npx supabase functions deploy monitor --no-verify-jwt
+   npx supabase functions deploy bot --no-verify-jwt
+   ```
+   Skema `0004_onchain.sql` menambah tabel kontrak token, label dompet, aktivitas dompet, listing exchange, kesehatan koin, kursor, dan `settings.market_alert` (ambang alert darurat pasar dan aturan ARB).
+4. Workflow baru otomatis aktif setelah di-push ke `main`: `listing` (tiap 10 menit) dan `onchain` (tiap 15 menit).
+5. Setelah uji asap Fase 3 (B.6) berhasil, nyalakan rekomendasi kilat:
+   ```sql
+   insert into settings (key, value) values ('flash_enabled', 'true')
+   on conflict (key) do update set value = 'true';
+   ```
+   Sebelum ini dijalankan, listing baru dan sinyal on-chain hanya dicatat sebagai intel tanpa rapat kilat.
+
 ## B. Uji asap
 
 1. Lokal, tanpa kirim apa pun (butuh `GEMINI_API_KEY`/`GROQ_API_KEY` di environment untuk bagian AI):
@@ -127,7 +152,15 @@ Semua gratis, tanpa kartu. Tambahkan sebagai **GitHub Secrets** (A.4.3).
    Harus tercetak `intel: N item baru dari ≥3 sumber`, satu ringkasan sore (hari bursa terakhir), dan briefing malam.
    Lalu di GitHub: *Actions → intel → Run workflow* dan *Actions → evening → Run workflow* (pilih `sore`/`malam`).
    Di Telegram: `/cek BBCA` dan `/cek ETH crypto` harus memuat seksi Berita & keterbukaan informasi, Rumor, Katalis, Tesis (dan Tokenomics untuk crypto). `/tesis BBCA` menampilkan tesis tersimpan.
-5. Satu jam pasar buka: tabel `events` terisi kalau ada level tersentuh, `settings.monitor_heartbeat` selalu baru, log fungsi `monitor` bersih.
+6. **Fase 3** (lokal, kering; butuh `ETHERSCAN_API_KEY` dan `HELIUS_API_KEY` di environment untuk hasil lengkap):
+   ```
+   .venv\Scripts\python scripts\smoke.py --dry-run --phase 3
+   ```
+   Harus tercetak hasil `listing` (perubahan per exchange), `onchain` (koin dipantau, sinyal, boleh kosong), kuota Etherscan/Helius yang terpakai, dan cek kesehatan PEPE.
+   Lalu di GitHub: *Actions → listing → Run workflow* dan *Actions → onchain → Run workflow*.
+   Di Telegram: `/cek PEPE crypto` harus memuat seksi Kesehatan koin dan Whale; `/cek BBCA` memuat seksi Whale (arus asing).
+   Laporan pagi berikutnya memuat seksi **🆕 Listing & Micin** (kalau ada listing baru 24 jam) dan **🐋 Whale**.
+7. Satu jam pasar buka: tabel `events` terisi kalau ada level tersentuh, `settings.monitor_heartbeat` selalu baru, log fungsi `monitor` bersih.
 
 ## C. Pemeriksaan rutin
 
@@ -175,6 +208,15 @@ select job, started_at, ok, error from runs where job like 'intel%' order by sta
 | "Kuota AI ... habis" / `/cek` membalas kuota habis | jatah harian di `settings.ai_budget` terpakai | Tunggu reset 00.00 WIB, atau naikkan angka di `ai_budget` (bagian I) bila kuota Gemini/Groq masih cukup. |
 | "⚠️ Job intel/evening tidak jalan" (dari monitor) | workflow gagal atau dimatikan GitHub | *Actions → intel/evening*, baca log, *Run workflow*. Lihat bagian E kalau *disabled*. |
 | Ringkasan sore tidak datang | hari libur bursa (tidak ada candle IHSG) | Normal: ringkasan sore sengaja dilewati saat libur. Briefing malam tetap jalan. |
+| "⚠️ Kuota Etherscan/Helius hampir habis (≥ 80%)" | pemantauan on-chain memakai banyak panggilan (banyak koin dipantau) | Otomatis: job `onchain` turun ke tiap 60 menit sampai reset (Etherscan 00.00 WIB, Helius awal bulan). Untuk menurunkan frekuensi permanen lihat bagian J. |
+| "⚠️ Kuota Etherscan hari ini habis" | anggaran harian terpakai | Otomatis pindah ke RPC publik gratis sampai 00.00 WIB. Tidak perlu tindakan. |
+| "⚠️ Kuota Helius bulan ini habis" / "HELIUS_API_KEY belum di-set" | anggaran bulanan terpakai / kunci kosong | Koin Solana berhenti dipantau sampai awal bulan. Isi kunci (A.7.2) bila belum. |
+| "⚠️ Job on-chain berjalan dengan gangguan: ..." | satu langkah job `onchain` gagal (harga, kontrak, explorer) | Lihat langkah di pesan. Maks sekali per 6 jam. Kalau berulang, buka log *Actions → onchain*. |
+| "⚠️ Daftar koin X gagal diambil; pemantau listing exchange itu dijeda" | halaman daftar koin exchange berubah | Pemantau listing exchange itu berhenti sementara (tidak ada alarm palsu "delist"). Perbaiki fungsi di `hedge/data/listings.py`. |
+| "⚠️ Job onchain/listing basi" (dari monitor) | workflow gagal atau dimatikan GitHub | *Actions → onchain/listing*, baca log, *Run workflow*. Lihat bagian E kalau *disabled*. |
+| "🚨 BTC turun X% dalam 1 jam" terlalu sering/jarang | ambang `btc_drop_1h` atau `cooldown_h` | Ubah `settings.market_alert` (bagian J). |
+| Alert ARB untuk saham papan akselerasi/pemantauan khusus salah batas | papan saham tidak diketahui monitor (default papan utama) | Isi `boards` di `settings.market_alert` (bagian J). |
+| Seksi Whale /cek: "Arus asing: data BEI tidak tersedia" | situs BEI memblokir dan relai mati | Sama dengan baris BEI di atas (cek relai A.6.4). |
 | Supabase di-pause | proyek tidak aktif seminggu | Tidak terjadi selama pg_cron jalan tiap menit. Kalau terjadi: *Restore project* di dashboard. |
 
 ## E. Mengaktifkan ulang workflow GitHub yang dimatikan
@@ -203,6 +245,10 @@ Sesuai aturan proyek, sumber yang berubah/mati diganti alternatif **gratis**:
 - **Narasi crypto**: kategori CoinGecko tidak punya perubahan 7 hari; kode menyimpan snapshot harian (30 hari) dan memakai perubahan 24 jam sampai riwayat cukup.
 - **Media**: RSS Bisnis.com (403) dan Kontan (tidak terjangkau) tidak dipakai. Subreddit Indonesia `r/finansial` belum terverifikasi; kalau 404, sumber itu dilewati dengan peringatan di log.
 - **13F**: hanya dicatat bahwa manajer besar (`data/sec_13f_managers.csv`) menyerahkan 13F; isi kepemilikan per saham belum diurai. Persentase kepemilikan KSEI juga belum diurai.
+- **Arus asing BEI** (dicek 4 Desember 2026): `https://www.idx.co.id/primary/TradingSummary/GetStockSummary?date=YYYYMMDD` (gratis, tanpa kunci; lewat relai yang sama dengan keterbukaan informasi). Kolom `ForeignBuy`/`ForeignSell` dalam **lembar**; nilai rupiah dihitung kode = lembar × harga rata-rata hari itu (`Value`/`Volume`). Akhir pekan/libur: data kosong.
+- **GoPlus Security** (cek kesehatan koin): API publik tanpa kunci. Kalau gagal, cek kesehatan dianggap **tidak lolos** (aman).
+- **RPC publik EVM** (cadangan tanpa kunci Etherscan, dicek 4 Desember 2026): publicnode Arbitrum kini meminta token untuk `eth_getLogs`, jadi Arbitrum memakai RPC resmi gratis `arb1.arbitrum.io/rpc` (publicnode sebagai cadangan). publicnode Ethereum hanya menyimpan log ±1–2 hari terakhir: kalau job `onchain` mati lebih lama tanpa `ETHERSCAN_API_KEY`, celah itu dilewati. Daftar RPC ada di `PUBLIC_RPC` (`hedge/onchain/evm.py`); RPC di daftar dicoba berurutan.
+- **Router DEX / bot MEV**: dompet router atau bot yang membeli dari pool ratusan kali sehari bisa terbaca sebagai "akumulasi berulang". Kalau sinyal seperti itu muncul berulang dari alamat yang sama, cek labelnya di explorer dan tambahkan ke `data/exchange_wallets.csv` dengan kolom `exchange` diisi nama router/bot (alamat itu lalu tidak dihitung sebagai pembeli).
 
 ## G. Sumber berita & rumor (`data/sources.yaml`)
 
@@ -229,3 +275,32 @@ Kolom: `date,market,kind,title,source_url`. `kind` salah satu `fomc`, `inflasi`,
 - **Kuota AI harian** (reset 00.00 WIB) ada di `settings.ai_budget`: `morning` 34, `morning_cio` 6 (cadangan khusus CIO), `cek` 60, `intel` 80, `evening` 10. Pemakaian hari ini di `settings.ai_used`. Ubah angka dengan SQL `update settings set value = '{...}' where key = 'ai_budget';`.
 - **Rumor** tidak pernah jadi satu-satunya alasan: pilihan CIO yang semua alasannya rumor dibuang otomatis.
 
+
+## J. On-chain, listing, dan whale (Fase 3)
+
+- **Kuota on-chain.** Anggaran harian Etherscan dan bulanan Helius ada di `settings.onchain_budget` (default 80% kuota gratis). Pemakaian di `settings.onchain_used`. Pada ≥ 80% anggaran, job `onchain` otomatis hanya jalan sekali per jam (run menit ke-15/30/45 dilewati) dan kamu diberi tahu sekali.
+- **Menurunkan frekuensi permanen** (kalau kuota sering hampir habis): ubah jadwal di `.github/workflows/onchain.yml`, mis. `*/15 * * * *` → `*/30 * * * *`, lalu push. Atau kecilkan anggaran:
+  ```sql
+  update settings set value = '{"etherscan": 50000, "helius": 500000}' where key = 'onchain_budget';
+  ```
+  Koin yang dipantau hanya: posisimu, rekomendasi terbuka, shortlist pagi, dan listing baru 7 hari. Jadi jumlahnya ikut kecil kalau shortlist kecil.
+- **Memperbarui `data/exchange_wallets.csv`** (dompet exchange yang tidak dihitung sebagai pembeli/whale):
+  1. Buka alamat di explorer (Etherscan/BscScan/Basescan/Arbiscan/Polygonscan/Solscan) dan pastikan labelnya nama exchange (mis. "Binance 8").
+  2. Tambah satu baris `chain,address,exchange` (chain: `ethereum`, `base`, `bsc`, `arbitrum`, `polygon`, `solana`; alamat EVM huruf kecil).
+  3. Commit dan push. Label dibaca ulang setiap job jalan.
+  Dompet exchange Indonesia (Tokocrypto, Indodax, Pintu, dll.) belum punya label publik yang terverifikasi; tambahkan sendiri bila kamu tahu alamatnya dari sumber resmi.
+- **Smart money** dihitung seminggu sekali dari riwayat beli → jual dompet 90 hari (minimal 5 pasangan, menang ≥ 60%). Daftar ini **kosong beberapa minggu pertama** setelah job `onchain` berjalan, karena riwayat aktivitas baru mulai dikumpulkan. Alert "🧠 Smart money membeli" baru muncul setelah itu.
+- **Alert darurat pasar** (monitor, tiap menit) dibaca dari `settings.market_alert`:
+  ```json
+  {"btc_drop_1h": -0.05, "cooldown_h": 6,
+   "arb": {"temp_pct": 0.07, "temp_until": "2026-12-31", "bands": [[200, 0.35], [5000, 0.25], [null, 0.20]], "acceleration_pct": 0.10},
+   "boards": {"KODE": "akselerasi"}}
+  ```
+  - `btc_drop_1h`: ambang turun BTC dalam 60 menit (−0,05 = −5%); `cooldown_h`: jeda minimal antar alert BTC.
+  - `arb`: aturan Auto Rejection Bawah BEI. Aturan sementara 7% berlaku sampai **31 Desember 2026**; setelah itu tabel rentang harga normal dipakai otomatis. Kalau BEI mengubah aturan, perbarui nilai ini (tanpa deploy).
+  - `boards` (opsional): papan saham selain papan utama (`akselerasi`, `pemantauan_khusus`, `pengembangan`).
+  - Alert ARB hanya untuk saham yang direkomendasikan (masih terbuka) atau kamu pegang, sekali per hari per saham, dicek tiap 5 menit saat bursa buka. Alert suspensi dikirim job intel (bukan monitor) supaya tidak dobel.
+- **Arus asing BEI** (seksi Whale) diambil dari ringkasan perdagangan harian BEI. Hari bursa yang sudah selesai disimpan di `settings` dengan kunci `idx_flow_YYYYMMDD` supaya tidak diunduh ulang. Baris lama boleh dihapus kapan saja:
+  ```sql
+  delete from settings where key like 'idx_flow_%' and key < 'idx_flow_' || to_char(now() - interval '60 days', 'YYYYMMDD');
+  ```

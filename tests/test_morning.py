@@ -93,6 +93,9 @@ def fake(monkeypatch):
         return stocks.WhaleView(market, symbol, ["Asing net beli: 5 hari +Rp5 M"], {"asing_net_5h": 5e9})
 
     monkeypatch.setattr(stocks, "whale_view", whale)
+    monkeypatch.setattr(stocks, "top_foreign", lambda now, n=3, save=True: (None, [], []))
+    monkeypatch.setattr(db, "all_listings", lambda: [])
+    monkeypatch.setattr(db, "get_health", lambda s: None)
     monkeypatch.setattr(thesis, "update_thesis",
                         lambda m, s, inputs, *, job, reason=None: f.theses.append((m, s, job)))
     return f

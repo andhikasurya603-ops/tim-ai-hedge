@@ -119,6 +119,49 @@ def format_rotation(rot) -> list[str]:
     return lines
 
 
+def fmt_big(x: float, prefix: str = "Rp", signed: bool = False) -> str:
+    """Angka besar singkat format Indonesia: Rp1,2 M (miliar), Rp350 jt (juta), Rp2 T (triliun)."""
+    sign = ("+" if x > 0 else "−" if x < 0 else "") if signed else ("−" if x < 0 else "")
+    v = abs(x)
+    for div, unit in ((1e12, " T"), (1e9, " M"), (1e6, " jt")):
+        if v >= div:
+            return f"{sign}{prefix}{_trim(fmt_num(v / div, 1))}{unit}"
+    return f"{sign}{prefix}{fmt_num(v, 0)}"
+
+
+def format_listing_micin(listings: list[dict], health: dict[str, dict], micin: list[str]) -> list[str]:
+    """Seksi Listing & Micin: listing baru 24 jam (status kesehatan dari coin_health) dan micin terpilih hari ini."""
+    lines = []
+    for r in listings:
+        h = health.get(r["symbol"])
+        if h is None:
+            st = "belum dicek kesehatannya"
+        elif h.get("ok"):
+            st = "lolos cek kesehatan"
+        else:
+            st = "tidak lolos cek kesehatan (" + esc("; ".join(h.get("reasons") or [])) + ")"
+        status = "sudah bisa dibeli" if r.get("status") == "aktif" else "baru diumumkan"
+        name = fmt_link(r["symbol"], r.get("source_url")) if r.get("source_url") else f"<b>{esc(r['symbol'])}</b>"
+        lines.append(f"• {name} di {esc(', '.join(r.get('exchanges') or []))}: {status}, {st}")
+    if micin:
+        lines.append(f"• Micin terpilih: {esc(', '.join(micin))}")
+    return lines
+
+
+def format_whale(signals: list[dict], *, buys: list[tuple[str, float]], sells: list[tuple[str, float]],
+                 day: str | None) -> list[str]:
+    """Seksi Whale: sinyal on-chain terkuat 24 jam dan net asing terbesar BEI di hari bursa terakhir."""
+    lines = [f"• {fmt_link(s['title'], s.get('url'))}" for s in signals]
+    if day and (buys or sells):
+        parts = []
+        if buys:
+            parts.append("beli " + ", ".join(f"{esc(sym)} {fmt_big(v, signed=True)}" for sym, v in buys))
+        if sells:
+            parts.append("jual " + ", ".join(f"{esc(sym)} {fmt_big(v, signed=True)}" for sym, v in sells))
+        lines.append(f"• Net asing BEI terbesar {fmt_day(day)}: " + "; ".join(parts))
+    return lines
+
+
 def fmt_units(sizing: Sizing, market: str) -> str:
     if market == "IDX":
         return f"{sizing.lots or 0} lot ({fmt_num(sizing.units, 0)} lembar)"
@@ -153,7 +196,7 @@ def format_pick(pick: Pick, sizing: Sizing) -> str:
 
 def format_morning(stance: str, picks_by_market: dict, failures: list[str], sim_equity: float,
                    ai_ok: bool, notes: list[str] | None = None, catalysts: list[dict] | None = None,
-                   rotation=None) -> str:
+                   rotation=None, listings: list[str] | None = None, whale: list[str] | None = None) -> str:
     out = ["<b>☀️ Laporan Pagi Tim AI</b>", f"Sikap makro: {STANCE_NAME.get(stance, esc(stance))}"]
     if not ai_ok:
         out += ["", "Analisis AI tidak tersedia hari ini, jadi tidak ada rekomendasi."]
@@ -173,6 +216,10 @@ def format_morning(stance: str, picks_by_market: dict, failures: list[str], sim_
     rot_lines = format_rotation(rotation) if rotation is not None else []
     if rot_lines:
         out += ["", "<b>🔄 Rotasi</b> (kinerja relatif 5 hari)"] + rot_lines
+    if listings:
+        out += ["", "<b>🆕 Listing &amp; Micin</b> (24 jam terakhir)"] + listings
+    if whale:
+        out += ["", "<b>🐋 Whale</b>"] + whale
     out += ["", f"📈 Portofolio simulasi: {fmt_idr(sim_equity)}"]
     if notes:
         out += [f"ℹ️ {esc(n)}" for n in notes]

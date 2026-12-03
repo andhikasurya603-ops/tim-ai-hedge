@@ -128,3 +128,21 @@ def test_crypto_whale_view_signals_and_smart_money(monkeypatch):
     assert v.data["sinyal_onchain_7h"] == ["NEWC: akumulasi berulang"]
     assert v.data["smart_money_beli_7h"] == 1
     assert "akumulasi berulang" in "\n".join(v.lines) and "Smart money" in "\n".join(v.lines)
+
+
+def test_top_foreign_uses_last_completed_trading_day(monkeypatch):
+    asked = []
+
+    def flow(d, *, save=True):
+        asked.append(d)
+        if d == date(2026, 12, 3):
+            return {"BBCA": stocks.ForeignFlow(4.5e11, 5e11, 5e10), "TLKM": stocks.ForeignFlow(-1.2e11, 1e10, 1.3e11),
+                    "GOTO": stocks.ForeignFlow(1e9, 2e9, 1e9), "ZERO": stocks.ForeignFlow(0, 0, 0)}
+        return {}
+
+    monkeypatch.setattr(stocks, "idx_foreign_flow", flow)
+    day, buys, sells = stocks.top_foreign(NOW, n=2)
+    assert asked[0] == date(2026, 12, 3)  # hari ini (4 Des) belum selesai: mulai dari kemarin
+    assert day == "2026-12-03" and buys == [("BBCA", 4.5e11), ("GOTO", 1e9)] and sells == [("TLKM", -1.2e11)]
+    monkeypatch.setattr(stocks, "idx_foreign_flow", lambda d, *, save=True: {})
+    assert stocks.top_foreign(NOW) == (None, [], [])
