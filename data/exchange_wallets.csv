@@ -1,0 +1,18 @@
+# Alamat dompet publik exchange (hot/cold wallet) yang dikecualikan dari deteksi whale/holder.
+# Sumber: label publik Etherscan (dicek 4 Desember 2026). Periksa label di explorer sebelum menambah baris.
+# Solana belum diisi: label Solscan tidak bisa diverifikasi otomatis; tambah manual (chain = solana).
+# Exchange Indonesia (Tokocrypto, Indodax, Pintu, dll.) belum punya label publik yang bisa diverifikasi; tambah manual.
+chain,address,exchange
+ethereum,0x28C6c06298d514Db089934071355E5743bf21d60,Binance
+ethereum,0xDFd5293D8e347dFe59E90eFd55b2956a1343963d,Binance
+ethereum,0x56Eddb7aa87536c09CCc2793473599fD21A8b17F,Binance
+ethereum,0xF977814e90dA44bFA03b6295A0616a897441aceC,Binance
+ethereum,0x3f5CE5FBFe3E9af3971dD833D26bA9b5C936f0bE,Binance
+ethereum,0x71660c4005BA85c37ccec55d0C4493E66Fe775d3,Coinbase
+ethereum,0x503828976D22510aad0201ac7EC88293211D23Da,Coinbase
+ethereum,0xA9D1e08C7793af67e9d92fe308d5697FB81d3E43,Coinbase
+ethereum,0x6cC5F688a315f3dC28A7781717a9A798a59fDA7b,OKX
+ethereum,0x2910543Af39abA0Cd09dBb2D50200b3E800A63D2,Kraken
+ethereum,0xf89d7b9c864f589bbF53a82105107622B35EaA40,Bybit
+ethereum,0x0D0707963952f2fBA59dD06f2b425ace40b492Fe,Gate
+ethereum,0x2B5634C42055806a59e9107ED44D43c426E58258,KuCoin
