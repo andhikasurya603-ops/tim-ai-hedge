@@ -176,11 +176,13 @@ def _sources_line(asset: Asset, *, fund: bool, tok: bool, intel: bool, ai: bool 
     return f"Sumber: {esc('; '.join(src))}"
 
 
-def _no_ai(header: str, asset: Asset, df, summary: dict, intel: list, cats: list[dict], reason: str) -> str:
+def _no_ai(header: str, asset: Asset, df, summary: dict, intel: list, cats: list[dict], reason: str,
+           health_lines: list[str] | None = None) -> str:
     """Balasan saat AI tidak bisa dipakai: tetap tampilkan level hitungan kode, data, dan intel tersimpan."""
     lines = [header, "", reason,
              f"<b>Teknikal</b> (data tanpa penilaian AI): RSI {summary['rsi14']} · rasio volume "
              f"{summary['rasio_volume']} · perubahan 5 hari {summary['chg_5h_pct']}%"]
+    lines += health_lines or []
     lines += _intel_sections(intel, cats)
     lines += _thesis_lines(_stored_thesis(asset.market, asset.symbol), saved=False)
     levels = compute_levels(df, asset.market, asset.tier, FALLBACK_STYLE)
@@ -192,6 +194,23 @@ def _no_ai(header: str, asset: Asset, df, summary: dict, intel: list, cats: list
         lines += ["", "Tidak ada level beli: rasio untung:rugi di bawah syarat minimum untuk gaya swing."]
     lines += [_sources_line(asset, fund=False, tok=False, intel=bool(intel), ai=False), "", f"<i>{PHASE_NOTE}</i>"]
     return "\n".join(lines)
+
+
+def _health_section(sym: str, *, save: bool) -> list[str]:
+    """Cek Kesehatan Koin (script, tanpa AI) untuk /cek crypto; disimpan ke coin_health kecuali dry run."""
+    from hedge.risk import health
+
+    try:
+        h = health.check_health(sym)
+    except Exception as e:  # noqa: BLE001
+        log.warning("Cek kesehatan gagal: %s", type(e).__name__)
+        return ["<b>Kesehatan koin</b>: data tidak tersedia saat ini"]
+    if save:
+        try:
+            db.save_health(h.row(sym, datetime.now(timezone.utc)))
+        except Exception as e:  # noqa: BLE001
+            log.warning("Simpan kesehatan gagal: %s", type(e).__name__)
+    return health.health_lines(h)
 
 
 def build_check(symbol: str, market: str | None = None, *, save_thesis: bool = True) -> str:
@@ -236,6 +255,7 @@ def build_check(symbol: str, market: str | None = None, *, save_thesis: bool = T
         ctx["intel_7_hari"] = thesis.intel_brief(intel, 8)
     if cats:
         ctx["katalis_30_hari"] = thesis.catalyst_brief(cats[:10])
+    hl = _health_section(sym, save=save_thesis) if asset.market == "CRYPTO" else []
     tok = None
     try:
         snap = macro.snapshot()
@@ -267,9 +287,9 @@ def build_check(symbol: str, market: str | None = None, *, save_thesis: bool = T
         deb = (roles.debate(asset.market, [item]) or [roles.Debate(symbol=sym, bull="-", bear="-")])[0]
         picks = roles.cio_decide(asset.market, mv.stance, [{**item, "bull": deb.bull, "bear": deb.bear}])
     except budget.BudgetExhausted:
-        return _no_ai(header, asset, df, summary, intel, cats, f"<b>{QUOTA_TEXT}</b>")
+        return _no_ai(header, asset, df, summary, intel, cats, f"<b>{QUOTA_TEXT}</b>", hl)
     except LLMUnavailable as e:
-        return _no_ai(header, asset, df, summary, intel, cats, f"Analisis AI tidak tersedia saat ini: {esc(e)}")
+        return _no_ai(header, asset, df, summary, intel, cats, f"Analisis AI tidak tersedia saat ini: {esc(e)}", hl)
 
     # tesis hidup: selalu dibuat/diperbarui oleh /cek (anggaran "cek"); gagal → tampilkan yang tersimpan
     th, saved = None, False
@@ -307,6 +327,7 @@ def build_check(symbol: str, market: str | None = None, *, save_thesis: bool = T
         lines += _tokenomics_lines(tok)
     else:
         lines.append("<b>Tokenomics & whitepaper</b>: data tidak tersedia saat ini")
+    lines += hl
     lines += [f"<b>Makro</b>: sikap {esc(mv.stance)}: {esc(mv.notes)}",
               f"🐂 Bull: {esc(deb.bull)}", f"🐻 Bear: {esc(deb.bear)}"]
     lines += _intel_sections(intel, cats)

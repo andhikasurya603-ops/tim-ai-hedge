@@ -58,8 +58,10 @@ HEALTH = {
     "top10_max": 0.50,  # porsi suplai di 10 holder teratas (exchange/burn/pool tidak dihitung)
     "unlock_30d_max": 0.05,  # unlock 30 hari / suplai beredar
     "volume_24h_min_idr": 500_000_000,
-    "security_block": ["is_honeypot", "is_mintable", "can_take_back_ownership", "hidden_owner", "is_blacklisted",
-                       "transfer_pausable"],
+    "security_block": ["is_honeypot", "cannot_sell_all", "cannot_buy", "is_mintable", "can_take_back_ownership",
+                       "hidden_owner", "is_blacklisted", "transfer_pausable"],
+    # fitur yang hanya berbahaya selama ada pemilik kontrak: tidak memblokir bila kepemilikan sudah dilepas
+    "owner_dependent": ["is_mintable", "is_blacklisted", "transfer_pausable"],
 }
 ANOMALY = {
     "repeat_buys": 3, "repeat_window_h": 24, "repeat_min_share_of_volume": 0.01,

@@ -68,3 +68,38 @@ def test_check_budget_exhausted_message(ai, monkeypatch):  # noqa: F811
     for k in ("Zona masuk", "TP1", "APT naik", "Rumor APT ETF", "Unlock APT", CLOSING):
         assert k in text, k
     assert ai == [text]
+
+
+def test_check_crypto_shows_health_and_saves_it(ai, monkeypatch):  # noqa: F811
+    from hedge.risk import health
+
+    _intel(monkeypatch)
+    monkeypatch.setattr(check, "lookup", lambda s: [Asset(symbol="APT", market="CRYPTO", tier="ALT",
+                                                          venues=["Tokocrypto"])])
+    monkeypatch.setattr(health, "check_health", lambda symbol, now=None: health.Health(
+        ok=False, reasons=["10 holder teratas memegang 62,0% suplai (batas 50,0%)"], top10_pct=0.62,
+        unlock_30d_pct=0.021, volume_24h_idr=3e9, security_flags={}))
+    saved = []
+    monkeypatch.setattr(db, "save_health", saved.append)
+    text = check.run_check("APT")
+    order = ["Tokenomics & whitepaper", "Tidak lolos cek kesehatan koin", "62,0%", "Makro"]
+    pos = [text.index(k) for k in order]
+    assert pos == sorted(pos)
+    assert saved and saved[0]["symbol"] == "APT" and saved[0]["ok"] is False
+    check.run_check("APT", dry_run=True)
+    assert len(saved) == 1  # dry run tidak menyimpan
+
+
+def test_check_health_shown_when_ai_quota_exhausted(ai, monkeypatch):  # noqa: F811
+    from hedge.risk import health
+
+    _intel(monkeypatch)
+    monkeypatch.setattr(check, "lookup", lambda s: [Asset(symbol="APT", market="CRYPTO", tier="ALT",
+                                                          venues=["Tokocrypto"])])
+
+    def out(*a, **k):
+        raise budget.BudgetExhausted("cek")
+
+    monkeypatch.setattr(roles, "macro_view", out)
+    text = check.run_check("APT")
+    assert "Lolos cek kesehatan koin" in text

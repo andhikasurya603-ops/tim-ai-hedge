@@ -46,6 +46,11 @@ def ai(monkeypatch):
         story="Cerita tesis"))
     monkeypatch.setattr(tokenomics, "tokenomics_view", lambda symbol, *, job, now=None: tokenomics.TokenomicsView(
         utility="u", score=5))
+    from hedge.risk import health
+
+    monkeypatch.setattr(health, "check_health", lambda symbol, now=None: health.Health(
+        ok=True, reasons=[], top10_pct=0.2, unlock_30d_pct=0.0, volume_24h_idr=5e9, security_flags={}))
+    monkeypatch.setattr(db, "save_health", lambda h: None)
     return sent
 
 

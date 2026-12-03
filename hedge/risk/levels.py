@@ -34,19 +34,18 @@ def round_price(price: float, market: Market) -> float:
     return float(f"{price:.6g}")
 
 
-def compute_levels(df: pd.DataFrame, market: Market, tier: Tier, style: Style) -> Levels | None:
-    close = float(df["close"].iloc[-1])
-    a = atr(df)
+INTRADAY_MIN_CANDLES = 48
+
+
+def _levels(close: float, a: float, res: float | None, market: Market, tier: Tier, style: Style) -> Levels | None:
     if not a or math.isnan(a) or a <= 0:
         return None
-
     raw_high = close
     raw_low = close - 0.25 * a
     raw_mid = (raw_low + raw_high) / 2
     raw_sl = raw_mid - SL_ATR_MULT[style] * a
     raw_r = raw_mid - raw_sl
     raw_tp1 = raw_mid + raw_r
-    res = resistance(df, RESISTANCE_LOOKBACK[style])
     raw_tp2 = raw_mid + 3 * raw_r if res is None else res
 
     entry_high = round_price(raw_high, market)
@@ -66,3 +65,20 @@ def compute_levels(df: pd.DataFrame, market: Market, tier: Tier, style: Style) -
     if rr < MIN_RR[tier] or tp2 <= tp1:
         return None
     return Levels(entry_low=entry_low, entry_high=entry_high, sl=sl, tp1=tp1, tp2=tp2, rr=round(rr, 4), atr=a)
+
+
+def compute_levels(df: pd.DataFrame, market: Market, tier: Tier, style: Style) -> Levels | None:
+    return _levels(float(df["close"].iloc[-1]), atr(df), resistance(df, RESISTANCE_LOOKBACK[style]),
+                   market, tier, style)
+
+
+def compute_levels_intraday(df_1h: pd.DataFrame | None, market: Market, tier: Tier) -> Levels | None:
+    """Koin dengan riwayat harian < 60 hari: level gaya harian dari candle 1 jam.
+
+    ATR 1 jam × √24 sebagai pendekatan ATR harian; resistance = high tertinggi 48 candle sebelum candle terakhir.
+    Kurang dari 48 candle → None.
+    """
+    if df_1h is None or len(df_1h) < INTRADAY_MIN_CANDLES:
+        return None
+    return _levels(float(df_1h["close"].iloc[-1]), atr(df_1h) * math.sqrt(24),
+                   resistance(df_1h, INTRADAY_MIN_CANDLES), market, tier, "harian")
