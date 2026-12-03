@@ -193,3 +193,24 @@ def test_quota_exhausted_stops_without_crash_and_warns(job, monkeypatch):
     assert len([s for s in sent if "habis" in s]) == 1
     onchain.run_onchain(NOW + timedelta(minutes=15))
     assert len([s for s in sent if "habis" in s]) == 1
+
+
+def test_one_chain_failing_does_not_drop_other_chains(job, monkeypatch):
+    import httpx
+
+    db, sent, calls = job
+    monkeypatch.setattr(db, "contracts_for", lambda symbols: [
+        {"symbol": "NEWC", "chain": "ethereum", "address": "0xabc", "decimals": 18, "monitored": True},
+        {"symbol": "NEWC", "chain": "arbitrum-one", "address": "0xarb", "decimals": 18, "monitored": True}])
+
+    def evm_tr(chain_id, contract, since_block, *, client=None, allow_near=False):
+        if contract == "0xarb":
+            raise httpx.HTTPStatusError("403", request=httpx.Request("POST", "https://x"),
+                                        response=httpx.Response(403))
+        return [tr(addr(8), EXCH, 6_000_000, tx="0xwhale")], since_block + 10
+
+    monkeypatch.setattr(onchain.evm, "evm_transfers", evm_tr)
+    r = onchain.run_onchain(NOW)
+    assert r.signals == 1  # transfer jaringan ethereum tetap dinilai
+    assert r.failures and all("NEWC" not in f for f in r.failures)
+    assert any("arbitrum-one" in f for f in r.failures)

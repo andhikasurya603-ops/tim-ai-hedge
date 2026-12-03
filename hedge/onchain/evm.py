@@ -24,15 +24,19 @@ MIN_INTERVAL = 1 / 3  # throttle 3 permintaan/detik (free tier 5/detik)
 TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
 CHAIN_NAME = {v: k for k, v in EVM_CHAINS.items()}
 # RPC publik gratis tanpa key (cadangan untuk jaringan di luar free tier Etherscan)
-PUBLIC_RPC = {  # publicnode.com: gratis, tanpa key, eth_getLogs 2.000 blok (dicek 4 Des 2026)
-    "binance-smart-chain": "https://bsc-rpc.publicnode.com",
-    "base": "https://base-rpc.publicnode.com",
-    "ethereum": "https://ethereum-rpc.publicnode.com",
-    "arbitrum-one": "https://arbitrum-one-rpc.publicnode.com",
-    "polygon-pos": "https://polygon-bor-rpc.publicnode.com",
+PUBLIC_RPC: dict[str, list[str]] = {  # gratis, tanpa key; dicoba berurutan (dicek 4 Des 2026)
+    "binance-smart-chain": ["https://bsc-rpc.publicnode.com"],
+    "base": ["https://base-rpc.publicnode.com"],
+    "ethereum": ["https://ethereum-rpc.publicnode.com"],
+    # publicnode Arbitrum kini meminta token untuk eth_getLogs ("Archive requests require a personal token");
+    # RPC resmi Arbitrum gratis dan melayani getLogs 2.000 blok.
+    "arbitrum-one": ["https://arb1.arbitrum.io/rpc", "https://arbitrum-one-rpc.publicnode.com"],
+    "polygon-pos": ["https://polygon-bor-rpc.publicnode.com"],
 }
 RPC_CHUNK = 2000  # blok per eth_getLogs (batas umum RPC publik)
 RPC_MAX_CHUNKS = 20
+RPC_MIN_CHUNK = 50  # rentang terkecil saat RPC menolak karena hasil terlalu banyak
+_SPLIT_HINTS = ("exceeds max results", "too many", "range", "limit exceeded")
 UNSUPPORTED_HINTS = ("not supported for this chain", "upgrade your api plan", "missing or unsupported chainid")
 DAILY_LIMIT_HINTS = ("max daily rate limit", "daily limit")
 RATE_HINTS = ("max calls per sec", "rate limit reached")
@@ -151,11 +155,29 @@ def _block_ts(client: httpx.Client, url: str, n: int) -> int:
     return int(_rpc(client, url, "eth_getBlockByNumber", [hex(n), False])["timestamp"], 16)
 
 
+def _urls(chain: str) -> list[str]:
+    v = PUBLIC_RPC[chain]
+    return [v] if isinstance(v, str) else list(v)
+
+
+def _first_ok(chain: str, fn):
+    """Jalankan `fn(url)` di tiap RPC publik jaringan itu sampai ada yang berhasil."""
+    last: Exception | None = None
+    for url in _urls(chain):
+        try:
+            return fn(url)
+        except (httpx.HTTPError, RuntimeError, ValueError, KeyError) as e:
+            last = e
+            log.info("RPC publik gagal, coba cadangan: %s", type(e).__name__)
+    assert last is not None
+    raise last
+
+
 def rpc_latest_block(chain: str, *, client: httpx.Client | None = None) -> int:
     own = client is None
     client = client or httpx.Client()
     try:
-        return int(_rpc(client, PUBLIC_RPC[chain], "eth_blockNumber", []), 16)
+        return _first_ok(chain, lambda url: int(_rpc(client, url, "eth_blockNumber", []), 16))
     finally:
         if own:
             client.close()
@@ -165,43 +187,64 @@ def rpc_initial_block(chain: str, now: datetime, *, client: httpx.Client | None 
     """Perkiraan blok ±24 jam lalu dari rata-rata waktu blok 10.000 blok terakhir."""
     own = client is None
     client = client or httpx.Client()
-    url = PUBLIC_RPC[chain]
-    try:
+
+    def at(url: str) -> int:
         latest = int(_rpc(client, url, "eth_blockNumber", []), 16)
         t1, t0 = _block_ts(client, url, latest), _block_ts(client, url, max(latest - 10_000, 0))
         per_block = max((t1 - t0) / 10_000, 0.05)
         return max(latest - int((t1 - (now - timedelta(hours=24)).timestamp()) / per_block), 0)
+
+    try:
+        return _first_ok(chain, at)
     finally:
         if own:
             client.close()
+
+
+def _logs(client: httpx.Client, url: str, contract: str, a: int, b: int) -> list:
+    """eth_getLogs untuk blok a..b; rentang dibelah dua bila RPC menolak karena hasil terlalu banyak."""
+    try:
+        return _rpc(client, url, "eth_getLogs", [{"address": contract, "topics": [TRANSFER_TOPIC],
+                                                  "fromBlock": hex(a), "toBlock": hex(b)}])
+    except RuntimeError as e:
+        if b - a + 1 > RPC_MIN_CHUNK and any(h in str(e).lower() for h in _SPLIT_HINTS):
+            mid = (a + b) // 2
+            return _logs(client, url, contract, a, mid) + _logs(client, url, contract, mid + 1, b)
+        raise
 
 
 def rpc_transfers(chain: str, contract: str, since_block: int, *, decimals: int | None,
                   client: httpx.Client | None = None) -> tuple[list[Transfer], int]:
     """Event Transfer lewat `eth_getLogs` di RPC publik (tanpa kuota Etherscan). Waktu tiap log diperkirakan
-    dengan interpolasi linear antara waktu blok awal dan blok terbaru."""
+    dengan interpolasi linear antara waktu blok awal dan blok terbaru. RPC cadangan dicoba bila yang pertama gagal."""
     if chain not in PUBLIC_RPC:
         raise UnsupportedChain(f"tidak ada RPC publik untuk {chain}")
     own = client is None
     client = client or httpx.Client()
-    url = PUBLIC_RPC[chain]
     dec = decimals if decimals is not None else 18
-    try:
+
+    def fetch(url: str):
         latest = int(_rpc(client, url, "eth_blockNumber", []), 16)
         end = min(latest, since_block + RPC_CHUNK * RPC_MAX_CHUNKS - 1)
         if end < since_block:
-            return [], since_block
+            return None
         t0, t1 = _block_ts(client, url, since_block), _block_ts(client, url, end)
         logs = []
         start = since_block
         while start <= end:
             stop = min(start + RPC_CHUNK - 1, end)
-            logs += _rpc(client, url, "eth_getLogs", [{"address": contract, "topics": [TRANSFER_TOPIC],
-                                                       "fromBlock": hex(start), "toBlock": hex(stop)}])
+            logs += _logs(client, url, contract, start, stop)
             start = stop + 1
+        return end, t0, t1, logs
+
+    try:
+        got = _first_ok(chain, fetch)
     finally:
         if own:
             client.close()
+    if got is None:
+        return [], since_block
+    end, t0, t1, logs = got
     span = max(end - since_block, 1)
     out = []
     for lg in logs:

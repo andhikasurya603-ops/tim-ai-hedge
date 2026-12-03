@@ -342,7 +342,11 @@ def run_onchain(now: datetime, *, dry_run: bool = False) -> OnchainResult:
                     _ensure_pools(c, now)
                 except Exception as e:  # noqa: BLE001
                     log.info("Pool DEX gagal: %s", type(e).__name__)
-                transfers += _sol(c, now, slow, st, dry_run) if c["chain"] == "solana" else _evm(c, now, slow, st, dry_run)
+                try:  # satu jaringan gagal tidak menggugurkan jaringan lain koin yang sama
+                    transfers += (_sol(c, now, slow, st, dry_run) if c["chain"] == "solana"
+                                  else _evm(c, now, slow, st, dry_run))
+                except Exception as e:  # noqa: BLE001
+                    f.append(f"Jaringan on-chain {c['chain']}: {type(e).__name__}")
             acts = anomaly.classify(transfers, labels.label_of, symbol=sym)
             price, vol, circ = _market(sym)
             for a in acts:
