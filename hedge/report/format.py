@@ -1,0 +1,116 @@
+"""Teks laporan (bahasa Indonesia, angka format Indonesia, HTML Telegram)."""
+from __future__ import annotations
+
+import html
+
+from hedge.models import Pick, Sizing
+
+MARKET_NAME = {"IDX": "Saham Indonesia", "US": "Saham US", "CRYPTO": "Crypto"}
+TIER_NAME = {"L1": "Lapis 1", "L2": "Lapis 2", "L3": "Lapis 3", "MAJOR": "Majors", "ALT": "Altcoin",
+             "MICIN": "Micin"}
+STYLE_NAME = {"harian": "Harian", "swing": "Swing", "investasi": "Investasi"}
+STANCE_NAME = {"agresif": "agresif 🟢", "normal": "normal 🟡", "bertahan": "bertahan 🔴"}
+FLAG_TEXT = {
+    "lot_melebihi_risiko": "⚠️ 1 lot melebihi batas risiko; sebaiknya dilewati atau dikecilkan",
+    "batas_posisi": "dibatasi maks 20% modal per posisi",
+    "batas_micin": "⚠️ batas total micin 10% modal sudah penuh; lewati",
+    "dipangkas_batas_micin": "dipangkas karena batas total micin 10% modal",
+}
+
+
+def esc(s: object) -> str:
+    return html.escape(str(s), quote=False)
+
+
+def fmt_num(x: float, decimals: int = 0) -> str:
+    s = f"{abs(x):,.{decimals}f}"
+    s = s.replace(",", "_").replace(".", ",").replace("_", ".")
+    return ("-" if x < 0 else "") + s
+
+
+def _trim(s: str) -> str:
+    if "," in s:
+        s = s.rstrip("0").rstrip(",")
+    return s
+
+
+def fmt_price(x: float, ccy: str) -> str:
+    if ccy == "USD":
+        return f"US${fmt_num(x, 2 if abs(x) >= 1 else 4)}"
+    if abs(x) >= 1000:
+        return f"Rp{fmt_num(x, 0)}"
+    if abs(x) >= 1:
+        return f"Rp{_trim(fmt_num(x, 2))}"
+    if x == 0:
+        return "Rp0"
+    digits = 4
+    import math
+    decimals = max(2, -int(math.floor(math.log10(abs(x)))) + digits - 1)
+    return f"Rp{_trim(fmt_num(x, decimals))}"
+
+
+def fmt_idr(x: float) -> str:
+    return f"Rp{fmt_num(round(x), 0)}"
+
+
+def fmt_rr(rr: float) -> str:
+    return f"1:{fmt_num(rr, 1)}"
+
+
+def fmt_pct(x: float) -> str:
+    return f"{_trim(fmt_num(x * 100, 2))}%"
+
+
+def fmt_units(sizing: Sizing, market: str) -> str:
+    if market == "IDX":
+        return f"{sizing.lots or 0} lot ({fmt_num(sizing.units, 0)} lembar)"
+    unit = "lembar" if market == "US" else "koin"
+    return f"{_trim(fmt_num(sizing.units, 6 if sizing.units < 1 else 4))} {unit}"
+
+
+def format_pick(pick: Pick, sizing: Sizing) -> str:
+    a, lv = pick.asset, pick.levels
+    ccy = a.quote_ccy or ("USD" if a.market == "US" else "IDR")
+    p = lambda x: fmt_price(x, ccy)  # noqa: E731
+    venues = ", ".join(a.venues) if a.venues else "-"
+    porsi = f"risiko {fmt_pct(sizing.risk_pct)} modal · {fmt_units(sizing, a.market)} ≈ {fmt_idr(sizing.value)}"
+    if sizing.flag:
+        porsi += f" · {FLAG_TEXT.get(sizing.flag, sizing.flag)}"
+    lines = [
+        f"<b>{esc(a.symbol)}</b> · {MARKET_NAME[a.market]} · {TIER_NAME[a.tier]} · {STYLE_NAME[pick.style]}"
+        f" · beli di: {esc(venues)}",
+        f"Zona masuk: {p(lv.entry_low)}–{p(lv.entry_high)}",
+        f"TP1: {p(lv.tp1)} · TP2: {p(lv.tp2)} · SL: {p(lv.sl)} · Rasio {fmt_rr(lv.rr)}",
+        f"Keyakinan: {pick.conviction}/10",
+        f"Porsi: {porsi}",
+        f"Tesis: {esc(pick.thesis)}",
+        f"🐂 Bull: {esc(pick.bull)}",
+        f"🐻 Bear: {esc(pick.bear)}",
+        f"Sumber: {esc('; '.join(pick.sources) or '-')}",
+    ]
+    return "\n".join(lines)
+
+
+def format_morning(stance: str, picks_by_market: dict, failures: list[str], sim_equity: float,
+                   ai_ok: bool, notes: list[str] | None = None) -> str:
+    out = ["<b>☀️ Laporan Pagi Tim AI</b>", f"Sikap makro: {STANCE_NAME.get(stance, esc(stance))}"]
+    if not ai_ok:
+        out += ["", "Analisis AI tidak tersedia hari ini, jadi tidak ada rekomendasi."]
+    else:
+        for market in ("IDX", "US", "CRYPTO"):
+            out += ["", f"<b>— {MARKET_NAME[market]} —</b>"]
+            items = picks_by_market.get(market) or []
+            if not items:
+                out.append("hari ini tidak ada")
+                continue
+            for i, (pick, sizing) in enumerate(items):
+                if i:
+                    out.append("")
+                out.append(format_pick(pick, sizing))
+    out += ["", f"📈 Portofolio simulasi: {fmt_idr(sim_equity)}"]
+    if notes:
+        out += [f"ℹ️ {esc(n)}" for n in notes]
+    if failures:
+        out += ["", "<b>Sumber yang gagal:</b>"] + [f"• {esc(f)}" for f in failures]
+    out += ["", "<i>Bukan nasihat keuangan berlisensi. Keputusan dan eksekusi di tanganmu.</i>"]
+    return "\n".join(out)
