@@ -176,6 +176,15 @@ export async function runMonitor(d: MonitorDeps): Promise<{ errors: string[] }> 
     }
   }
 
+  // ---------- job terjadwal basi (cek tiap 10 menit) ----------
+  if (now.getUTCMinutes() % 10 === 0) {
+    try {
+      await checkStaleJobs(db, now, trySend);
+    } catch (e) {
+      errors.push(`cek job basi: ${(e as Error).message}`);
+    }
+  }
+
   // ---------- kegagalan tidak boleh diam (maks. sekali per jam) ----------
   if (errors.length) {
     try {
@@ -191,6 +200,56 @@ export async function runMonitor(d: MonitorDeps): Promise<{ errors: string[] }> 
     }
   }
   return { errors };
+}
+
+const HOUR = 3600_000;
+const STALE_REALERT = 6 * HOUR;
+
+// Jadwal terakhir (UTC) yang batas waktunya (+1 jam) sudah lewat.
+function lastEveningDue(now: Date): Date | null {
+  let best: Date | null = null;
+  for (let d = 0; d <= 3; d++) {
+    const day = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - d));
+    const slots = [new Date(day.getTime() + 13 * HOUR)]; // 20.00 WIB setiap hari
+    const dow = day.getUTCDay();
+    if (dow >= 1 && dow <= 5) slots.push(new Date(day.getTime() + 9.5 * HOUR)); // 16.30 WIB hari kerja
+    for (const s of slots) {
+      if (s.getTime() + HOUR <= now.getTime() && (!best || s > best)) best = s;
+    }
+  }
+  return best;
+}
+
+// Minggu 20.00 WIB (13.00 UTC) terakhir yang sudah lewat.
+function lastWeeklyDue(now: Date): Date {
+  const day = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  let s = new Date(day.getTime() - day.getUTCDay() * 24 * HOUR + 13 * HOUR);
+  if (s > now) s = new Date(s.getTime() - 7 * 24 * HOUR);
+  return s;
+}
+
+// Peringatan job basi. Hanya untuk job yang pernah jalan (job yang belum dipasang tidak dianggap basi).
+async function checkStaleJobs(db: Db, now: Date, send: (t: string) => Promise<void>): Promise<void> {
+  const checks: { job: string; due: Date | null; text: string }[] = [
+    { job: "intel", due: new Date(now.getTime() - 2 * HOUR), text: "tidak ada run berhasil dalam 2 jam" },
+    { job: "evening", due: lastEveningDue(now), text: "ringkasan sore/malam terakhir tidak jalan" },
+    { job: "weekly", due: (() => { const w = lastWeeklyDue(now); return new Date(w.getTime() - 20 * HOUR); })(),
+      text: "laporan mingguan belum jalan sejak Minggu" },
+  ];
+  // weekly: run ok harus ada sejak Minggu 00.00 WIB (Sabtu 17.00 UTC), dicek setelah Minggu 20.00 WIB.
+  const alerts = ((await db.getSetting("stale_job_alert")) ?? {}) as Record<string, string>;
+  let changed = false;
+  for (const c of checks) {
+    if (!c.due) continue;
+    const { ever, lastOk } = await db.lastOkRun(c.job);
+    if (!ever || (lastOk && lastOk >= c.due)) continue;
+    const last = alerts[c.job] ? new Date(alerts[c.job]).getTime() : 0;
+    if (now.getTime() - last < STALE_REALERT) continue;
+    await send(`⚠️ Job <b>${c.job}</b> basi: ${c.text}. Cek GitHub Actions workflow ${c.job} (lihat runbook).`);
+    alerts[c.job] = now.toISOString();
+    changed = true;
+  }
+  if (changed) await db.setSetting("stale_job_alert", alerts);
 }
 
 async function simOnEvent(db: Db, rec: Rec, ev: LifeEvent, simPos: Position[], nowIso: string): Promise<void> {

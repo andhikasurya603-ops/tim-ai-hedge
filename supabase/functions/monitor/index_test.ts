@@ -22,6 +22,7 @@ class FakeDb implements Db {
   events: Record<string, unknown>[] = [];
   settings: Record<string, unknown> = { sim_capital: 10_000_000 };
   morningOk = true;
+  runs: Record<string, string | null> = {}; // job → waktu run ok terakhir (null = pernah jalan, belum pernah ok)
   async openRecs() { return this.recs.filter((r) => ["menunggu", "aktif", "tp1"].includes(r.status)); }
   async openPositions() { return this.positions.filter((p) => p.status !== "ditutup"); }
   async recsByIds(ids: string[]) { return this.recs.filter((r) => ids.includes(r.id)); }
@@ -41,6 +42,11 @@ class FakeDb implements Db {
   async getSetting(key: string) { return this.settings[key] ?? null; }
   async setSetting(key: string, value: unknown) { this.settings[key] = value; }
   async morningOkSince(_since: Date) { return this.morningOk; }
+  async lastOkRun(job: string) {
+    if (!(job in this.runs)) return { ever: false, lastOk: null };
+    const v = this.runs[job];
+    return { ever: true, lastOk: v ? new Date(v) : null };
+  }
   async simEquity() { return 10_000_000; }
   async micinExposure(_source: string) { return 0; }
 }
@@ -212,4 +218,52 @@ Deno.test("posisi user tetap diawasi setelah rekomendasinya kedaluwarsa", async 
   await runMonitor(x.d);
   assertEquals(db.positions[0].alert_status, "sl");
   assert(x.sent.some((t) => t.includes("Posisimu") && t.includes("SL")), x.sent.join("\n"));
+});
+
+Deno.test("job intel basi (>2 jam tanpa run ok) → peringatan, dedup 6 jam", async () => {
+  const db = new FakeDb();
+  db.runs = { intel: "2026-12-07T00:30:00Z" };
+  const x = deps(db, {}, MON_10_WIB);
+  await runMonitor(x.d);
+  await runMonitor({ ...x.d, now: new Date("2026-12-07T03:10:00Z") });
+  assertEquals(x.sent.filter((t) => t.includes("intel")).length, 1);
+  await runMonitor({ ...x.d, now: new Date("2026-12-07T09:10:00Z") });
+  assertEquals(x.sent.filter((t) => t.includes("intel")).length, 2);
+});
+
+Deno.test("job intel segar atau belum pernah dipasang → tidak ada peringatan", async () => {
+  const db = new FakeDb();
+  db.runs = { intel: "2026-12-07T02:40:00Z" };
+  const x = deps(db, {}, MON_10_WIB);
+  await runMonitor(x.d);
+  const db2 = new FakeDb();
+  const x2 = deps(db2, {}, MON_10_WIB);
+  await runMonitor(x2.d);
+  assertEquals([...x.sent, ...x2.sent].filter((t) => t.includes("basi") || t.includes("tidak jalan")).length, 0);
+});
+
+Deno.test("evening basi: tidak ada run ok sejak jadwal 16.30 WIB + 1 jam", async () => {
+  const db = new FakeDb();
+  db.runs = { evening: "2026-12-06T13:05:00Z" }; // malam Minggu jalan; sore Senin tidak
+  const x = deps(db, {}, new Date("2026-12-07T10:40:00Z")); // Senin 17.40 WIB
+  await runMonitor(x.d);
+  assert(x.sent.some((t) => t.includes("evening")), x.sent.join("|"));
+  const db2 = new FakeDb();
+  db2.runs = { evening: "2026-12-07T09:35:00Z" };
+  const x2 = deps(db2, {}, new Date("2026-12-07T10:40:00Z"));
+  await runMonitor(x2.d);
+  assertEquals(x2.sent.filter((t) => t.includes("evening")).length, 0);
+});
+
+Deno.test("weekly basi setelah Minggu 20.00 WIB", async () => {
+  const db = new FakeDb();
+  db.runs = { weekly: "2026-11-29T12:00:00Z" }; // Minggu lalu
+  const x = deps(db, {}, new Date("2026-12-06T13:10:00Z")); // Minggu 20.10 WIB
+  await runMonitor(x.d);
+  assert(x.sent.some((t) => t.includes("weekly")), x.sent.join("|"));
+  const x2 = deps(db, {}, new Date("2026-12-06T12:50:00Z")); // 19.50 WIB: belum waktunya
+  const db3 = new FakeDb();
+  db3.runs = { weekly: "2026-11-29T12:00:00Z" };
+  await runMonitor({ ...x2.d, db: db3 });
+  assertEquals(x2.sent.filter((t) => t.includes("weekly")).length, 0);
 });

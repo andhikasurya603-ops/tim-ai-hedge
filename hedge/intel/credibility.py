@@ -15,7 +15,7 @@ def source_rep(prior: float, hits: int, misses: int) -> float:
 def credibility(source_rep: float, independent_sources: int, market_confirms: bool, official_followup: bool) -> float:
     v = (0.35 * source_rep + 0.25 * min(max(independent_sources, 0), 5) / 5
          + 0.25 * (1 if market_confirms else 0) + 0.15 * (1 if official_followup else 0))
-    return min(1.0, max(0.0, v))
+    return round(min(1.0, max(0.0, v)), 4)
 
 
 def market_confirms(df: pd.DataFrame | None, direction: str | None) -> bool:

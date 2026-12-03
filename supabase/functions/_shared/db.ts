@@ -69,6 +69,7 @@ export interface Db {
   getSetting(key: string): Promise<unknown>;
   setSetting(key: string, value: unknown): Promise<void>;
   morningOkSince(since: Date): Promise<boolean>;
+  lastOkRun(job: string): Promise<{ ever: boolean; lastOk: Date | null }>;
   simEquity(): Promise<number>;
   micinExposure(source: "sim" | "user"): Promise<number>;
 }
@@ -109,6 +110,13 @@ export async function createSupabaseDb(): Promise<Db> {
       const rows = ok(await sb.from("runs").select("id").eq("job", "morning").eq("ok", true)
         .gte("started_at", since.toISOString()).limit(1)) as unknown[];
       return rows.length > 0;
+    },
+    lastOkRun: async (job) => {
+      const okRows = ok(await sb.from("runs").select("started_at").eq("job", job).eq("ok", true)
+        .order("started_at", { ascending: false }).limit(1)) as { started_at: string }[];
+      if (okRows.length) return { ever: true, lastOk: new Date(okRows[0].started_at) };
+      const any = ok(await sb.from("runs").select("id").eq("job", job).limit(1)) as unknown[];
+      return { ever: any.length > 0, lastOk: null };
     },
     simEquity: async () => {
       const s = ok(await sb.from("settings").select("value").eq("key", "sim_capital")) as { value: unknown }[];

@@ -273,3 +273,19 @@ def seed_reputation(priors: dict[str, float]) -> None:
 def source_reputation() -> dict[str, dict]:
     rows = client().table("source_reputation").select("*").execute().data
     return {r["source"]: {"prior": float(r["prior"]), "hits": r["hits"], "misses": r["misses"]} for r in rows}
+
+
+def existing_hashes(hashes: list[str]) -> set[str]:
+    out: set[str] = set()
+    for i in range(0, len(hashes), 200):
+        rows = client().table("intel_items").select("hash").in_("hash", hashes[i : i + 200]).execute().data
+        out |= {r["hash"] for r in rows}
+    return out
+
+
+def user_position_keys() -> set[tuple[str, str]]:
+    return {(p["market"], p["symbol"]) for p in _open_positions("user")}
+
+
+def thesis_keys() -> set[tuple[str, str]]:
+    return {(r["market"], r["symbol"]) for r in client().table("theses").select("market,symbol").execute().data}
