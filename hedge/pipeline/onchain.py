@@ -24,7 +24,8 @@ from hedge.models import Asset
 from hedge.notify import telegram
 from hedge.onchain import anomaly, contracts, evm, labels, quota, solana
 from hedge.onchain.contracts import EVM_CHAINS
-from hedge.report.format import esc
+from hedge.onchain.smartmoney import refresh_smart_money
+from hedge.report.format import esc, fmt_link
 from hedge.store import db
 
 log = logging.getLogger(__name__)
@@ -265,6 +266,36 @@ def _maybe_flash(cands: list[tuple[str, anomaly.Signal]], smart_buyers: dict[str
         run_flash("CRYPTO", sym, "onchain")
 
 
+def _smart_items(buys: list[tuple[str, str, list[str], float]], now: datetime,
+                 failures: list[str]) -> list[tuple[str, IntelItem]]:
+    """Smart money membeli koin yang tersedia di aplikasimu → (teks alert 🧠, intel). Koin lain diabaikan."""
+    if not buys:
+        return []
+    from hedge.data import listings
+
+    try:
+        venues = listings.crypto_listings().by_symbol
+    except Exception as e:  # noqa: BLE001
+        failures.append(f"Daftar koin exchange: {type(e).__name__}")
+        return []
+    out = []
+    for sym, chain, addrs, total in buys:
+        where = venues.get(sym)
+        if not where:
+            continue
+        path = "account" if chain == "solana" else "address"
+        url = f"{EXPLORER.get(chain, EXPLORER['ethereum'])}/{path}/{addrs[0]}?sinyal=smart_money&tgl={now:%Y%m%d}"
+        summary = f"{len(addrs)} dompet smart money membeli {anomaly._amt(total, sym)}"
+        it = IntelItem(kind="onchain", source="onchain", source_market="CRYPTO", source_url=url,
+                       title=f"{sym}: smart money membeli", summary=summary, published_at=now,
+                       assets=[("CRYPTO", sym)], importance="sedang", direction="positif",
+                       data={"jenis": "smart_money_beli", "alamat": addrs[:10], "chain": chain})
+        text = (f"🧠 Smart money membeli <b>{esc(sym)}</b>: {esc(summary)}. Beli di: {esc(', '.join(where))}"
+                f" — {fmt_link('jejak on-chain', url)}")
+        out.append((text, it))
+    return out
+
+
 def run_onchain(now: datetime, *, dry_run: bool = False) -> OnchainResult:
     from hedge.pipeline.intel import format_alert
 
@@ -280,6 +311,13 @@ def run_onchain(now: datetime, *, dry_run: bool = False) -> OnchainResult:
         res.skipped = True
         return res
 
+    if not dry_run:
+        try:
+            if refresh_smart_money(now) is not None:
+                labels.reset_cache()
+        except Exception as e:  # noqa: BLE001
+            f.append(f"Daftar smart money: {type(e).__name__}")
+
     symbols, important = _watch(now)
     if not symbols:
         return res
@@ -291,6 +329,7 @@ def run_onchain(now: datetime, *, dry_run: bool = False) -> OnchainResult:
     st: dict = {}
     signals: list[tuple[str, anomaly.Signal]] = []
     smart: dict[str, bool] = {}
+    smart_buys: list[tuple[str, str, list[str], float]] = []  # koin, chain, dompet, jumlah
     by_sym: dict[str, list[dict]] = {}
     for c in cs:
         by_sym.setdefault(c["symbol"], []).append(c)
@@ -317,16 +356,32 @@ def run_onchain(now: datetime, *, dry_run: bool = False) -> OnchainResult:
                                  wallet_age=lambda ch, ad: _wallet_age(ch, ad, now))
             smart[sym] = any(a.direction == "beli" and labels.label_of(a.chain, a.address) == "smart_money"
                              for a in allacts)
+            sm_new = [a for a in acts if a.direction == "beli" and labels.label_of(a.chain, a.address) == "smart_money"]
+            if sm_new:
+                smart_buys.append((sym, sm_new[0].chain, sorted({a.address for a in sm_new}),
+                                   sum(a.amount for a in sm_new)))
             signals += [(sym, s) for s in sig]
         except Exception as e:  # noqa: BLE001  — satu koin gagal tidak menghentikan koin lain
             f.append(f"Koin on-chain: {type(e).__name__}")
     res.signals = len(signals)
 
     items = [(sym, s, _intel(sym, s, sym in important, now)) for sym, s in signals]
+    sm_items = _smart_items(smart_buys, now, f)
     if dry_run:
         for sym, s, it in items:
             print(format_alert(it, [sym], it.summary, emergency=s.kind in EMERGENCY and sym in important))
+        for text, _ in sm_items:
+            print(text)
         return res
+    if sm_items:
+        new_sm = {it.hash for it in db.upsert_intel([it for _, it in sm_items])}
+        for text, it in sm_items:
+            if it.hash in new_sm:
+                try:
+                    telegram.send(text)
+                    res.alerts += 1
+                except Exception as e:  # noqa: BLE001
+                    f.append(f"Kirim alert smart money: {type(e).__name__}")
     new = {it.hash for it in db.upsert_intel([it for _, _, it in items])} if items else set()
     fresh = [(sym, s) for sym, s, it in items if it.hash in new]
     for sym, s, it in items:

@@ -138,6 +138,7 @@ def job(monkeypatch):
     monkeypatch.setattr(onchain, "_ensure_pools", lambda c, now: None)
     monkeypatch.setattr(onchain, "_market", lambda sym: (1_000.0, 100_000.0, 1e9))  # harga IDR, volume, suplai
     monkeypatch.setattr(onchain, "_wallet_age", lambda chain, a, now: None)
+    monkeypatch.setattr(onchain, "refresh_smart_money", lambda now: None)
     calls = {"evm": 0}
 
     def evm(chain_id, contract, since_block, *, client=None, allow_near=False):

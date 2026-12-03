@@ -429,3 +429,15 @@ def force_exit(market: str, symbol: str, reason: str) -> None:
 def set_rec_venues(market: str, symbol: str, venues: list[str]) -> None:
     (client().table("recommendations").update({"venues": venues}).eq("market", market).eq("symbol", symbol)
      .in_("status", list(OPEN_STATUSES)).execute())
+
+
+def activity_since(since: datetime) -> list[dict]:
+    """Semua aktivitas dompet sejak `since` (untuk skor smart money mingguan)."""
+    out, start = [], 0
+    while True:
+        rows = (client().table("wallet_activity").select("*").gte("at", since.isoformat()).order("at")
+                .range(start, start + 999).execute().data)
+        out += rows
+        if len(rows) < 1000:
+            return out
+        start += 1000
