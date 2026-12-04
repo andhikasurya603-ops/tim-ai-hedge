@@ -14,24 +14,29 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from hedge import config
 from hedge.agents import budget, roles, thesis, tokenomics
 from hedge.agents.llm import LLMUnavailable, ask_json
 from hedge.analysis import fundamentals
+from hedge.data import prices
 from hedge.intel import symbol_news
+from hedge.models import Asset
 from hedge.notify import telegram
 from hedge.pipeline import check
-from hedge.report.format import MARKET_NAME, _trim, esc, fmt_big, fmt_link, fmt_num, fmt_price, fmt_signed_pct
+from hedge.report.format import MARKET_NAME, _trim, esc, fmt_big, fmt_idr, fmt_link, fmt_num, fmt_price, fmt_signed_pct
+from hedge.risk.sizing import open_risk_idr
 from hedge.store import db
 from hedge.whale import stocks
 
 log = logging.getLogger(__name__)
 
-MODES = ("whale", "berita", "whitepaper", "bandingkan")
+MODES = ("whale", "berita", "whitepaper", "bandingkan", "portofolio", "tanya")
 AI_NOTE = "<i>Angka dihitung kode; bacaan oleh tim AI (DeepSeek/Gemini/Groq), bukan rekomendasi beli.</i>"
 READ_PROMPT = {"whale": "read_whale", "berita": "read_news", "whitepaper": "read_project"}
 READ_LABEL = {
@@ -266,7 +271,251 @@ def _compare(symbols: str, market: str | None) -> str:
     return "\n".join(lines)
 
 
-BUILDERS = {"whale": _whale, "berita": _news, "whitepaper": _whitepaper, "bandingkan": _compare}
+class PortfolioReview(BaseModel):
+    ringkasan: str
+    konsentrasi: list[str] = Field(default_factory=list)
+    tesis_melemah: list[str] = Field(default_factory=list)
+    searah: list[str] = Field(default_factory=list)
+    saran: list[str] = Field(default_factory=list)
+
+
+class QaAnswer(BaseModel):
+    jawaban: str
+    poin: list[str] = Field(default_factory=list)
+    risiko: list[str] = Field(default_factory=list)
+
+
+def _ask_portfolio(payload: dict) -> PortfolioReview:
+    return ask_json(roles.load_prompt("portfolio"), json.dumps(payload, ensure_ascii=False, default=str),
+                    PortfolioReview)
+
+
+def _ask_qa(payload: dict) -> QaAnswer:
+    return ask_json(roles.load_prompt("qa"), json.dumps(payload, ensure_ascii=False, default=str), QaAnswer)
+
+
+_LEVEL_SENTENCE_RE = re.compile(
+    r"([^.!?\n]*\b(?:entry|zona\s+beli|harga\s+masuk|take\s+profit|stop\s+loss|tp\s*1?|tp\s*2|sl|porsi\s+modal)\b[^.!?\n]*(?:rp|us\$|\$|\d)[^.!?\n]*[.!?]?)",
+    re.IGNORECASE,
+)
+
+
+def _sanitize_no_levels(text: str) -> str:
+    """Pagar kode (Backlog #7): buang kalimat yang mencoba menyebut angka entry/TP/SL/porsi dari jawaban /tanya."""
+    cleaned = _LEVEL_SENTENCE_RE.sub("", text)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
+    return cleaned or "Gunakan /cek KODE untuk melihat level harga masuk, TP, SL, dan porsi modal hitungan kode."
+
+
+def _pairwise_correlations(positions: list[dict]) -> list[dict]:
+    """Hitung korelasi return 30 hari antar aset yang dipegang; laporkan pasangan dengan korelasi >= 0,70."""
+    unique = []
+    seen = set()
+    for p in positions:
+        k = (p["market"], p["symbol"])
+        if k not in seen:
+            seen.add(k)
+            unique.append(k)
+    if len(unique) < 2:
+        return []
+    rets: dict[tuple[str, str], object] = {}
+    for m, s in unique[:12]:
+        try:
+            df = prices.fetch_daily(Asset(s, m, "L1"), days=60)
+            if df is not None and len(df) >= 20:
+                sr = df["close"].pct_change().dropna().tail(30)
+                if len(sr) >= 15:
+                    sr.index = sr.index.normalize()
+                    rets[(m, s)] = sr
+        except Exception as e:  # noqa: BLE001
+            log.info("Harga korelasi portofolio gagal: %s", type(e).__name__)
+    keys = list(rets)
+    pairs = []
+    for i in range(len(keys)):
+        for j in range(i + 1, len(keys)):
+            a, b = keys[i], keys[j]
+            joined = rets[a].align(rets[b], join="inner")
+            if len(joined[0]) < 12:
+                continue
+            corr = float(joined[0].corr(joined[1]))
+            if corr >= 0.70:
+                pairs.append({"pasangan": f"{a[1]} & {b[1]}", "korelasi": round(corr, 2)})
+    return sorted(pairs, key=lambda x: -x["korelasi"])
+
+
+def _portfolio(_symbol: str = "ALL", _market: str | None = None) -> str:
+    """Backlog #4: /portofolio — eksposur & korelasi dihitung kode, 1 panggilan AI menilai risiko & tesis."""
+    positions = check._safe_list(db.user_positions, "Posisi pengguna")
+    if not positions:
+        return "<b>📊 /portofolio</b>\nBelum ada posisi terbuka. Catat pembelian dengan <code>/beli</code>."
+    capital = float((db.get_setting("capital") if hasattr(db, "get_setting") else None) or config.SIM_START_CAPITAL)
+    by_market: dict[str, float] = {}
+    by_asset: dict[str, float] = {}
+    total_val = 0.0
+    total_cost = 0.0
+    pos_briefs = []
+    for p in positions:
+        fx = float(p.get("fx_at_entry") or 1.0)
+        qty = float(p.get("qty_open") or 0.0)
+        entry = float(p.get("entry_price") or 0.0)
+        last = float(p.get("last_price") or entry)
+        val = qty * last * fx
+        cost = qty * entry * fx
+        total_val += val
+        total_cost += cost
+        m = str(p["market"])
+        s = str(p["symbol"])
+        by_market[m] = by_market.get(m, 0.0) + val
+        by_asset[f"{s} ({m})"] = by_asset.get(f"{s} ({m})", 0.0) + val
+        pnl_pct = ((last / entry) - 1.0) * 100 if entry > 0 else 0.0
+        th = None
+        try:
+            t = db.get_thesis(m, s)
+            if t and isinstance(t.get("body"), dict):
+                th = str(t["body"].get("story") or "")[:240]
+        except Exception:  # noqa: BLE001
+            pass
+        intel = check._safe_list(lambda m=m, s=s: db.intel_for(m, s, days=7), "Intel")
+        neg = sum(1 for i in intel if i.direction == "negatif")
+        pos_n = sum(1 for i in intel if i.direction == "positif")
+        pos_briefs.append({
+            "pasar": m, "simbol": s, "lapis": p.get("tier"), "porsi_portofolio_pct": 0.0,
+            "pnl_pct": round(pnl_pct, 2), "ada_sl": p.get("stop_current") is not None,
+            "tesis": th, "intel_7h_positif": pos_n, "intel_7h_negatif": neg,
+            "intel_ringkas": thesis.intel_brief(intel, 3) if intel else [],
+        })
+    for pb in pos_briefs:
+        k = f"{pb['simbol']} ({pb['pasar']})"
+        pb["porsi_portofolio_pct"] = round(by_asset.get(k, 0.0) / total_val * 100, 1) if total_val else 0.0
+    exp_market = {m: {"nilai_idr": round(v), "porsi_pct": round(v / total_val * 100, 1) if total_val else 0.0}
+                  for m, v in sorted(by_market.items(), key=lambda kv: -kv[1])}
+    total_pnl = total_val - total_cost
+    total_pnl_pct = (total_pnl / total_cost * 100) if total_cost > 0 else 0.0
+    risk_idr = open_risk_idr(positions)
+    risk_pct = (risk_idr / capital * 100) if capital > 0 else 0.0
+    pairs = _pairwise_correlations(positions)
+
+    lines = [
+        "<b>📊 /portofolio</b> · Tinjauan Posisi Nyata",
+        f"Nilai total: {fmt_idr(total_val)} ({_trim(fmt_num(total_val / capital * 100, 1))}% dari modal) · "
+        f"Untung/rugi: {fmt_idr(total_pnl)} ({fmt_signed_pct(total_pnl_pct, 1)})",
+        f"Total risiko terbuka ke SL: {fmt_idr(risk_idr)} ({_trim(fmt_num(risk_pct, 1))}% modal)",
+        "Sebaran pasar: " + " · ".join(f"{MARKET_NAME.get(m, m)} {_trim(fmt_num(d['porsi_pct'], 1))}%"
+                                       for m, d in exp_market.items()),
+    ]
+    if pairs:
+        lines.append("Pasangan searah (korelasi ≥ 0,70): " + ", ".join(
+            f"{esc(p['pasangan'])} ({fmt_num(p['korelasi'], 2)})" for p in pairs[:5]))
+
+    payload = {
+        "jumlah_posisi": len(positions),
+        "terpakai_dari_modal_pct": round(total_val / capital * 100, 1) if capital else 0.0,
+        "pnl_total_pct": round(total_pnl_pct, 2),
+        "risiko_terbuka_pct_modal": round(risk_pct, 2),
+        "eksposur_pasar": exp_market,
+        "pasangan_searah": pairs,
+        "posisi": pos_briefs,
+    }
+    try:
+        res = _ask_portfolio(payload)
+        lines += ["", "<b>🧠 Tinjauan tim AI</b>", esc(res.ringkasan)]
+        for lbl, xs in (("Konsentrasi", res.konsentrasi), ("Tesis melemah", res.tesis_melemah),
+                        ("Bergerak searah", res.searah), ("Catatan", res.saran)):
+            if xs:
+                lines.append(f"• <b>{lbl}</b>: " + esc("; ".join(_clean(x) for x in xs[:3] if x.strip())))
+    except budget.BudgetExhausted:
+        lines += ["", check.QUOTA_TEXT]
+    except LLMUnavailable as e:
+        lines += ["", f"Analisis AI tidak tersedia saat ini: {esc(e)}"]
+    lines += ["", AI_NOTE]
+    return "\n".join(lines)
+
+
+def _detect_symbols(question: str) -> list[Asset]:
+    """Cari simbol aset yang disebut dalam pertanyaan bebas (maks 3 aset)."""
+    tokens = set(re.findall(r"\b[A-Za-z0-9]{2,10}\b", question.upper()))
+    found: list[Asset] = []
+    seen = set()
+    for m in config.MARKETS:
+        try:
+            assets = db.load_assets(m)
+        except Exception:  # noqa: BLE001
+            assets = []
+        for a in assets:
+            if a.symbol in tokens and a.key not in seen:
+                seen.add(a.key)
+                found.append(a)
+                if len(found) >= 3:
+                    return found
+    return found
+
+
+def _tanya(question: str, _market: str | None = None) -> str:
+    """Backlog #7: /tanya — 1 panggilan AI menjawab pertanyaan bebas berbasis data tersimpan, tanpa angka level."""
+    q = (question or "").strip()
+    if not q:
+        return "Tulis pertanyaan setelah perintah, mis. <code>/tanya kenapa BBCA turun minggu ini?</code>"
+    matched = _detect_symbols(q)
+    today = datetime.now(timezone.utc).date()
+    aset_ctx = []
+    for a in matched:
+        ctx: dict = {"simbol": a.symbol, "pasar": a.market, "nama": a.name}
+        try:
+            df = prices.fetch_daily(a, days=60)
+            if df is not None and len(df) >= 20:
+                ind = _indicators(a, df)
+                if ind:
+                    ctx["indikator"] = ind
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            th = db.get_thesis(a.market, a.symbol)
+            if th and isinstance(th.get("body"), dict):
+                ctx["tesis"] = th["body"]
+        except Exception:  # noqa: BLE001
+            pass
+        intel = check._safe_list(lambda a=a: db.intel_for(a.market, a.symbol, days=7), "Intel")
+        if intel:
+            ctx["intel_7_hari"] = thesis.intel_brief(intel, 6)
+        cats = check._safe_list(lambda a=a: db.catalysts_between(today, today + timedelta(days=30), keys={a.key}), "Katalis")
+        if cats:
+            ctx["katalis_30_hari"] = thesis.catalyst_brief(cats[:6])
+        try:
+            wv = stocks.whale_view(a.market, a.symbol, save=False)
+            if wv is not None and wv.data:
+                ctx["whale"] = wv.data
+        except Exception:  # noqa: BLE001
+            pass
+        aset_ctx.append(ctx)
+
+    positions = check._safe_list(db.user_positions, "Posisi pengguna")
+    held_syms = sorted({f"{p['symbol']} ({p['market']})" for p in positions})
+    payload = {"pertanyaan": q, "aset_terkait": aset_ctx, "posisi_dipegang": held_syms}
+    head = f"<b>💬 /tanya</b> · {esc(q[:140])}"
+    try:
+        res = _ask_qa(payload)
+    except budget.BudgetExhausted:
+        return f"{head}\n\n{check.QUOTA_TEXT}"
+    except LLMUnavailable as e:
+        return f"{head}\n\nAnalisis AI tidak tersedia saat ini: {esc(e)}"
+
+    lines = [head, "", esc(_sanitize_no_levels(res.jawaban))]
+    for p in res.poin[:3]:
+        clean = _sanitize_no_levels(_clean(p))
+        if clean:
+            lines.append(f"• {esc(clean)}")
+    if res.risiko:
+        risks = [_sanitize_no_levels(_clean(r)) for r in res.risiko[:2] if r.strip()]
+        if risks:
+            lines.append(f"⚠️ Risiko: {esc('; '.join(risks))}")
+    lines += ["", "<i>Jawaban berbasis data tersimpan tim AI. Untuk zona masuk, TP, SL, dan porsi modal gunakan /cek KODE.</i>"]
+    return "\n".join(lines)
+
+
+BUILDERS = {
+    "whale": _whale, "berita": _news, "whitepaper": _whitepaper, "bandingkan": _compare,
+    "portofolio": _portfolio, "tanya": _tanya,
+}
 
 
 def build_task(mode: str, symbol: str, market: str | None = None) -> str:

@@ -300,7 +300,9 @@ def _run_intel(now: datetime, *, dry_run: bool) -> IntelRunResult:
     rec_fn = getattr(db, "record_sentiment_alert", None)
     sent_up = _safe(lambda: sentiment_alert.run(now, pool, by_key, get=db.get_setting, set_=db.set_setting,
                                                 send=telegram.send, fetch=prices.fetch_daily, dry_run=dry_run,
-                                                failures=f, record=rec_fn), [], "Alert sentimen", f)
+                                                failures=f, record=rec_fn,
+                                                explain=None if dry_run else sentiment_alert.explain_ai),
+                    [], "Alert sentimen", f)
     emergency_keys: set[tuple[str, str]] = set()
     for _, keys, _, _ in pending:
         for k in keys:

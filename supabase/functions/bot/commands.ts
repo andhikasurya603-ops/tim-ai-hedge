@@ -17,7 +17,7 @@ export type Command =
   | { cmd: "bantuan" };
 
 /** Perintah ringan yang dijalankan workflow `cek` dengan input `mode`. */
-export type TaskMode = "whale" | "berita" | "whitepaper" | "bandingkan";
+export type TaskMode = "whale" | "berita" | "whitepaper" | "bandingkan" | "portofolio" | "tanya";
 
 export type ParseError = { error: string; usage: string };
 
@@ -30,11 +30,13 @@ export const USAGE: Record<string, string> = {
   pantau: "/pantau  ·  /pantau BBCA  ·  /pantau hapus BBCA",
   cek: "/cek BBCA  ·  /cek NVDA  ·  /cek SOL crypto",
   posisi: "/posisi",
+  portofolio: "/portofolio",
   tesis: "/tesis BBCA  ·  /tesis SOL crypto",
   whale: "/whale BBCA  ·  /whale BTC crypto",
   berita: "/berita BBCA  ·  /berita NVDA",
   whitepaper: "/whitepaper SOL",
   bandingkan: "/bandingkan BBCA BBRI  ·  /bandingkan BTC ETH crypto",
+  tanya: "/tanya kenapa BBCA turun minggu ini?",
   biaya: "/biaya",
 };
 
@@ -48,11 +50,13 @@ export const HELP = [
   `• ${USAGE.batal}: hapus posisi terakhir yang salah catat`,
   `• ${USAGE.pantau}: kelola watchlist pantauan pribadi`,
   `• ${USAGE.posisi}: daftar posisi terbuka`,
+  `• ${USAGE.portofolio}: tinjauan AI atas portofolio nyatamu`,
   `• ${USAGE.tesis}: tesis terbaru satu aset`,
   `• ${USAGE.whale}: jejak pemain besar + bacaan tim AI`,
   `• ${USAGE.berita}: berita, keterbukaan informasi, katalis + bacaan tim AI`,
   `• ${USAGE.whitepaper}: tokenomics & whitepaper crypto + kesimpulan tim AI`,
   `• ${USAGE.bandingkan}: dua aset berdampingan`,
+  `• ${USAGE.tanya}: tanya bebas ke tim AI berbasis data tersimpan`,
   `• ${USAGE.biaya}: biaya DeepSeek bulan ini`,
 ].join("\n");
 
@@ -151,6 +155,13 @@ export function parseCommand(text: string): Command | ParseError {
       const syms = args.map((a) => a.toUpperCase().replace(/\.JK$/, ""));
       if (syms.length !== 2 || syms[0] === syms[1]) return err("bandingkan", "Sebutkan dua simbol berbeda.");
       return { cmd: "tugas", mode: "bandingkan", symbol: syms.join(","), market };
+    }
+    case "/portofolio":
+      return { cmd: "tugas", mode: "portofolio", symbol: "ALL", market: null };
+    case "/tanya": {
+      const q = (text ?? "").trim().replace(/^\/tanya(?:@\S+)?\s*/i, "").trim();
+      if (!q) return err("tanya", "Tulis pertanyaan setelah /tanya.");
+      return { cmd: "tugas", mode: "tanya", symbol: q.slice(0, 220), market: null };
     }
     case "/beli": {
       if (args.length < 3) return err("beli", "Format: simbol, harga, jumlah.");

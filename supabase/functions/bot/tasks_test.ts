@@ -93,3 +93,14 @@ Deno.test("/biaya lewat target dan maks", async () => {
   await handleUpdate(msg("/biaya"), x.deps);
   assert(x.sent[1].includes("berhenti"), x.sent[1]);
 });
+
+Deno.test("/portofolio dan /tanya mengirim tugas ke workflow cek", async () => {
+  const x = mk();
+  await handleUpdate(msg("/portofolio"), x.deps);
+  await handleUpdate(msg("/tanya kenapa BBCA turun minggu ini?"), x.deps);
+  assertEquals(x.dispatched, [
+    ["ALL", null, "portofolio"],
+    ["kenapa BBCA turun minggu ini?", null, "tanya"],
+  ]);
+  assert("error" in parseCommand("/tanya"));
+});

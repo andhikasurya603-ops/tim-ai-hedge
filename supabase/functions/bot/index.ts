@@ -145,6 +145,7 @@ async function resolveMarket(deps: BotDeps, symbol: string, market: string | nul
 
 const TASK_LABEL: Record<string, string> = {
   whale: "🐋 Data whale", berita: "📰 Berita", whitepaper: "📄 Tokenomics & whitepaper", bandingkan: "⚖️ Perbandingan",
+  portofolio: "📊 Tinjauan portofolio", tanya: "💬 Jawaban tim AI",
 };
 const BULAN = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
 
@@ -226,7 +227,7 @@ export async function handleUpdate(update: Row, deps: BotDeps): Promise<void> {
 
     case "tugas": {
       let market = parsed.market;
-      if (parsed.mode !== "bandingkan") {
+      if (parsed.mode !== "bandingkan" && parsed.mode !== "portofolio" && parsed.mode !== "tanya") {
         const res = await resolveMarket(deps, parsed.symbol, parsed.market, []);
         if ("ask" in res) {
           await reply(res.ask!);
@@ -235,7 +236,13 @@ export async function handleUpdate(update: Row, deps: BotDeps): Promise<void> {
         market = res.market as typeof market;
       }
       await deps.dispatchCek(parsed.symbol, market, parsed.mode);
-      const what = parsed.mode === "bandingkan" ? parsed.symbol.replace(",", " vs ") : parsed.symbol;
+      const what = parsed.mode === "bandingkan"
+        ? parsed.symbol.replace(",", " vs ")
+        : parsed.mode === "portofolio"
+        ? "posisimu"
+        : parsed.mode === "tanya"
+        ? `“${parsed.symbol.slice(0, 60)}”`
+        : parsed.symbol;
       await reply(`${TASK_LABEL[parsed.mode]} <b>${esc(what)}</b> sedang disiapkan, ±1–3 menit.`);
       return;
     }

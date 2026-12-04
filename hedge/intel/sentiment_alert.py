@@ -48,6 +48,41 @@ class Candidate:
     negatives: int = 0
 
 
+def _ask_note(payload: dict) -> str:
+    import json
+    from pydantic import BaseModel
+    from hedge.agents import budget, roles
+    from hedge.agents.llm import ask_json
+
+    class _Note(BaseModel):
+        catatan: str
+
+    with budget.job("intel"):
+        res = ask_json(roles.load_prompt("sentiment_note"),
+                       json.dumps(payload, ensure_ascii=False, default=str), _Note)
+    return res.catatan.strip()
+
+
+def explain_ai(asset, cand: Candidate) -> str | None:
+    """1–2 kalimat AI (Backlog #2) tentang kenapa kabar penting & risikonya. Gagal → None (alert tetap jalan)."""
+    from hedge.agents.thesis import intel_brief
+
+    payload = {
+        "simbol": asset.symbol,
+        "pasar": asset.market,
+        "nama": asset.name,
+        "skor_sentimen": round(cand.score, 2),
+        "kabar_positif": intel_brief(cand.reasons[:REASONS_MAX], REASONS_MAX),
+        "jumlah_kabar_negatif_48j": cand.negatives,
+    }
+    try:
+        note = _ask_note(payload)
+        return note[:400] if note else None
+    except Exception as e:  # noqa: BLE001
+        log.info("Penjelasan AI alert sentimen dilewati: %s", type(e).__name__)
+        return None
+
+
 def _weight(it) -> float:
     if it.kind == "rumor":
         return RUMOR_WEIGHT if (it.credibility or 0) >= RUMOR_MIN else 0.0
