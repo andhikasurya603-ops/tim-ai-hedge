@@ -155,7 +155,7 @@ Disetujui Andhika 4 Desember 2026. DeepSeek dipanggil lebih dulu; kalau gagal at
 3. Simpan di `.env` lokal: `DEEPSEEK_API_KEY=sk-...`.
 4. GitHub → *Settings → Secrets and variables → Actions*:
    - *Secrets*: `DEEPSEEK_API_KEY`.
-   - *Variables* (opsional): `DEEPSEEK_MODEL` (default `deepseek-chat`).
+   - *Variables* (opsional): `DEEPSEEK_MODEL` (default `deepseek-flash`; pilihan lain `deepseek-v4-pro`, ±4× lebih mahal).
 5. Pantau pemakaian dan saldo di dashboard DeepSeek (*Usage*).
 
 ## B. Uji asap

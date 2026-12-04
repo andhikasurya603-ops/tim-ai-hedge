@@ -122,7 +122,7 @@ def test_deepseek_default_model(deepseek, monkeypatch):
     monkeypatch.delenv("DEEPSEEK_MODEL")
     c = client([("deepseek", 200, groq_body(json.dumps({"stance": "normal", "score": 8})))])
     llm.ask_json("sys", "user", Out, client=c)
-    assert json.loads(c.requests[0].content)["model"] == llm.DEFAULT_DEEPSEEK_MODEL == "deepseek-chat"
+    assert json.loads(c.requests[0].content)["model"] == llm.DEFAULT_DEEPSEEK_MODEL == "deepseek-flash"
 
 
 def test_deepseek_down_falls_back_to_gemini(deepseek):
