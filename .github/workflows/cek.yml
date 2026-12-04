@@ -11,7 +11,7 @@ on:
         required: false
         default: ""
       mode:
-        description: "cek, whale, berita, whitepaper, bandingkan, portofolio, tanya, atau alert_explain"
+        description: "cek, whale, berita, whitepaper, bandingkan, portofolio, tanya, rapor, atau alert_explain"
         required: false
         default: "cek"
 

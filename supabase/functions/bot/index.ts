@@ -145,7 +145,7 @@ async function resolveMarket(deps: BotDeps, symbol: string, market: string | nul
 
 const TASK_LABEL: Record<string, string> = {
   whale: "🐋 Data whale", berita: "📰 Berita", whitepaper: "📄 Tokenomics & whitepaper", bandingkan: "⚖️ Perbandingan",
-  portofolio: "📊 Tinjauan portofolio", tanya: "💬 Jawaban tim AI",
+  portofolio: "📊 Tinjauan portofolio", tanya: "💬 Jawaban tim AI", rapor: "📈 Rekam jejak sistem",
 };
 const BULAN = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
 
@@ -202,6 +202,7 @@ async function menuText(db: BotDb, now: Date): Promise<string> {
     "• <code>/pantau [BBCA | hapus BBCA]</code> — kelola watchlist pribadi",
     "• <code>/tesis BBCA</code> — baca tesis terakhir yang tersimpan",
     "• <code>/biaya</code> — rincian pemakaian & batas DeepSeek bulan ini",
+    "• <code>/rapor</code> — rekam jejak sistem: menang, expectancy R, kalibrasi keyakinan, vs IHSG/S&P/BTC (±1 menit)",
     "",
     "<b>🟡 Ringan — 1 panggilan AI (±Rp50–170 · ±1–3 menit)</b>",
     "• <code>/whale BBCA</code> — jejak pemain besar + bacaan tim AI",
@@ -273,7 +274,7 @@ export async function handleUpdate(update: Row, deps: BotDeps): Promise<void> {
 
     case "tugas": {
       let market = parsed.market;
-      if (parsed.mode !== "bandingkan" && parsed.mode !== "portofolio" && parsed.mode !== "tanya") {
+      if (parsed.mode !== "bandingkan" && parsed.mode !== "portofolio" && parsed.mode !== "tanya" && parsed.mode !== "rapor") {
         const res = await resolveMarket(deps, parsed.symbol, parsed.market, []);
         if ("ask" in res) {
           await reply(res.ask!);
@@ -286,6 +287,8 @@ export async function handleUpdate(update: Row, deps: BotDeps): Promise<void> {
         ? parsed.symbol.replace(",", " vs ")
         : parsed.mode === "portofolio"
         ? "posisimu"
+        : parsed.mode === "rapor"
+        ? "sejak awal"
         : parsed.mode === "tanya"
         ? `“${parsed.symbol.slice(0, 60)}”`
         : parsed.symbol;

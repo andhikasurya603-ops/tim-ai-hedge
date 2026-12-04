@@ -105,15 +105,15 @@ def write_opinions(rec_id: str, ops: list[Opinion]) -> None:
         db.insert_opinions(rec_id, ops)
 
 
-def rec_r(rec: dict, events: list[tuple[str, float]]) -> float | None:
-    """R terealisasi rekomendasi yang selesai; None kalau tidak terisi / belum selesai."""
+def rec_r(rec: dict, events: list[tuple[str, float]], *, fee_pct: float = 0.0) -> float | None:
+    """R terealisasi rekomendasi yang selesai; None kalau tidak terisi / belum selesai. `fee_pct` = biaya pulang-pergi."""
     if rec.get("status") not in FINISHED or rec.get("fill_price") is None:
         return None
     final = [p for k, p in events if k in FINISHED]
     if not final:
         return None
     return realized_r(entry=float(rec["fill_price"]), sl=float(rec["sl"]), tp1_hit=any(k == "tp1" for k, _ in events),
-                      tp1=float(rec["tp1"]), exit_price=float(final[-1]))
+                      tp1=float(rec["tp1"]), exit_price=float(final[-1]), fee_pct=fee_pct)
 
 
 def _rate(rs: list[float]) -> float | None:

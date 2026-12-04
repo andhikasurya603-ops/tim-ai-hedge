@@ -158,6 +158,7 @@ BOT_COMMANDS: list[dict[str, str]] = [
     {"command": "cek", "description": "Analisis lengkap pro 3 tahap (±Rp150–280)"},
     {"command": "posisi", "description": "Daftar posisi terbuka & untung/rugi (Rp0)"},
     {"command": "portofolio", "description": "Tinjauan AI atas seluruh posisi nyata (±Rp50–170)"},
+    {"command": "rapor", "description": "Rekam jejak sistem: menang, expectancy R, vs indeks (Rp0)"},
     {"command": "beli", "description": "Catat beli + opsional sl/tp manual (Rp0)"},
     {"command": "jual", "description": "Catat penjualan posisi (Rp0)"},
     {"command": "sl", "description": "Ubah level stop loss posisi terbuka (Rp0)"},

@@ -15,7 +15,7 @@ import logging
 from datetime import date, datetime, timedelta, timezone
 
 from hedge import runlog
-from hedge.audit import attribution, auditor, discipline, reputation, sentiment_accuracy
+from hedge.audit import attribution, auditor, discipline, reputation, sentiment_accuracy, track_record
 from hedge.audit.auditor import AuditResult
 from hedge.backtest.report import LIMITATION
 from hedge.notify import telegram
@@ -149,6 +149,9 @@ def run_weekly(now: datetime, *, dry_run: bool = False) -> str:
     sent_rep = _safe(lambda: sentiment_accuracy.evaluate(now, dry_run=dry_run), None, "Akurasi alert sentimen",
                      failures) if hasattr(db, "recent_evaluated_sentiment_alerts") else None
     head = format_stats(perf, agents, now)
+    tr = _safe(lambda: track_record.load(now), None, "Rekam jejak", failures)
+    if tr is not None:
+        head += "\n\n" + "\n".join(track_record.format_record(tr))
     rest = format_rest(disc, audit, rep, failures, dry_run=dry_run, sent_rep=sent_rep)
     if dry_run:
         return head + ("\n\n[kurva PNG]\n\n" if png else "\n\n") + rest

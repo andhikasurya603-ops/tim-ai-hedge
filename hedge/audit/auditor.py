@@ -18,6 +18,7 @@ from hedge import rules as rules_mod
 from hedge.agents import budget
 from hedge.agents.llm import LLMUnavailable, ask_json
 from hedge.agents.roles import load_prompt
+from hedge.audit import track_record
 from hedge.audit.attribution import agent_stats, rec_r
 from hedge.audit.discipline import discipline_report
 from hedge.backtest.engine import BacktestResult, compare_results, run_backtest
@@ -117,6 +118,11 @@ def audit_week(now: datetime, *, current_result: BacktestResult | None = None) -
     if len(closed) < MIN_CLOSED:
         return AuditResult([f"Baru {len(closed)} rekomendasi selesai minggu ini (minimal {MIN_CLOSED}); "
                             "Auditor belum mengusulkan perubahan aturan."])
+    total = track_record.evidence_n()
+    if total < track_record.MIN_EVIDENCE:
+        return AuditResult([f"Rekam jejak baru {total} rekomendasi selesai sejak awal (minimal "
+                            f"{track_record.MIN_EVIDENCE}); aturan belum diubah supaya tidak menyetel diri "
+                            "mengikuti kebetulan."])
     current = rules_mod.load_rules()
     params = _merged(current)
     opinions = db.opinions_for([r["id"] for r in closed])

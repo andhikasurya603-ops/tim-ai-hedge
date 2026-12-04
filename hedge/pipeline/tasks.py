@@ -36,7 +36,7 @@ from hedge.whale import stocks
 
 log = logging.getLogger(__name__)
 
-MODES = ("whale", "berita", "whitepaper", "bandingkan", "portofolio", "tanya", "alert_explain")
+MODES = ("whale", "berita", "whitepaper", "bandingkan", "portofolio", "tanya", "alert_explain", "rapor")
 AI_NOTE = "<i>Angka dihitung kode; bacaan oleh tim AI (DeepSeek/Gemini/Groq), bukan rekomendasi beli.</i>"
 READ_PROMPT = {"whale": "read_whale", "berita": "read_news", "whitepaper": "read_project"}
 READ_LABEL = {
@@ -571,9 +571,16 @@ def _alert_explain(symbol_and_kind: str, market: str | None = None) -> str:
     return "\n".join(lines)
 
 
+def _rapor(symbol: str, market: str | None) -> str:
+    """/rapor: rekam jejak sejak awal + kalibrasi keyakinan + pembanding indeks (kode saja, Rp0)."""
+    from hedge.audit import track_record
+
+    return "\n".join(track_record.format_record(track_record.load()))
+
+
 BUILDERS = {
     "whale": _whale, "berita": _news, "whitepaper": _whitepaper, "bandingkan": _compare,
-    "portofolio": _portfolio, "tanya": _tanya, "alert_explain": _alert_explain,
+    "portofolio": _portfolio, "tanya": _tanya, "alert_explain": _alert_explain, "rapor": _rapor,
 }
 
 

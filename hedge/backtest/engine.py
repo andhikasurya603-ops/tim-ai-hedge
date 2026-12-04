@@ -333,8 +333,16 @@ def run_backtest(rules: Rules, markets: list[Market], months: int = 18, universe
 DD_TOLERANCE = 1.2
 
 
+def _halves_avg_r(res: BacktestResult, mid: str) -> tuple[float | None, float | None]:
+    """Rata-rata R transaksi yang dibuka sebelum dan sesudah tanggal `mid`."""
+    a = [t.r for t in res.trades if t.opened < mid]
+    b = [t.r for t in res.trades if t.opened >= mid]
+    return (sum(a) / len(a) if a else None, sum(b) / len(b) if b else None)
+
+
 def compare_results(current: BacktestResult, proposed: BacktestResult) -> Comparison:
-    """Lebih baik = rata-rata R per transaksi lebih tinggi DAN max drawdown ≤ 1,2× aturan sekarang."""
+    """Lebih baik = rata-rata R per transaksi lebih tinggi DAN max drawdown ≤ 1,2× aturan sekarang DAN tidak lebih
+    buruk di paruh awal maupun paruh akhir periode (cek konsistensi waktu, menahan overfitting)."""
     reasons = []
     if proposed.n_trades == 0:
         reasons.append("usulan tidak menghasilkan transaksi")
@@ -342,12 +350,21 @@ def compare_results(current: BacktestResult, proposed: BacktestResult) -> Compar
         reasons.append("rata-rata R tidak lebih baik")
     if proposed.max_drawdown > DD_TOLERANCE * current.max_drawdown + 1e-12:
         reasons.append("max drawdown lebih buruk dari 1,2× aturan sekarang")
+    days = [d for d, _ in current.equity_curve if d]
+    halves = {}
+    if days and current.trades and proposed.trades:
+        mid = days[len(days) // 2]
+        (c1, c2), (p1, p2) = _halves_avg_r(current, mid), _halves_avg_r(proposed, mid)
+        halves = {"tengah": mid, "sekarang": [c1, c2], "usulan": [p1, p2]}
+        if any(c is not None and (p is None or p < c) for c, p in ((c1, p1), (c2, p2))):
+            reasons.append("tidak konsisten: lebih buruk di salah satu paruh periode (indikasi overfitting)")
     return Comparison(better=not reasons, details={
         "sekarang": {"n": current.n_trades, "avg_r": round(current.avg_r, 4), "win_rate": round(current.win_rate, 4),
                      "max_drawdown": round(current.max_drawdown, 4)},
         "usulan": {"n": proposed.n_trades, "avg_r": round(proposed.avg_r, 4), "win_rate": round(proposed.win_rate, 4),
                    "max_drawdown": round(proposed.max_drawdown, 4)},
         "alasan_tolak": reasons,
+        "paruh_periode": halves,
         "gaya_dikecualikan": sorted(set(current.excluded_styles) | set(proposed.excluded_styles))})
 
 

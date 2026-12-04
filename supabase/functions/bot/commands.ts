@@ -18,7 +18,7 @@ export type Command =
   | { cmd: "bantuan" };
 
 /** Perintah ringan yang dijalankan workflow `cek` dengan input `mode`. */
-export type TaskMode = "whale" | "berita" | "whitepaper" | "bandingkan" | "portofolio" | "tanya";
+export type TaskMode = "whale" | "berita" | "whitepaper" | "bandingkan" | "portofolio" | "tanya" | "rapor";
 
 export type ParseError = { error: string; usage: string };
 
@@ -32,6 +32,7 @@ export const USAGE: Record<string, string> = {
   cek: "/cek BBCA  ·  /cek NVDA  ·  /cek SOL crypto",
   posisi: "/posisi",
   portofolio: "/portofolio",
+  rapor: "/rapor",
   tesis: "/tesis BBCA  ·  /tesis SOL crypto",
   whale: "/whale BBCA  ·  /whale BTC crypto",
   berita: "/berita BBCA  ·  /berita NVDA",
@@ -54,6 +55,7 @@ export const HELP = [
   `• ${USAGE.pantau}: kelola watchlist pantauan pribadi`,
   `• ${USAGE.posisi}: daftar posisi terbuka`,
   `• ${USAGE.portofolio}: tinjauan AI atas portofolio nyatamu`,
+  `• ${USAGE.rapor}: rekam jejak sistem (menang, expectancy R, kalibrasi keyakinan, vs indeks)`,
   `• ${USAGE.tesis}: tesis terbaru satu aset`,
   `• ${USAGE.whale}: jejak pemain besar + bacaan tim AI`,
   `• ${USAGE.berita}: berita, keterbukaan informasi, katalis + bacaan tim AI`,
@@ -164,6 +166,8 @@ export function parseCommand(text: string): Command | ParseError {
     }
     case "/portofolio":
       return { cmd: "tugas", mode: "portofolio", symbol: "ALL", market: null };
+    case "/rapor":
+      return { cmd: "tugas", mode: "rapor", symbol: "ALL", market: null };
     case "/tanya": {
       const q = (text ?? "").trim().replace(/^\/tanya(?:@\S+)?\s*/i, "").trim();
       if (!q) return err("tanya", "Tulis pertanyaan setelah /tanya.");

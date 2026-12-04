@@ -48,9 +48,10 @@ class FakeDb:
 def env(monkeypatch):
     calls = {"ai": 0, "sent": []}
 
-    def setup(n_closed=6, ai_out=None):
+    def setup(n_closed=6, ai_out=None, evidence=100):
         fake = FakeDb(n_closed)
         monkeypatch.setattr(auditor, "db", fake)
+        monkeypatch.setattr(auditor.track_record, "evidence_n", lambda: evidence)
         monkeypatch.setattr(auditor, "discipline_report", lambda since, now=None: Discipline(n_positions=0))
 
         def ask(system, user, schema):
