@@ -21,7 +21,7 @@ Jangan pernah menempel kunci API ke kode, commit, atau chat. Kunci hanya masuk k
 2. **Groq**: daftar di <https://console.groq.com> → *API Keys* → *Create*. Ini `GROQ_API_KEY`.
 3. Cek nama model yang masih berlaku (nama model sering berganti):
    - Gemini: <https://ai.google.dev/gemini-api/docs/models>. Default kode: `gemini-flash-latest`.
-   - Groq: <https://console.groq.com/docs/models>. Default kode: `llama-3.3-70b-versatile`.
+   - Groq: <https://console.groq.com/docs/models>. Default kode: `openai/gpt-oss-120b` (`llama-3.3-70b-versatile` sudah dicabut Groq, Desember 2026).
    Kalau berbeda, isi nama yang benar sebagai **variabel** GitHub `GEMINI_MODEL` dan `GROQ_MODEL` (langkah 4.4).
 
 ### 3. Supabase
@@ -39,7 +39,7 @@ Jangan pernah menempel kunci API ke kode, commit, atau chat. Kunci hanya masuk k
    ```
 5. Buat tabel dan jadwal monitor:
    ```
-   npx supabase db push
+   npx supabase db push --remote
    ```
 6. Simpan rahasia untuk pg_cron di **Vault** (menu *SQL Editor* di dashboard, jalankan):
    ```sql
@@ -103,7 +103,7 @@ Semua gratis, tanpa kartu. Tambahkan sebagai **GitHub Secrets** (A.4.3).
    4. GitHub Secret `IDX_RELAY_URLS` = daftar URL relai dipisah koma, mis. `https://<ref>.supabase.co/functions/v1/idx-relay,https://nama.akun.workers.dev`.
 5. Terapkan skema baru dan deploy ulang fungsi yang berubah:
    ```
-   npx supabase db push
+   npx supabase db push --remote
    npx supabase functions deploy bot --no-verify-jwt
    npx supabase functions deploy monitor --no-verify-jwt
    ```
@@ -121,7 +121,7 @@ Semua gratis, tanpa kartu. Tambahkan sebagai **GitHub Secrets** (A.4.3).
    Tanpa kunci ini, koin Solana tidak dipantau on-chain (diberi tahu sekali lewat Telegram).
 3. Terapkan skema dan deploy ulang fungsi:
    ```
-   npx supabase db push
+   npx supabase db push --remote
    npx supabase functions deploy monitor --no-verify-jwt
    npx supabase functions deploy bot --no-verify-jwt
    ```
@@ -247,6 +247,9 @@ Sesuai aturan proyek, sumber yang berubah/mati diganti alternatif **gratis**:
 - **Media**: RSS Bisnis.com (403) dan Kontan (tidak terjangkau) tidak dipakai. Subreddit Indonesia `r/finansial` belum terverifikasi; kalau 404, sumber itu dilewati dengan peringatan di log.
 - **13F**: hanya dicatat bahwa manajer besar (`data/sec_13f_managers.csv`) menyerahkan 13F; isi kepemilikan per saham belum diurai. Persentase kepemilikan KSEI juga belum diurai.
 - **Arus asing BEI** (dicek 4 Desember 2026): `https://www.idx.co.id/primary/TradingSummary/GetStockSummary?date=YYYYMMDD` (gratis, tanpa kunci; lewat relai yang sama dengan keterbukaan informasi). Kolom `ForeignBuy`/`ForeignSell` dalam **lembar**; nilai rupiah dihitung kode = lembar × harga rata-rata hari itu (`Value`/`Volume`). Akhir pekan/libur: data kosong.
+- **Groq** (dicek 4 Desember 2026): model `llama-3.3-70b-versatile` sudah tidak tersedia. Diganti `openai/gpt-oss-120b` (gratis, mendukung mode JSON); variabel GitHub `GROQ_MODEL` sudah diisi nilai ini.
+- **Supabase proyek baru** (dicek 4 Desember 2026): tabel di schema `public` tidak lagi otomatis bisa diakses `service_role` (gejala: `permission denied for table settings`, monitor membalas 500). Migrasi `0005_grants.sql` memberi hak hanya ke `service_role`; `anon`/`authenticated` tetap tanpa akses.
+- **Supabase CLI**: `npx supabase db push` kini menarget database lokal; untuk proyek online wajib `--remote`.
 - **GoPlus Security** (cek kesehatan koin): API publik tanpa kunci. Kalau gagal, cek kesehatan dianggap **tidak lolos** (aman).
 - **RPC publik EVM** (cadangan tanpa kunci Etherscan, dicek 4 Desember 2026): publicnode Arbitrum kini meminta token untuk `eth_getLogs`, jadi Arbitrum memakai RPC resmi gratis `arb1.arbitrum.io/rpc` (publicnode sebagai cadangan). publicnode Ethereum hanya menyimpan log ±1–2 hari terakhir: kalau job `onchain` mati lebih lama tanpa `ETHERSCAN_API_KEY`, celah itu dilewati. Daftar RPC ada di `PUBLIC_RPC` (`hedge/onchain/evm.py`); RPC di daftar dicoba berurutan.
 - **Router DEX / bot MEV**: router atau agregator DEX yang meneruskan token dari pool bisa terbaca sebagai pembeli "akumulasi berulang". Router umum (1inch, 0x, Uniswap, PancakeSwap) sudah ada di `data/dex_contracts.csv` dan diperlakukan seperti pool. Kalau sinyal seperti itu muncul berulang dari alamat kontrak lain, cek di explorer; kalau memang router/agregator/bot, tambahkan ke `data/dex_contracts.csv` (kolom `chain,address,name`). Jangan masukkan router ke `exchange_wallets.csv`: penjualan lewat router akan terbaca sebagai kiriman ke exchange.

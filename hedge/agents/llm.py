@@ -21,7 +21,7 @@ log = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
 
 DEFAULT_GEMINI_MODEL = "gemini-flash-latest"
-DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile"
+DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"  # llama-3.3-70b-versatile dicabut Groq (Des 2026)
 TIMEOUT = 90
 
 # Jumlah panggilan per provider dalam satu proses (untuk laporan kuota).
