@@ -331,3 +331,23 @@ Deno.test("posisi manual tanpa SL tetap memperbarui last_price tanpa alert", asy
   assertEquals(db.positions[0].last_price, 9650);
   assertEquals(x.sent.length, 0);
 });
+
+Deno.test("monitor memicu dispatchExplain pada alert SL dengan cooldown 30 menit", async () => {
+  const db = new FakeDb();
+  db.recs = [rec({ status: "aktif", entry_price: 9500, fill_price: 9500, sl: 9000, stop_current: 9000 })];
+  const explained: [string, string, string][] = [];
+  const x = deps(db, { "IDX:BBCA": { open: 9100, high: 9100, low: 8900, close: 8950 } }, MON_10_WIB);
+  await runMonitor({
+    ...x.d,
+    dispatchExplain: async (s, m, k) => { explained.push([s, m, k]); },
+  });
+  assertEquals(explained, [["BBCA", "IDX", "sl"]]);
+  // Panggilan kedua dalam 30 menit tidak mengulang dispatchExplain (cooldown)
+  db.recs = [rec({ id: "r2", status: "aktif", entry_price: 9500, fill_price: 9500, sl: 9000, stop_current: 9000 })];
+  await runMonitor({
+    ...x.d,
+    now: new Date(MON_10_WIB.getTime() + 10 * 60_000),
+    dispatchExplain: async (s, m, k) => { explained.push([s, m, k]); },
+  });
+  assertEquals(explained.length, 1);
+});

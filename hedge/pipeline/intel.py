@@ -226,6 +226,14 @@ def _run_intel(now: datetime, *, dry_run: bool) -> IntelRunResult:
             it.credibility = cred.credibility(cred.source_rep(r["prior"], r["hits"], r["misses"]),
                                               it.independent_sources, confirms, it.story_id in official_stories)
 
+    # 3b. baca isi PDF/lampiran keterbukaan material untuk aset pantauan/posisi/shortlist (Backlog #6)
+    if not dry_run and fresh:
+        from hedge.intel import disclosure_pdf
+
+        short_keys = {tuple(x) for x in (_safe(lambda: db.get_setting("shortlist_today"), [], "Shortlist", f) or [])
+                      if isinstance(x, (list, tuple)) and len(x) == 2}
+        _safe(lambda: disclosure_pdf.enrich(fresh, watched | short_keys), 0, "Isi PDF keterbukaan", f)
+
     # 4. simpan
     if dry_run:
         new = fresh

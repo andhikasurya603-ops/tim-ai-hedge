@@ -34,6 +34,7 @@ WIB = ZoneInfo("Asia/Jakarta")
 PROVIDERS = ("etherscan", "helius")
 NEW_LISTING_DAYS = 7
 FLASH_PER_DAY = 2
+MAX_AI_READS_PER_DAY = 5
 MAX_CONTRACT_LOOKUPS = 10  # koin tanpa data kontrak yang dicari ke CoinGecko per run
 FAIL_ALERT_EVERY = timedelta(hours=6)
 EXPLORER = {"ethereum": "https://etherscan.io", "base": "https://basescan.org", "binance-smart-chain": "https://bscscan.com",
@@ -261,10 +262,55 @@ def _intel(sym: str, s: anomaly.Signal, important: bool, now: datetime) -> Intel
                      data={"jenis": s.kind, "alamat": s.addresses[:10], "kekuatan": round(s.strength, 4), "chain": chain})
 
 
-def _maybe_flash(cands: list[tuple[str, anomaly.Signal]], smart_buyers: dict[str, bool], now: datetime) -> None:
-    """Akumulasi berulang terkuat yang juga dibeli smart money → rapat kilat (maks 2 per hari)."""
+def _ask_onchain_read(payload: dict) -> tuple[str, str]:
+    import json
+    from typing import Literal
+    from pydantic import BaseModel
+    from hedge.agents import budget, roles
+    from hedge.agents.llm import ask_json
+
+    class _OnchainOut(BaseModel):
+        pola: Literal["akumulasi", "distribusi", "transfer_biasa", "belum_jelas"]
+        ringkasan: str
+
+    with budget.job("intel"):
+        res = ask_json(roles.load_prompt("onchain_read"),
+                       json.dumps(payload, ensure_ascii=False, default=str), _OnchainOut)
+    return res.pola, res.ringkasan.strip()
+
+
+def read_anomaly_ai(sym: str, sig: anomaly.Signal, *, smart_present: bool, now: datetime) -> str | None:
+    """Backlog #5: bacaan AI pola transfer (akumulasi/distribusi/transfer biasa) untuk anomali non-kilat."""
+    today = now.astimezone(WIB).strftime("%Y-%m-%d")
+    cnt = dict(db.get_setting("onchain_ai_count") or {})
+    n = int(cnt.get("n", 0)) if cnt.get("date") == today else 0
+    if n >= MAX_AI_READS_PER_DAY:
+        return None
+    payload = {
+        "koin": sym,
+        "jenis_sinyal": TITLE.get(sig.kind, sig.kind),
+        "jaringan": sig.chain,
+        "jumlah_alamat": len(sig.addresses),
+        "kekuatan": round(sig.strength, 4),
+        "ringkasan_kode": sig.summary,
+        "ada_smart_money": smart_present,
+    }
+    try:
+        pola, ringkas = _ask_onchain_read(payload)
+    except Exception as e:  # noqa: BLE001
+        log.info("Bacaan AI on-chain dilewati: %s", type(e).__name__)
+        return None
+    db.set_setting("onchain_ai_count", {"date": today, "n": n + 1})
+    label = {"akumulasi": "akumulasi", "distribusi": "distribusi",
+             "transfer_biasa": "transfer biasa", "belum_jelas": "belum jelas"}.get(pola, pola)
+    return f"pola {label}: {ringkas}"
+
+
+def _maybe_flash(cands: list[tuple[str, anomaly.Signal]], smart_buyers: dict[str, bool], now: datetime) -> set[str]:
+    """Akumulasi berulang terkuat yang juga dibeli smart money → rapat kilat (maks 2 per hari). Kembalikan simbol ter-flash."""
+    flashed: set[str] = set()
     if db.get_setting("flash_enabled") is not True:
-        return
+        return flashed
     today = now.astimezone(WIB).strftime("%Y-%m-%d")
     cnt = dict(db.get_setting("onchain_flash") or {})
     n = int(cnt.get("n", 0)) if cnt.get("date") == today else 0
@@ -280,6 +326,8 @@ def _maybe_flash(cands: list[tuple[str, anomaly.Signal]], smart_buyers: dict[str
         n += 1
         db.set_setting("onchain_flash", {"date": today, "n": n})
         run_flash("CRYPTO", sym, "akumulasi on-chain + smart money")
+        flashed.add(sym)
+    return flashed
 
 
 def _smart_items(buys: list[tuple[str, str, list[str], float]], now: datetime,
@@ -406,6 +454,11 @@ def run_onchain(now: datetime, *, dry_run: bool = False) -> OnchainResult:
                     f.append(f"Kirim alert smart money: {type(e).__name__}")
     new = {it.hash for it in db.upsert_intel([it for _, _, it in items])} if items else set()
     fresh = [(sym, s) for sym, s, it in items if it.hash in new]
+    flashed: set[str] = set()
+    try:
+        flashed = _maybe_flash(fresh, smart, now) or set()
+    except Exception as e:  # noqa: BLE001
+        f.append(f"Rapat kilat on-chain: {type(e).__name__}")
     local_h = now.astimezone(WIB).hour
     quiet = local_h >= 22 or local_h < 6
     for sym, s, it in items:
@@ -416,15 +469,16 @@ def run_onchain(now: datetime, *, dry_run: bool = False) -> OnchainResult:
             continue  # dompet tim / whale ke exchange pada koin lain: cukup jadi intel
         if not emergency and quiet:
             continue  # sinyal non-darurat malam hari (22.00-06.00 WIB): masuk ringkasan pagi saja
+        text = format_alert(it, [sym], it.summary, emergency=emergency)
+        if sym not in flashed:
+            ai_note = read_anomaly_ai(sym, s, smart_present=bool(smart.get(sym)), now=now)
+            if ai_note:
+                text += f"\n🧠 <i>Bacaan on-chain AI ({esc(ai_note)})</i>"
         try:
-            telegram.send(format_alert(it, [sym], it.summary, emergency=emergency))
+            telegram.send(text)
             res.alerts += 1
         except Exception as e:  # noqa: BLE001
             f.append(f"Kirim alert on-chain: {type(e).__name__}")
-    try:
-        _maybe_flash(fresh, smart, now)
-    except Exception as e:  # noqa: BLE001
-        f.append(f"Rapat kilat on-chain: {type(e).__name__}")
     if f:
         _report_failures(f, now)
     return res

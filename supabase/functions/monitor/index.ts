@@ -14,6 +14,8 @@ export interface MonitorDeps {
   fetchBar(symbol: string, market: Market, since: Date): Promise<Bar | null>;
   // Alert darurat pasar (BTC jatuh, ARB) hanya jalan bila sumber harian IDX tersedia.
   fetchIdxDay?(symbol: string): Promise<IdxDay | null>;
+  // Backlog #3: pemicu penjelasan AI (workflow GitHub `cek`, mode `alert_explain`) untuk SL/TP/darurat.
+  dispatchExplain?(symbol: string, market: string, eventKind: string): Promise<void>;
 }
 
 const MARKET_NAME: Record<Market, string> = { IDX: "Saham Indo", US: "Saham US", CRYPTO: "Crypto" };
@@ -63,6 +65,25 @@ function recState(rec: Rec): RecState {
     fill_price: rec.fill_price, filled_at: rec.filled_at, last_price: rec.last_price,
     force_exit_reason: rec.force_exit_reason ?? null,
   };
+}
+
+const EXPLAIN_KINDS = new Set(["sl", "tp1", "tp2", "trailing"]);
+const EXPLAIN_COOLDOWN_MS = 30 * 60_000;
+
+async function maybeExplain(d: MonitorDeps, symbol: string, market: string, kind: string): Promise<void> {
+  if (!d.dispatchExplain) return;
+  try {
+    const raw = (await d.db.getSetting("explain_cooldown")) as Record<string, string> | null;
+    const map = raw && typeof raw === "object" ? { ...raw } : {};
+    const key = `${market}:${symbol}:${kind}`;
+    const last = map[key] ? new Date(map[key]).getTime() : 0;
+    if (d.now.getTime() - last < EXPLAIN_COOLDOWN_MS) return;
+    await d.dispatchExplain(symbol, market, kind);
+    map[key] = d.now.toISOString();
+    await d.db.setSetting("explain_cooldown", map);
+  } catch (e) {
+    console.warn("dispatchExplain gagal", symbol, (e as Error).message);
+  }
 }
 
 export async function runMonitor(d: MonitorDeps): Promise<{ errors: string[] }> {
@@ -121,7 +142,10 @@ export async function runMonitor(d: MonitorDeps): Promise<{ errors: string[] }> 
         const msg = describe(rec, ev, ns.entry_price);
         await db.insertEvent({ rec_id: rec.id, kind: ev.kind, price: ev.price, at: nowIso, message: msg });
         await simOnEvent(db, rec, ev, simPos, nowIso);
-        if (!silenced.has(rec.id)) await trySend(msg);
+        if (!silenced.has(rec.id)) {
+          await trySend(msg);
+          if (EXPLAIN_KINDS.has(ev.kind)) await maybeExplain(d, rec.symbol, rec.market, ev.kind);
+        }
       }
       if (bar) {
         for (const p of simPos.filter((x) => x.rec_id === rec.id && x.status !== "ditutup")) {
@@ -177,6 +201,7 @@ export async function runMonitor(d: MonitorDeps): Promise<{ errors: string[] }> 
             const msg = `📍 Posisimu (beli ${fmtPrice(pos.entry_price, pos.quote_ccy)}): ${describe(syntheticRec, ev, pos.entry_price)}`;
             await db.insertEvent({ position_id: pos.id, kind: ev.kind, price: ev.price, at: nowIso, message: msg });
             await trySend(msg);
+            if (EXPLAIN_KINDS.has(ev.kind)) await maybeExplain(d, pos.symbol, pos.market, ev.kind);
           }
         } else if (Object.keys(patch).length) {
           await db.updatePosition(pos.id, patch);
@@ -204,6 +229,7 @@ export async function runMonitor(d: MonitorDeps): Promise<{ errors: string[] }> 
         const msg = `📍 Posisimu (beli ${fmtPrice(pos.entry_price, rec.quote_ccy)}): ${describe(rec, ev, pos.entry_price)}`;
         await db.insertEvent({ position_id: pos.id, rec_id: rec.id, kind: ev.kind, price: ev.price, at: nowIso, message: msg });
         await trySend(msg);
+        if (EXPLAIN_KINDS.has(ev.kind)) await maybeExplain(d, pos.symbol, pos.market, ev.kind);
       }
     } catch (e) {
       errors.push(`posisi ${pos.symbol}: ${(e as Error).message}`);
@@ -215,7 +241,13 @@ export async function runMonitor(d: MonitorDeps): Promise<{ errors: string[] }> 
   if (d.fetchIdxDay) {
     const fetchIdxDay = d.fetchIdxDay;
     try {
-      errors.push(...await runMarketAlerts({ db, now, send: trySend, fetchBar: (s, m, since) => d.fetchBar(s, m, since),
+      const sendMarketAlert = async (msg: string) => {
+        await trySend(msg);
+        if (msg.startsWith("🚨 BTC turun")) await maybeExplain(d, "BTC", "CRYPTO", "btc_drop");
+        const arb = /ARB:\s*<b>([A-Z0-9._-]+)<\/b>/.exec(msg);
+        if (arb) await maybeExplain(d, arb[1], "IDX", "arb");
+      };
+      errors.push(...await runMarketAlerts({ db, now, send: sendMarketAlert, fetchBar: (s, m, since) => d.fetchBar(s, m, since),
         fetchIdxDay }, recs, positions));
     } catch (e) {
       errors.push(`alert darurat pasar: ${(e as Error).message}`);
@@ -361,9 +393,26 @@ if (import.meta.main) {
     const { sendTelegram } = await import("../_shared/telegram.ts");
     const db = await createSupabaseDb();
     const now = new Date();
+    const dispatchExplain = async (symbol: string, market: string, kind: string): Promise<void> => {
+      const repo = Deno.env.get("GITHUB_REPO");
+      const token = Deno.env.get("GITHUB_TOKEN");
+      if (!repo || !token) return;
+      const r = await fetch(`https://api.github.com/repos/${repo}/actions/workflows/cek.yml/dispatches`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "User-Agent": "tim-ai-hedge-monitor" },
+        body: JSON.stringify({
+          ref: Deno.env.get("GITHUB_REF") ?? "main",
+          inputs: { symbol: `${symbol}|${kind}`, market, mode: "alert_explain" },
+        }),
+      });
+      await r.body?.cancel();
+      if (r.status !== 204) throw new Error(`GitHub dispatch explain gagal: HTTP ${r.status}`);
+    };
     try {
-      const { errors } = await runMonitor({ db, now, send: (t) => sendTelegram(t), fetchBar: (s, m, since) => fetchBar(s, m, since),
-        fetchIdxDay: (s) => fetchIdxDay(s) });
+      const { errors } = await runMonitor({
+        db, now, send: (t) => sendTelegram(t), fetchBar: (s, m, since) => fetchBar(s, m, since),
+        fetchIdxDay: (s) => fetchIdxDay(s), dispatchExplain,
+      });
       return Response.json({ ok: true, errors: errors.length });
     } catch (e) {
       const msg = (e as Error).message ?? String(e);

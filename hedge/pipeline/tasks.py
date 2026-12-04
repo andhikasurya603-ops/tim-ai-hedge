@@ -36,7 +36,7 @@ from hedge.whale import stocks
 
 log = logging.getLogger(__name__)
 
-MODES = ("whale", "berita", "whitepaper", "bandingkan", "portofolio", "tanya")
+MODES = ("whale", "berita", "whitepaper", "bandingkan", "portofolio", "tanya", "alert_explain")
 AI_NOTE = "<i>Angka dihitung kode; bacaan oleh tim AI (DeepSeek/Gemini/Groq), bukan rekomendasi beli.</i>"
 READ_PROMPT = {"whale": "read_whale", "berita": "read_news", "whitepaper": "read_project"}
 READ_LABEL = {
@@ -512,9 +512,68 @@ def _tanya(question: str, _market: str | None = None) -> str:
     return "\n".join(lines)
 
 
+class AlertExplain(BaseModel):
+    penjelasan: str
+    risiko: str = ""
+
+
+ALERT_KIND_LABEL = {
+    "sl": "Stop Loss tersentuh",
+    "tp1": "Take Profit 1 tercapai",
+    "tp2": "Take Profit 2 tercapai",
+    "trailing": "Trailing Stop tersentuh",
+    "btc_drop": "BTC turun tajam (1 jam)",
+    "arb": "Saham menyentuh batas ARB",
+}
+
+
+def _ask_alert_explain(payload: dict) -> AlertExplain:
+    with budget.job("intel"):
+        return ask_json(roles.load_prompt("alert_explain"),
+                        json.dumps(payload, ensure_ascii=False, default=str), AlertExplain)
+
+
+def _alert_explain(symbol_and_kind: str, market: str | None = None) -> str:
+    """Backlog #3: penjelasan AI singkat pasca alert harga monitor (lewat workflow `cek`)."""
+    raw = (symbol_and_kind or "").strip()
+    if "|" in raw:
+        sym, kind = raw.split("|", 1)
+    else:
+        sym, kind = raw, "sl"
+    sym = sym.strip().upper()
+    kind = kind.strip().lower()
+    mkt = (market or ("CRYPTO" if kind == "btc_drop" else "IDX")).upper()
+    now = datetime.now(timezone.utc)
+    today = now.date()
+    asset = Asset(sym, mkt, "L1")
+    intel = check._safe_list(lambda: db.intel_for(mkt, sym, days=2), "Intel")
+    intel = symbol_news.merge(intel, check._safe_list(
+        lambda: symbol_news.fetch(asset, now - timedelta(days=2)), "Berita per aset"))
+    cats = check._safe_list(lambda: db.catalysts_between(today - timedelta(days=1), today + timedelta(days=7),
+                                                         keys={(mkt, sym)}), "Katalis")
+    label = ALERT_KIND_LABEL.get(kind, kind)
+    head = f"<b>🧠 Penjelasan Alert: {esc(sym)}</b> ({esc(label)})"
+    payload = {
+        "simbol": sym, "pasar": mkt, "jenis_alert": label,
+        "berita_48_jam": thesis.intel_brief(intel, 8),
+        "katalis_dekat": thesis.catalyst_brief(cats[:6]),
+    }
+    try:
+        res = _ask_alert_explain(payload)
+    except (budget.BudgetExhausted, LLMUnavailable) as e:
+        return f"{head}\nAnalisis AI tidak tersedia saat ini ({esc(type(e).__name__)}). Cek berita: <code>/berita {esc(sym)}</code>."
+    lines = [head, esc(res.penjelasan)]
+    if res.risiko:
+        lines.append(f"⚠️ {esc(res.risiko)}")
+    if intel:
+        top = intel[:2]
+        lines.append("Sumber: " + " · ".join(fmt_link(it.source, it.source_url) for it in top))
+    return "\n".join(lines)
+
+
 BUILDERS = {
     "whale": _whale, "berita": _news, "whitepaper": _whitepaper, "bandingkan": _compare,
-    "portofolio": _portfolio, "tanya": _tanya,
+    "portofolio": _portfolio, "tanya": _tanya, "alert_explain": _alert_explain,
 }
 
 

@@ -393,6 +393,9 @@ def run_morning(now: datetime, *, dry_run: bool = False) -> str:
         telegram.send(text)
         _check_heartbeat(now, dry_run)
         _update_theses(picks_by_market, analyzed, intel_by, cats, today)
+        from hedge.intel import earnings_result
+        _safe(lambda: earnings_result.check_post_earnings(now, focus, dry_run=False), [],
+              "Hasil laporan keuangan")
     return text
 
 
