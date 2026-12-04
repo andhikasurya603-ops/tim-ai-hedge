@@ -81,6 +81,7 @@ def main() -> None:
     ap.add_argument("--dry-run", action="store_true", required=True, help="wajib: tidak kirim, tidak tulis DB")
     ap.add_argument("--cek", metavar="SIMBOL")
     ap.add_argument("--market", default=None)
+    ap.add_argument("--mode", default="cek", help="dengan --cek: cek | whale | berita | whitepaper | bandingkan")
     ap.add_argument("--phase", type=int, default=1, choices=(1, 2, 3, 4))
     a = ap.parse_args()
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
@@ -112,7 +113,11 @@ def main() -> None:
         print("\n== briefing malam ==\n" + run_night(now, dry_run=True))
         print(f"\n[panggilan AI per provider: {dict(CALLS)}]")
         return
-    if a.cek:
+    if a.cek and a.mode != "cek":
+        from hedge.pipeline.tasks import run_task
+
+        text = run_task(a.mode, a.cek, a.market, dry_run=True)
+    elif a.cek:
         text = run_check(a.cek, a.market, dry_run=True)
     else:
         text = run_morning(datetime.now(timezone.utc), dry_run=True)

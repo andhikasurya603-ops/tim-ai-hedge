@@ -1,6 +1,6 @@
 """/cek: analisis lengkap satu aset dari semua aspek yang aktif. Hasil TIDAK disimpan sebagai rekomendasi.
 
-Jalankan: python -m hedge.pipeline.check --symbol BBCA [--market IDX|US|CRYPTO] [--dry-run]
+Jalankan: python -m hedge.pipeline.check --symbol BBCA [--market IDX|US|CRYPTO] [--mode cek|whale|berita|whitepaper|bandingkan] [--dry-run]
 """
 from __future__ import annotations
 
@@ -175,7 +175,7 @@ def _sources_line(asset: Asset, *, fund: bool, tok: bool, intel: bool, ai: bool 
     if intel:
         src.append("Intel: BEI/SEC/media/komunitas (lihat tautan)")
     if ai:
-        src.append("Analisis: tim AI (Gemini/Groq)")
+        src.append("Analisis: tim AI (DeepSeek/Gemini/Groq)")
     return f"Sumber: {esc('; '.join(src))}"
 
 
@@ -217,7 +217,8 @@ def _health_section(sym: str, *, save: bool) -> list[str]:
     return health.health_lines(h)
 
 
-def build_check(symbol: str, market: str | None = None, *, save_thesis: bool = True) -> str:
+def resolve(symbol: str, market: str | None = None):
+    """(aset, candle harian) untuk simbol ini, atau teks balasan (simbol ambigu/tidak ditemukan/harga kosong)."""
     sym = symbol.strip().upper()
     if sym.endswith(".JK"):
         sym, market = sym[:-3], "IDX"
@@ -245,7 +246,15 @@ def build_check(symbol: str, market: str | None = None, *, save_thesis: bool = T
             return f"Simbol <b>{esc(sym)}</b> tidak ditemukan di saham Indo, saham US, maupun crypto."
     if df is None:
         return f"Data harga <b>{esc(sym)}</b> ({MARKET_NAME[asset.market]}) tidak tersedia saat ini. Coba lagi nanti."
+    return asset, df
 
+
+def build_check(symbol: str, market: str | None = None, *, save_thesis: bool = True) -> str:
+    r = resolve(symbol, market)
+    if isinstance(r, str):
+        return r
+    asset, df = r
+    sym = asset.symbol
     available = bool(asset.venues)
     header = (f"<b>🔎 /cek {esc(sym)}</b> · {MARKET_NAME[asset.market]} · {TIER_NAME[asset.tier]}"
               f" · beli di: {esc(', '.join(asset.venues) or 'tidak ada di aplikasimu')}")
@@ -375,16 +384,28 @@ def main() -> None:
     ap.add_argument("--symbol", required=True)
     ap.add_argument("--market", default="")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--mode", default="cek", help="cek | whale | berita | whitepaper | bandingkan")
     a = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     market = a.market.strip().upper() or None
     if market not in (None, "IDX", "US", "CRYPTO"):
         raise SystemExit(f"pasar tidak dikenal: {market}")
+    mode = (a.mode or "cek").strip().lower()
+    if mode == "cek":
+        run = run_check
+    else:
+        from hedge.pipeline import tasks
+
+        if mode not in tasks.MODES:
+            raise SystemExit(f"mode tidak dikenal: {mode!r}")
+
+        def run(symbol, market, *, dry_run=False):
+            return tasks.run_task(mode, symbol, market, dry_run=dry_run)
     if a.dry_run:
-        print(run_check(a.symbol, market, dry_run=True))
+        print(run(a.symbol, market, dry_run=True))
         return
     with runlog.guard("cek"):
-        run_check(a.symbol, market)
+        run(a.symbol, market)
 
 
 if __name__ == "__main__":

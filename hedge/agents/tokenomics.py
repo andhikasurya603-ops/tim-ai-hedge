@@ -45,6 +45,7 @@ class TokenomicsAI(BaseModel):
 class TokenomicsView(TokenomicsAI):
     data: dict = Field(default_factory=dict)
     whitepaper_used: bool = False
+    whitepaper_url: str = ""
     defillama: dict = Field(default_factory=dict)  # TVL/fee/pendapatan, selalu diambil segar (bukan dari cache AI)
 
 
@@ -277,7 +278,8 @@ def tokenomics_view(symbol: str, *, job: str, now: datetime | None = None) -> To
         payload["data_defillama"] = llama
     with budget.job(job):
         ai = ask_json(load_prompt("tokenomics"), json.dumps(payload, ensure_ascii=False, default=str), TokenomicsAI)
-    view = TokenomicsView(**ai.model_dump(), data=data, whitepaper_used=wp_ok, defillama=llama)
+    view = TokenomicsView(**ai.model_dump(), data=data, whitepaper_used=wp_ok, defillama=llama,
+                          whitepaper_url=wp_url or "")
     try:
         cache_put(symbol, view)
     except Exception as e:  # noqa: BLE001

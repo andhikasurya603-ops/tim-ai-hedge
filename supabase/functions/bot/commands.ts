@@ -8,8 +8,13 @@ export type Command =
   | { cmd: "jual"; symbol: string; price: number; qty: number | null; lots: boolean }
   | { cmd: "cek"; symbol: string; market: MarketArg | null }
   | { cmd: "tesis"; symbol: string; market: MarketArg | null }
+  | { cmd: "tugas"; mode: TaskMode; symbol: string; market: MarketArg | null }
+  | { cmd: "biaya" }
   | { cmd: "posisi" }
   | { cmd: "bantuan" };
+
+/** Perintah ringan yang dijalankan workflow `cek` dengan input `mode`. */
+export type TaskMode = "whale" | "berita" | "whitepaper" | "bandingkan";
 
 export type ParseError = { error: string; usage: string };
 
@@ -20,6 +25,11 @@ export const USAGE: Record<string, string> = {
   cek: "/cek BBCA  ·  /cek NVDA  ·  /cek SOL crypto",
   posisi: "/posisi",
   tesis: "/tesis BBCA  ·  /tesis SOL crypto",
+  whale: "/whale BBCA  ·  /whale BTC crypto",
+  berita: "/berita BBCA  ·  /berita NVDA",
+  whitepaper: "/whitepaper SOL",
+  bandingkan: "/bandingkan BBCA BBRI  ·  /bandingkan BTC ETH crypto",
+  biaya: "/biaya",
 };
 
 export const HELP = [
@@ -30,6 +40,11 @@ export const HELP = [
   `• ${USAGE.jual}: catat penjualan`,
   `• ${USAGE.posisi}: daftar posisi terbuka`,
   `• ${USAGE.tesis}: tesis terbaru satu aset`,
+  `• ${USAGE.whale}: jejak pemain besar saja (tanpa AI, gratis)`,
+  `• ${USAGE.berita}: berita, keterbukaan informasi, katalis (tanpa AI, gratis)`,
+  `• ${USAGE.whitepaper}: tokenomics & whitepaper crypto`,
+  `• ${USAGE.bandingkan}: dua aset berdampingan`,
+  `• ${USAGE.biaya}: biaya DeepSeek bulan ini`,
 ].join("\n");
 
 const MULT: [RegExp, number][] = [
@@ -106,6 +121,21 @@ export function parseCommand(text: string): Command | ParseError {
     case "/tesis": {
       if (args.length !== 1) return err("tesis", "Sebutkan satu simbol.");
       return { cmd: "tesis", symbol: args[0].toUpperCase().replace(/\.JK$/, ""), market };
+    }
+    case "/biaya":
+      return { cmd: "biaya" };
+    case "/whale":
+    case "/berita":
+    case "/whitepaper": {
+      const mode = head.slice(1) as TaskMode;
+      if (args.length !== 1) return err(mode, "Sebutkan satu simbol.");
+      if (mode === "whitepaper") market = "CRYPTO";
+      return { cmd: "tugas", mode, symbol: args[0].toUpperCase().replace(/\.JK$/, ""), market };
+    }
+    case "/bandingkan": {
+      const syms = args.map((a) => a.toUpperCase().replace(/\.JK$/, ""));
+      if (syms.length !== 2 || syms[0] === syms[1]) return err("bandingkan", "Sebutkan dua simbol berbeda.");
+      return { cmd: "tugas", mode: "bandingkan", symbol: syms.join(","), market };
     }
     case "/beli": {
       if (args.length < 3) return err("beli", "Format: simbol, harga, jumlah.");

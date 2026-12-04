@@ -24,8 +24,10 @@ export interface BotDeps {
   db: BotDb;
   chatId: string;
   send(chatId: string, text: string): Promise<void>;
-  dispatchCek(symbol: string, market: string | null): Promise<void>;
+  /** mode: "cek" (bawaan) atau perintah ringan (whale, berita, whitepaper, bandingkan). */
+  dispatchCek(symbol: string, market: string | null, mode?: string): Promise<void>;
   usdIdr(): Promise<number>;
+  now?(): Date;
   answerCallback?(callbackId: string, text: string): Promise<void>;
 }
 
@@ -110,6 +112,41 @@ async function resolveMarket(deps: BotDeps, symbol: string, market: string | nul
   return { market: null };
 }
 
+const TASK_LABEL: Record<string, string> = {
+  whale: "🐋 Data whale", berita: "📰 Berita", whitepaper: "📄 Tokenomics & whitepaper", bandingkan: "⚖️ Perbandingan",
+};
+const BULAN = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
+
+/** Jam sibuk DeepSeek: 01-04 dan 06-10 UTC, Senin-Jumat (sama dengan hedge/agents/ai_cost.py). */
+export function isPeak(d: Date): boolean {
+  const day = d.getUTCDay(), h = d.getUTCHours();
+  return day >= 1 && day <= 5 && ((h >= 1 && h < 4) || (h >= 6 && h < 10));
+}
+
+/** Balasan /biaya: taksiran biaya DeepSeek bulan ini (dicatat kode Python di settings.deepseek_spend). */
+async function costText(db: BotDb, now: Date): Promise<string> {
+  const wib = new Date(now.getTime() + 7 * 3600_000);
+  const month = `${wib.getUTCFullYear()}-${String(wib.getUTCMonth() + 1).padStart(2, "0")}`;
+  const spend = (await db.getSetting("deepseek_spend") ?? {}) as Row;
+  const cap = { target_rp: 75_000, maks_rp: 100_000, ...((await db.getSetting("deepseek_cap") ?? {}) as Row) };
+  const rp = spend.bulan === month ? Number(spend.rp ?? 0) : 0;
+  const next = BULAN[(wib.getUTCMonth() + 1) % 12];
+  const status = rp >= cap.maks_rp
+    ? `🛑 Batas tercapai: DeepSeek berhenti sampai 1 ${next}; semua analisis memakai Gemini/Groq gratis.`
+    : rp >= cap.target_rp
+    ? "Lewat target: job terjadwal memakai Gemini/Groq dulu; /cek tetap DeepSeek sampai batas maksimum."
+    : "DeepSeek dipakai lebih dulu (job intel di jam sibuk memakai Gemini/Groq dulu).";
+  const peak = isPeak(now)
+    ? "Sekarang jam sibuk DeepSeek (tarif penuh). Lebih hemat di luar 08.00–11.00 dan 13.00–17.00 WIB."
+    : "Sekarang di luar jam sibuk DeepSeek (tarif separuh).";
+  return [
+    `<b>💸 Biaya DeepSeek</b> · ${BULAN[wib.getUTCMonth()]} ${wib.getUTCFullYear()}`,
+    `Terpakai: ${fmtIdr(rp)} (target ${fmtIdr(cap.target_rp)}, maks ${fmtIdr(cap.maks_rp)})`,
+    status, peak,
+    "<i>Taksiran kode dari jumlah token; tagihan resmi ada di dashboard DeepSeek.</i>",
+  ].join("\n");
+}
+
 export async function handleUpdate(update: Row, deps: BotDeps): Promise<void> {
   if (update?.callback_query) {
     await handleCallback(update.callback_query, deps);
@@ -155,6 +192,26 @@ export async function handleUpdate(update: Row, deps: BotDeps): Promise<void> {
       await reply(`Tim sedang menganalisis <b>${esc(parsed.symbol)}</b>, ±2–5 menit.`);
       return;
     }
+
+    case "tugas": {
+      let market = parsed.market;
+      if (parsed.mode !== "bandingkan") {
+        const res = await resolveMarket(deps, parsed.symbol, parsed.market, []);
+        if ("ask" in res) {
+          await reply(res.ask!);
+          return;
+        }
+        market = res.market as typeof market;
+      }
+      await deps.dispatchCek(parsed.symbol, market, parsed.mode);
+      const what = parsed.mode === "bandingkan" ? parsed.symbol.replace(",", " vs ") : parsed.symbol;
+      await reply(`${TASK_LABEL[parsed.mode]} <b>${esc(what)}</b> sedang disiapkan, ±1–3 menit.`);
+      return;
+    }
+
+    case "biaya":
+      await reply(await costText(db, deps.now ? deps.now() : new Date()));
+      return;
 
     case "tesis": {
       const all = (await db.thesesBySymbol(parsed.symbol))
@@ -321,14 +378,14 @@ async function createBotDb(): Promise<BotDb> {
   };
 }
 
-async function dispatchCek(symbol: string, market: string | null): Promise<void> {
+async function dispatchCek(symbol: string, market: string | null, mode = "cek"): Promise<void> {
   const repo = Deno.env.get("GITHUB_REPO"); // "pemilik/nama-repo"
   const token = Deno.env.get("GITHUB_TOKEN");
   if (!repo || !token) throw new Error("GITHUB_REPO/GITHUB_TOKEN belum di-set");
   const r = await fetch(`https://api.github.com/repos/${repo}/actions/workflows/cek.yml/dispatches`, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "User-Agent": "tim-ai-hedge-bot" },
-    body: JSON.stringify({ ref: Deno.env.get("GITHUB_REF") ?? "main", inputs: { symbol, market: market ?? "" } }),
+    body: JSON.stringify({ ref: Deno.env.get("GITHUB_REF") ?? "main", inputs: { symbol, market: market ?? "", mode } }),
   });
   if (r.status !== 204) throw new Error(`GitHub dispatch gagal: HTTP ${r.status}`);
 }

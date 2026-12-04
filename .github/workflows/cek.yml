@@ -10,9 +10,13 @@ on:
         description: "Opsional: IDX, US, atau CRYPTO"
         required: false
         default: ""
+      mode:
+        description: "cek, whale, berita, whitepaper, atau bandingkan"
+        required: false
+        default: "cek"
 
 concurrency:
-  group: cek-${{ github.event.inputs.symbol }}
+  group: cek-${{ github.event.inputs.mode }}-${{ github.event.inputs.symbol }}
   cancel-in-progress: false
 
 jobs:
@@ -36,6 +40,7 @@ jobs:
       # Input lewat env (bukan disisipkan ke skrip) supaya aman dari injeksi.
       INPUT_SYMBOL: ${{ github.event.inputs.symbol }}
       INPUT_MARKET: ${{ github.event.inputs.market }}
+      INPUT_MODE: ${{ github.event.inputs.mode }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -43,7 +48,7 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: pip install .
-      - run: python -m hedge.pipeline.check --symbol "$INPUT_SYMBOL" --market "$INPUT_MARKET"
+      - run: python -m hedge.pipeline.check --symbol "$INPUT_SYMBOL" --market "$INPUT_MARKET" --mode "${INPUT_MODE:-cek}"
       - name: Kabari Telegram kalau job crash
         if: failure()
         run: |

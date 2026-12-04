@@ -1,0 +1,102 @@
+"""Perintah ringan dari bot: /whale, /berita (tanpa AI), /whitepaper (crypto), /bandingkan (satu panggilan AI)."""
+import pytest
+
+from hedge.agents import tokenomics
+from hedge.intel.normalize import IntelItem
+from hedge.pipeline import tasks
+from hedge.store import db
+from hedge.whale import stocks
+from hedge.models import Asset
+from hedge.pipeline import check
+from tests.test_check import ai  # noqa: F401  (fixture: AI, harga, DB palsu)
+
+
+@pytest.fixture(autouse=True)
+def _assets(monkeypatch):
+    """Tanpa screener Nasdaq/daftar online: aset dikenal saja."""
+    known = {"BBCA": ("IDX", "Ajaib"), "BBRI": ("IDX", "Ajaib"), "SOL": ("CRYPTO", "Tokocrypto")}
+
+    def lookup(sym):
+        m = known.get(sym)
+        return [Asset(symbol=sym, market=m[0], tier="BLUECHIP" if m[0] == "IDX" else "MAJOR", venues=[m[1]])] if m else []
+
+    monkeypatch.setattr(check, "lookup", lookup)
+
+
+def test_whale_task_lists_whale_lines_without_ai(ai, monkeypatch):
+    monkeypatch.setattr(stocks, "whale_view", lambda market, symbol, *, now=None, save=True: stocks.WhaleView(
+        market, symbol, lines=["Asing net beli: 5 hari +Rp12 M"], data={"asing_net_5h": 12e9}))
+    text = tasks.build_task("whale", "BBCA", "IDX")
+    assert text.startswith("<b>🐋 /whale BBCA</b>")
+    assert "• Asing net beli: 5 hari +Rp12 M" in text
+    assert "tanpa AI" in text
+
+
+def test_whale_task_when_no_data(ai):
+    assert "data tidak tersedia" in tasks.build_task("whale", "BBCA", "IDX")
+
+
+def test_news_task_has_news_and_catalysts(ai, monkeypatch):
+    it = IntelItem(kind="fakta_resmi", source="bei", source_url="https://www.idx.co.id/a.pdf",
+                   title="BBCA: Jadwal pembagian dividen", importance="tinggi", direction="positif")
+    monkeypatch.setattr(db, "intel_for", lambda m, s, days=7: [it])
+    monkeypatch.setattr(db, "catalysts_between", lambda d1, d2, keys=None: [
+        {"date": "2026-12-10", "market": "IDX", "symbol": "BBCA", "kind": "dividen", "title": "Cum date BBCA"}])
+    text = tasks.build_task("berita", "BBCA", "IDX")
+    assert text.startswith("<b>📰 /berita BBCA</b>")
+    assert "Jadwal pembagian dividen" in text and "Cum date BBCA" in text
+
+
+def test_whitepaper_only_for_crypto(ai):
+    assert "khusus crypto" in tasks.build_task("whitepaper", "BBCA", "IDX")
+
+
+def test_whitepaper_shows_supply_numbers_from_code(ai, monkeypatch):
+    view = tokenomics.TokenomicsView(
+        utility="Gas jaringan", supply_notes="Inflasi rendah", score=7, whitepaper_used=True,
+        whitepaper_url="https://solana.com/whitepaper.pdf",
+        data={"circulating": 500e6, "total": 600e6, "max": None, "fdv_usd": 90e9, "mcap_usd": 75e9, "fdv_mcap": 1.2})
+    monkeypatch.setattr(tokenomics, "tokenomics_view", lambda symbol, *, job, now=None: view)
+    text = tasks.build_task("whitepaper", "SOL", "CRYPTO")
+    assert text.startswith("<b>📄 /whitepaper SOL</b>")
+    assert "Suplai beredar: 500 jt dari total 600 jt (83,3%)" in text
+    assert "Kapitalisasi US$75 M · FDV US$90 M (FDV/kapitalisasi 1,2×)" in text
+    assert "Gas jaringan" in text and "solana.com/whitepaper.pdf" in text
+
+
+def test_whitepaper_ai_down_still_shows_message(ai, monkeypatch):
+    from hedge.agents.llm import LLMUnavailable
+
+    def down(symbol, *, job, now=None):
+        raise LLMUnavailable("x")
+
+    monkeypatch.setattr(tokenomics, "tokenomics_view", down)
+    assert "Analisis AI tidak tersedia" in tasks.build_task("whitepaper", "SOL", "CRYPTO")
+
+
+def test_compare_two_assets(ai, monkeypatch):
+    seen = {}
+
+    def fake(payload):
+        seen.update(payload)
+        return tasks.Comparison(pilihan="A", alasan="Tren lebih rapi", kelebihan_a=["laba stabil"],
+                                kelebihan_b=["murah"], risiko_a=["valuasi"], risiko_b=["utang"])
+
+    monkeypatch.setattr(tasks, "_ask_compare", fake)
+    text = tasks.build_task("bandingkan", "BBCA,BBRI", "IDX")
+    assert text.startswith("<b>⚖️ /bandingkan BBCA vs BBRI</b>")
+    assert "Pilihan tim: <b>BBCA</b>" in text and "Tren lebih rapi" in text
+    assert "RSI" in text and "/cek BBCA" in text
+    assert [a["symbol"] for a in seen["aset"]] == ["BBCA", "BBRI"]
+
+
+def test_compare_needs_two_different_symbols(ai):
+    assert "dua simbol berbeda" in tasks.build_task("bandingkan", "BBCA,BBCA", "IDX")
+    assert "dua simbol berbeda" in tasks.build_task("bandingkan", "BBCA", "IDX")
+
+
+def test_run_task_sends_and_rejects_unknown_mode(ai):
+    tasks.run_task("berita", "BBCA", "IDX")
+    assert ai and ai[-1].startswith("<b>📰 /berita BBCA</b>")
+    with pytest.raises(SystemExit):
+        tasks.run_task("bebas", "BBCA", "IDX")
