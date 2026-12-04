@@ -20,6 +20,8 @@ def ai(monkeypatch):
     sent = []
     monkeypatch.setattr(telegram, "send", lambda text, **k: sent.append(text))
     monkeypatch.setattr(macro, "snapshot", lambda: {"fx_to_idr": 16000.0})
+    monkeypatch.setattr(macro, "_get_cache", lambda: None)
+    monkeypatch.setattr(macro, "_set_cache", lambda v: None)
     monkeypatch.setattr(fundamentals, "metrics", lambda s, m: {"per": 12.0})
     monkeypatch.setattr(roles, "macro_view", lambda snap: roles.MacroView(stance="normal", notes="Pasar tenang"))
     monkeypatch.setattr(roles, "check_analyst", lambda m, payload: roles.CheckAnalystOut(
