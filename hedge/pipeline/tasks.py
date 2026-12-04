@@ -46,7 +46,7 @@ def _header(icon: str, cmd: str, asset) -> str:
 
 
 def _whale(symbol: str, market: str | None) -> str:
-    r = check.resolve(symbol, market)
+    r = check.resolve(symbol, market, f"/whale {symbol}")
     if isinstance(r, str):
         return r
     asset, _ = r
@@ -57,7 +57,7 @@ def _whale(symbol: str, market: str | None) -> str:
 
 
 def _news(symbol: str, market: str | None) -> str:
-    r = check.resolve(symbol, market)
+    r = check.resolve(symbol, market, f"/berita {symbol}")
     if isinstance(r, str):
         return r
     asset, _ = r
@@ -91,7 +91,7 @@ def _supply_lines(d: dict) -> list[str]:
 
 
 def _whitepaper(symbol: str, market: str | None) -> str:
-    r = check.resolve(symbol, market)
+    r = check.resolve(symbol, market, f"/whitepaper {symbol}")
     if isinstance(r, str):
         return r
     asset, _ = r
@@ -156,7 +156,7 @@ def _compare(symbols: str, market: str | None) -> str:
         return "Sebutkan dua simbol berbeda, mis. <code>/bandingkan BBCA BBRI</code>."
     got = []
     for sym in syms:
-        r = check.resolve(sym, market)
+        r = check.resolve(sym, market, f"/bandingkan {' '.join(syms)}")
         if isinstance(r, str):
             return r
         got.append(r)

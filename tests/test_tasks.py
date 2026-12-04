@@ -100,3 +100,12 @@ def test_run_task_sends_and_rejects_unknown_mode(ai):
     assert ai and ai[-1].startswith("<b>📰 /berita BBCA</b>")
     with pytest.raises(SystemExit):
         tasks.run_task("bebas", "BBCA", "IDX")
+
+
+def test_ambiguous_symbol_suggests_same_command_per_market(ai, monkeypatch):
+    monkeypatch.setattr(check, "lookup", lambda sym: [Asset(symbol=sym, market=m, tier="MAJOR", venues=["X"])
+                                                      for m in ("US", "CRYPTO")])
+    text = tasks.build_task("berita", "NVDA", None)
+    assert "<code>/berita NVDA us</code> atau <code>/berita NVDA crypto</code>" in text
+    text = tasks.build_task("bandingkan", "NVDA,AAPL", None)
+    assert "<code>/bandingkan NVDA AAPL us</code>" in text

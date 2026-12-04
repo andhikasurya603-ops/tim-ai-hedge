@@ -217,8 +217,10 @@ def _health_section(sym: str, *, save: bool) -> list[str]:
     return health.health_lines(h)
 
 
-def resolve(symbol: str, market: str | None = None):
-    """(aset, candle harian) untuk simbol ini, atau teks balasan (simbol ambigu/tidak ditemukan/harga kosong)."""
+def resolve(symbol: str, market: str | None = None, retry: str | None = None):
+    """(aset, candle harian) untuk simbol ini, atau teks balasan (simbol ambigu/tidak ditemukan/harga kosong).
+
+    `retry`: perintah yang disarankan bila simbol ambigu (bawaan `/cek SIMBOL`)."""
     sym = symbol.strip().upper()
     if sym.endswith(".JK"):
         sym, market = sym[:-3], "IDX"
@@ -228,8 +230,9 @@ def resolve(symbol: str, market: str | None = None):
             Asset(symbol=sym, market=market, tier=classify_tier(market, None, sym), venues=[])]
     if len({a.market for a in found}) > 1:
         ms = sorted({a.market for a in found}, key=["IDX", "US", "CRYPTO"].index)
-        return (f"{esc(sym)} yang mana: {' atau '.join(MARKET_LABEL[m] for m in ms)}? "
-                f"Ulangi dengan <code>/cek {esc(sym)} {MARKET_ARG[ms[-1]]}</code>.")
+        retry = esc(retry or f"/cek {sym}")
+        return (f"{esc(sym)} yang mana: {' atau '.join(MARKET_LABEL[m] for m in ms)}? Ulangi dengan "
+                + " atau ".join(f"<code>{retry} {MARKET_ARG[m]}</code>" for m in ms) + ".")
 
     df = None
     asset: Asset | None = found[0] if found else None
