@@ -14,6 +14,14 @@ def _no_indodax_network(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_symbol_news(monkeypatch):
+    """Tes tidak memanggil Google News sungguhan kecuali tes menggantinya."""
+    from hedge.intel import symbol_news
+
+    monkeypatch.setattr(symbol_news, "fetch", lambda asset, since, client=None: [])
+
+
+@pytest.fixture(autouse=True)
 def _no_gate_derivatives(monkeypatch):
     """Tes tidak memanggil Gate sungguhan untuk data derivatif kecuali tes menggantinya."""
     from hedge.data import derivatives

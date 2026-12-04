@@ -245,3 +245,21 @@ def test_crypto_mood_crash_does_not_stop_report(fake, monkeypatch):
     monkeypatch.setattr(crypto_mood, "snapshot", boom)
     text = morning.run_morning(NOW)
     assert "BBCA" in text and "Suasana pasar crypto: gagal" in text
+
+
+def test_symbol_news_reaches_ai_context(fake, monkeypatch):
+    from hedge.intel import symbol_news
+    from hedge.intel.normalize import IntelItem
+
+    seen = {}
+
+    def analyze(market, stance, cands, macro_notes="", **kw):
+        seen[market] = kw.get("context") or {}
+        return []
+
+    monkeypatch.setattr(roles, "analyze_market", analyze)
+    monkeypatch.setattr(symbol_news, "fetch", lambda asset, since, client=None: [
+        IntelItem(kind="berita", source="gnews_emiten", source_url=f"https://news.google.com/{asset.symbol}",
+                  title=f"{asset.symbol} dapat kontrak baru - Kontan", published_at=NOW, assets=[asset.key])])
+    morning.run_morning(NOW)
+    assert seen["IDX"]["intel"]["BBCA"][0]["judul"] == "BBCA dapat kontrak baru - Kontan"

@@ -125,3 +125,16 @@ def test_check_shows_whale_section_and_no_phase_note(ai, monkeypatch):  # noqa: 
     assert text.index("<b>Whale</b>") < text.index("Makro")
     assert techs[0]["whale"] == {"form4_90h": {"bersih_usd": 2_000_000}}
     assert "Fase 3" not in text and "mulai Fase" not in text
+
+
+def test_check_merges_symbol_news(ai, monkeypatch):  # noqa: F811
+    from hedge.intel import symbol_news
+
+    _intel(monkeypatch)
+    monkeypatch.setattr(check, "lookup", lambda s: [Asset(symbol="APT", market="CRYPTO", tier="ALT",
+                                                          venues=["Tokocrypto"])])
+    monkeypatch.setattr(symbol_news, "fetch", lambda asset, since, client=None: [
+        IntelItem(kind="berita", source="gnews_emiten", source_url="https://news.google.com/rss/articles/z",
+                  title="Aptos gandeng bank besar - Reuters", published_at=TS, assets=[asset.key])])
+    text = check.run_check("APT", dry_run=True)
+    assert "Aptos gandeng bank besar" in text

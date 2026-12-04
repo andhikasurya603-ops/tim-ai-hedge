@@ -15,7 +15,7 @@ from hedge.agents.llm import LLMUnavailable
 from hedge.analysis import crypto_mood, macro, scanner
 from hedge.audit import attribution
 from hedge.data import dexboost, prices, universe
-from hedge.intel import catalysts, rotation
+from hedge.intel import catalysts, rotation, symbol_news
 from hedge.models import Asset, Pick, Sizing
 from hedge.notify import telegram
 from hedge.report.format import MARKET_NAME, format_listing_micin, format_morning, format_whale
@@ -256,6 +256,8 @@ def run_morning(now: datetime, *, dry_run: bool = False) -> str:
                      "CRYPTO": getattr(rot, "crypto", [])}
     intel_by = {a.key: _safe(lambda a=a: db.intel_for(a.market, a.symbol, days=7), [], "Intel aset") or []
                 for a, _ in short}
+    _safe(lambda: symbol_news.enrich(intel_by, [a for a, _ in short], now - timedelta(days=7)), None,
+          "Berita per aset", failures)
     whale_by = {a.key: _safe(lambda a=a: stocks.whale_view(a.market, a.symbol, now=now, save=not dry_run), None,
                              "Whale") for a, _ in short}
 

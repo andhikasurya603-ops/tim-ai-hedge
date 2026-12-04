@@ -16,6 +16,7 @@ from hedge.agents.llm import LLMUnavailable
 from hedge.analysis import fundamentals, macro
 from hedge.data import listings, prices, universe
 from hedge.data.universe import IDX_MANUAL, IDX_VENUES, classify_tier
+from hedge.intel import symbol_news
 from hedge.models import Asset
 from hedge.notify import telegram
 from hedge.report.format import (MARKET_NAME, STYLE_NAME, TIER_NAME, esc, fmt_catalyst_line, fmt_idr, min_rr_text,
@@ -251,6 +252,8 @@ def build_check(symbol: str, market: str | None = None, *, save_thesis: bool = T
     key = (asset.market, sym)
     today = datetime.now(timezone.utc).date()
     intel = _safe_list(lambda: db.intel_for(asset.market, sym, days=7), "Intel")
+    intel = symbol_news.merge(intel, _safe_list(
+        lambda: symbol_news.fetch(asset, datetime.now(timezone.utc) - timedelta(days=7)), "Berita per aset"))
     cats = _safe_list(lambda: db.catalysts_between(today, today + timedelta(days=30), keys={key}), "Katalis")
     ctx = {}
     if intel:
