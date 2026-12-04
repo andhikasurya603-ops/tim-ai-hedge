@@ -129,3 +129,19 @@ def test_morning_listing_micin_and_whale_sections():
     full = format_morning("normal", {"IDX": [], "US": [], "CRYPTO": []}, [], 10_000_000, True,
                           listings=lst, whale=wh)
     assert full.index("Listing &amp; Micin") < full.index("Whale") < full.index("Portofolio simulasi")
+
+
+def test_send_reply_markup_on_last_chunk_only(monkeypatch):
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "T")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "42")
+    sent = []
+
+    def handler(req):
+        import json
+        sent.append(json.loads(req.content))
+        return httpx.Response(200, json={"ok": True})
+
+    kb = {"inline_keyboard": [[{"text": "Setuju", "callback_data": "rp:x:ok"}]]}
+    telegram.send("a\n" * 5000, client=httpx.Client(transport=httpx.MockTransport(handler)), reply_markup=kb)
+    assert [("reply_markup" in s) for s in sent] == [False, False, True]
+    assert sent[-1]["reply_markup"] == kb

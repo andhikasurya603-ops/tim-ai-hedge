@@ -80,3 +80,73 @@ def test_reputation_queries(conn):
     assert conn.execute("select hits, misses from source_reputation where source='kanal_x'").fetchone() == (1, 2)
     db.mark_rumor_scored(rid, "hit")
     assert db.rumors_unscored(NOW - timedelta(days=30)) == []
+
+
+def _proposal(conn, diff, days_ago=1):
+    import json
+
+    return str(conn.execute("insert into rule_proposals (params_diff, rationale, created_at) values "
+                            "(%s, 'tes', now() - %s * interval '1 day') returning id",
+                            (json.dumps(diff), days_ago)).fetchone()[0])
+
+
+def test_decide_proposal_applies_once(conn):
+    from hedge import rules
+    from hedge.store import db
+
+    conn.execute("delete from rules where version > 1; truncate rule_proposals")
+    try:
+        pid = _proposal(conn, {"SL_ATR_MULT.swing": 2.0, "MIN_RR.default": 2.5})
+        rpc = lambda ok: db.client().rpc("decide_proposal", {"p_id": pid, "p_ok": ok}).execute().data  # noqa: E731
+        assert rpc(True) == "disetujui"
+        assert rpc(True) == "sudah_diproses" and rpc(False) == "sudah_diproses"
+        rows = conn.execute("select version, created_by, params from rules order by version").fetchall()
+        assert [r[0] for r in rows] == [1, 2] and rows[1][1] == "andhika"
+        assert rows[1][2]["SL_ATR_MULT"]["swing"] == 2.0 and rows[1][2]["MIN_RR"]["default"] == 2.5
+        assert rows[1][2]["SL_ATR_MULT"]["harian"] == 1.0  # nilai lain tetap
+        st = conn.execute("select status, applied_version, decided_at is not null from rule_proposals").fetchone()
+        assert st == ("disetujui", 2, True)
+        rules.clear_cache()
+        assert rules.Rules.from_row({"version": 2, "params": rows[1][2]}).sl_atr_mult["swing"] == 2.0
+    finally:
+        conn.execute("truncate rule_proposals; delete from rules where version > 1")
+
+
+def test_decide_proposal_expired_and_rejected(conn):
+    from hedge.store import db
+
+    conn.execute("delete from rules where version > 1; truncate rule_proposals")
+    try:
+        old = _proposal(conn, {"SL_ATR_MULT.swing": 2.0}, days_ago=8)
+        no = _proposal(conn, {"SL_ATR_MULT.swing": 2.0})
+        rpc = lambda pid, ok: db.client().rpc("decide_proposal", {"p_id": pid, "p_ok": ok}).execute().data  # noqa: E731
+        assert rpc(old, True) == "sudah_diproses"
+        assert rpc(no, False) == "ditolak"
+        assert conn.execute("select count(*) from rules").fetchone()[0] == 1
+        st = dict(conn.execute("select id::text, status from rule_proposals").fetchall())
+        assert st == {old: "kedaluwarsa", no: "ditolak"}
+    finally:
+        conn.execute("truncate rule_proposals; delete from rules where version > 1")
+
+
+def test_decide_proposal_not_callable_by_anon(conn):
+    grants = conn.execute("select has_function_privilege('anon', 'public.decide_proposal(uuid, boolean)', 'execute'),"
+                          " has_function_privilege('service_role', 'public.decide_proposal(uuid, boolean)', 'execute')"
+                          ).fetchone()
+    assert grants == (False, True)
+
+
+def test_insert_and_expire_proposals(conn):
+    from hedge.store import db
+
+    conn.execute("truncate rule_proposals")
+    try:
+        old = _proposal(conn, {"MIN_RR.default": 2.5}, days_ago=9)
+        pid = db.insert_proposal({"MIN_RR.default": 3.0}, "lebih selektif", {"usulan": {"avg_r": 0.4}})
+        assert db.expire_proposals(before=NOW - timedelta(days=7)) == 1
+        st = dict(conn.execute("select id::text, status from rule_proposals").fetchall())
+        assert st == {old: "kedaluwarsa", pid: "menunggu"}
+        row = conn.execute("select params_diff, backtest from rule_proposals where id = %s", (pid,)).fetchone()
+        assert row == ({"MIN_RR.default": 3.0}, {"usulan": {"avg_r": 0.4}})
+    finally:
+        conn.execute("truncate rule_proposals")

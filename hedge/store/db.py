@@ -558,3 +558,17 @@ def mark_rumor_scored(intel_id: str, verdict: str) -> None:
     rows = client().table("intel_items").select("data").eq("id", intel_id).execute().data
     data = (rows[0].get("data") if rows else None) or {}
     client().table("intel_items").update({"data": {**data, "reputasi": verdict}}).eq("id", intel_id).execute()
+
+
+def insert_proposal(params_diff: dict, rationale: str, backtest: dict) -> str:
+    """Simpan usulan aturan berstatus `menunggu`; kembalikan id-nya."""
+    return client().table("rule_proposals").insert(
+        {"params_diff": params_diff, "rationale": rationale, "backtest": backtest}).execute().data[0]["id"]
+
+
+def expire_proposals(before: datetime) -> int:
+    """Tandai `kedaluwarsa` usulan `menunggu` yang dibuat sebelum `before`. Kembalikan jumlahnya."""
+    now = _iso(datetime.now(timezone.utc))
+    rows = (client().table("rule_proposals").update({"status": "kedaluwarsa", "decided_at": now})
+            .eq("status", "menunggu").lt("created_at", _iso(before)).execute().data)
+    return len(rows)

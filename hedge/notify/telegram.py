@@ -33,17 +33,21 @@ def split_message(text: str, limit: int = LIMIT) -> list[str]:
     return parts
 
 
-def send(text: str, client: httpx.Client | None = None, chat_id: str | None = None) -> None:
+def send(text: str, client: httpx.Client | None = None, chat_id: str | None = None,
+         reply_markup: dict | None = None) -> None:
+    """`reply_markup` (mis. inline keyboard) hanya dipasang di potongan terakhir."""
     token = os.environ["TELEGRAM_BOT_TOKEN"]
     chat = chat_id or os.environ["TELEGRAM_CHAT_ID"]
     own = client is None
     client = client or httpx.Client(timeout=30)
     try:
-        for chunk in split_message(text):
+        chunks = split_message(text)
+        for i, chunk in enumerate(chunks):
+            body = {"chat_id": chat, "text": chunk, "parse_mode": "HTML", "disable_web_page_preview": True}
+            if reply_markup is not None and i == len(chunks) - 1:
+                body["reply_markup"] = reply_markup
             for attempt in range(3):
-                r = client.post(f"https://api.telegram.org/bot{token}/sendMessage",
-                                json={"chat_id": chat, "text": chunk, "parse_mode": "HTML",
-                                      "disable_web_page_preview": True})
+                r = client.post(f"https://api.telegram.org/bot{token}/sendMessage", json=body)
                 if r.status_code == 429 and attempt < 2:
                     time.sleep(int(r.json().get("parameters", {}).get("retry_after", 3)))
                     continue

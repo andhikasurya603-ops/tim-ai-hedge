@@ -16,6 +16,8 @@ export interface BotDb {
   updatePosition(id: string, patch: Row): Promise<void>;
   micinExposure(): Promise<number>;
   thesesBySymbol(symbol: string): Promise<Row[]>;
+  /** Fungsi Postgres decide_proposal: 'disetujui' | 'ditolak' | 'sudah_diproses'. */
+  decideProposal?(id: string, ok: boolean): Promise<string>;
 }
 
 export interface BotDeps {
@@ -24,6 +26,32 @@ export interface BotDeps {
   send(chatId: string, text: string): Promise<void>;
   dispatchCek(symbol: string, market: string | null): Promise<void>;
   usdIdr(): Promise<number>;
+  answerCallback?(callbackId: string, text: string): Promise<void>;
+}
+
+const PROPOSAL_DATA = /^rp:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):(ok|no)$/;
+export const ALREADY_DONE = "Usulan ini sudah diproses atau kedaluwarsa.";
+
+/** Tombol Setuju/Tolak usulan aturan (Fase 4). Hanya pemilik; perubahan diterapkan sekali oleh decide_proposal. */
+async function handleCallback(cq: Row, deps: BotDeps): Promise<void> {
+  let answer = "";
+  try {
+    const owner = String(cq.from?.id) === String(deps.chatId) && String(cq.message?.chat?.id) === String(deps.chatId);
+    const m = PROPOSAL_DATA.exec(String(cq.data ?? ""));
+    if (!owner || !m || !deps.db.decideProposal) {
+      answer = owner ? "Tombol tidak dikenal." : "Tidak diizinkan.";
+      return;
+    }
+    const res = await deps.db.decideProposal(m[1], m[2] === "ok");
+    answer = res === "disetujui"
+      ? "✅ Usulan disetujui. Aturan versi baru berlaku untuk rekomendasi berikutnya; rekomendasi yang masih terbuka tetap memakai aturannya sendiri."
+      : res === "ditolak"
+      ? "❌ Usulan ditolak. Aturan tidak berubah."
+      : ALREADY_DONE;
+    await deps.send(deps.chatId, answer);
+  } finally {
+    if (deps.answerCallback && cq.id) await deps.answerCallback(String(cq.id), answer.slice(0, 190));
+  }
 }
 
 const MARKET_LABEL: Record<string, string> = { IDX: "saham Indo", US: "saham US", CRYPTO: "crypto" };
@@ -79,6 +107,10 @@ async function resolveMarket(deps: BotDeps, symbol: string, market: string | nul
 }
 
 export async function handleUpdate(update: Row, deps: BotDeps): Promise<void> {
+  if (update?.callback_query) {
+    await handleCallback(update.callback_query, deps);
+    return;
+  }
   const m = update?.message;
   if (!m?.text || String(m.chat?.id) !== String(deps.chatId)) return;
   const reply = (t: string) => deps.send(deps.chatId, t);
@@ -278,6 +310,7 @@ async function createBotDb(): Promise<BotDb> {
     openUserPositions: openUser,
     insertPosition: async (row) => ok(await sb.from("positions").insert(row).select("id").single()).id,
     updatePosition: async (id, patch) => void ok(await sb.from("positions").update(patch).eq("id", id)),
+    decideProposal: async (id, okv) => String(ok(await sb.rpc("decide_proposal", { p_id: id, p_ok: okv }))),
     micinExposure: async () =>
       (await openUser()).filter((p: Row) => p.tier === "MICIN")
         .reduce((a: number, p: Row) => a + p.qty_open * (p.last_price ?? p.entry_price) * (p.fx_at_entry ?? 1), 0),
@@ -306,6 +339,13 @@ if (import.meta.main) {
       send: (chat, text) => sendTelegram(text, chat),
       dispatchCek,
       usdIdr: () => usdIdr(),
+      answerCallback: async (callbackId, text) => {
+        const token = Deno.env.get("TELEGRAM_BOT_TOKEN");
+        await fetch(`https://api.telegram.org/bot${token}/answerCallbackQuery`, {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ callback_query_id: callbackId, text }),
+        });
+      },
     };
     return handleRequest(req, Deno.env.get("TELEGRAM_WEBHOOK_SECRET"), deps);
   });
