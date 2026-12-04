@@ -7,6 +7,25 @@ export const RISK_PCT: Record<Tier, number> = { L1: 0.02, MAJOR: 0.02, L2: 0.015
 export const FULL_CONVICTION = 7;
 export const MAX_POSITION_VALUE = 0.2;
 export const MICIN_MAX_EXPOSURE = 0.1;
+export const MAX_TOTAL_RISK_PCT = 0.08;
+export const DRAWDOWN_BRAKE_PCT = 0.1;
+
+export function drawdownScale(equity: number, peakEquity: number, threshold = DRAWDOWN_BRAKE_PCT): number {
+  if (peakEquity > 0 && (peakEquity - equity) / peakEquity >= threshold) return 0.5;
+  return 1;
+}
+
+export function openRiskIdr(
+  positions: { entry_price?: number | null; stop_current?: number | null; qty_open?: number | null; fx_at_entry?: number | null }[],
+): number {
+  let total = 0;
+  for (const p of positions) {
+    if (p.stop_current == null || p.entry_price == null || p.qty_open == null) continue;
+    const fx = Number(p.fx_at_entry ?? 1);
+    total += Math.max(0, (Number(p.entry_price) - Number(p.stop_current)) * Number(p.qty_open) * fx);
+  }
+  return total;
+}
 
 export interface Sizing {
   risk_pct: number;

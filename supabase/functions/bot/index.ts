@@ -1,5 +1,5 @@
 // Edge Function `bot`: webhook Telegram. Deploy dengan --no-verify-jwt; dilindungi secret_token webhook.
-import { type Market, sizePosition, type Tier } from "../_shared/sizing.ts";
+import { type Market, MAX_TOTAL_RISK_PCT, openRiskIdr, sizePosition, type Tier } from "../_shared/sizing.ts";
 import { esc, fmtIdr, fmtNum, fmtPrice } from "../_shared/telegram.ts";
 import { HELP, parseCommand } from "./commands.ts";
 
@@ -280,11 +280,17 @@ export async function handleUpdate(update: Row, deps: BotDeps): Promise<void> {
       } else {
         lines.push("Tidak ada rekomendasi terbuka untuk aset ini, jadi posisi dicatat tanpa alert.");
       }
+      const capital = Number(await db.getSetting("capital") ?? 0);
       if (tier === "MICIN") {
-        const capital = Number(await db.getSetting("capital") ?? 0);
         const total = (await db.micinExposure()) + qty * parsed.price * fx;
         if (capital > 0 && total > 0.1 * capital) {
           lines.push(`⚠️ Total paparan micin ${fmtIdr(total)} melebihi 10% modal (${fmtIdr(0.1 * capital)}).`);
+        }
+      }
+      if (capital > 0) {
+        const totalRisk = openRiskIdr(await db.openUserPositions());
+        if (totalRisk > MAX_TOTAL_RISK_PCT * capital) {
+          lines.push(`⚠️ Total risiko terbuka ke SL ${fmtIdr(totalRisk)} melebihi ${fmtNum(MAX_TOTAL_RISK_PCT * 100, 0)}% modal (${fmtIdr(MAX_TOTAL_RISK_PCT * capital)}).`);
         }
       }
       await reply(lines.join("\n"));

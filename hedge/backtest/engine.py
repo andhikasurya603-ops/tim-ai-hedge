@@ -19,11 +19,11 @@ import pandas as pd
 
 from hedge.analysis.indicators import ema
 from hedge.analysis.scanner import MAX_PER_MARKET, score
-from hedge.config import FULL_CONVICTION, MAX_PICKS_PER_MARKET, SIM_START_CAPITAL, Market
+from hedge.config import FULL_CONVICTION, MAX_PICKS_PER_MARKET, MAX_TOTAL_RISK_PCT, ROUNDTRIP_FEE_PCT, SIM_START_CAPITAL, Market
 from hedge.models import Asset
 from hedge.risk.levels import compute_levels
 from hedge.risk.lifecycle import FINAL_STATUSES, Bar, RecState, step
-from hedge.risk.sizing import size_position
+from hedge.risk.sizing import drawdown_scale, size_position
 from hedge.rules import Rules
 
 log = logging.getLogger(__name__)
@@ -83,14 +83,15 @@ class Comparison:
     details: dict
 
 
-def realized_r(*, entry: float, sl: float, tp1_hit: bool, tp1: float, exit_price: float) -> float:
-    """R terealisasi: 0,5 × R di TP1 + 0,5 × R di harga keluar sisa (tanpa TP1: seluruh posisi di harga keluar)."""
+def realized_r(*, entry: float, sl: float, tp1_hit: bool, tp1: float, exit_price: float,
+               fee_pct: float = 0.0) -> float:
+    """R terealisasi: 0,5 × R di TP1 + 0,5 × R di harga keluar sisa, dikurangi estimasi biaya transaksi (fee_pct)."""
     risk = entry - sl
     if risk <= 0:
         return 0.0
-    if tp1_hit:
-        return 0.5 * (tp1 - entry) / risk + 0.5 * (exit_price - entry) / risk
-    return (exit_price - entry) / risk
+    gross = (0.5 * (tp1 - entry) / risk + 0.5 * (exit_price - entry) / risk) if tp1_hit else (exit_price - entry) / risk
+    fee_r = (entry * fee_pct / risk) if fee_pct > 0 else 0.0
+    return gross - fee_r
 
 
 def _style(sub: pd.DataFrame) -> str:
@@ -242,6 +243,7 @@ def run_backtest(rules: Rules, markets: list[Market], months: int = 18, universe
         coverage[m]["periode"] = (f"{max(start, first):%Y-%m-%d}…{end:%Y-%m-%d}" if first is not None else "-")
 
     equity = float(start_capital)
+    peak_equity = equity
     curve: list[tuple[str, float]] = []
     open_: list[_Open] = []
     frames = {(m, a.symbol): df for m, items in by_market.items() for a, df in items}
@@ -271,9 +273,12 @@ def run_backtest(rules: Rules, markets: list[Market], months: int = 18, universe
                     exit_price = events[-1].price
                     entry = float(rec.entry_price)
                     lv = o.pick["levels"]
-                    r = realized_r(entry=entry, sl=lv[2], tp1_hit=o.tp1_hit, tp1=lv[3], exit_price=exit_price)
+                    fee = ROUNDTRIP_FEE_PCT.get(o.pick["market"], 0.0)
+                    r = realized_r(entry=entry, sl=lv[2], tp1_hit=o.tp1_hit, tp1=lv[3], exit_price=exit_price,
+                                   fee_pct=fee)
                     pnl = r * o.units * (entry - lv[2]) * o.fx
                     equity += pnl
+                    peak_equity = max(peak_equity, equity)
                     trades.append(Trade(o.pick["market"], o.pick["symbol"], o.pick["tier"], o.pick["style"],
                                         f"{o.pick['day']:%Y-%m-%d}", f"{day:%Y-%m-%d}", entry, exit_price, rec.status,
                                         round(r, 6), round(pnl, 2)))
@@ -284,18 +289,29 @@ def run_backtest(rules: Rules, markets: list[Market], months: int = 18, universe
 
         # 2. pilihan baru dari close hari ini (terisi paling cepat candle berikutnya)
         keys = {(o.pick["market"], o.pick["symbol"]) for o in open_}
+        dd_scale = drawdown_scale(equity, peak_equity)
+        open_risk = sum(max(0.0, ((o.rec.entry_price or ((o.rec.entry_low + o.rec.entry_high) / 2)) - o.rec.stop_current)
+                            * o.units * o.fx) for o in open_)
+        max_risk_room = MAX_TOTAL_RISK_PCT * equity - open_risk
         for p in day_picks(by_market, day, rules, keys):
             if p["style"] in exclude_styles:
                 continue  # mis. harian: butuh candle per jam, di candle harian TP tidak mungkin tercapai
             res.decisions.append(p)
+            if max_risk_room <= 1e-9:
+                continue
             el, eh, sl, tp1, tp2, a = p["levels"]
             fx = USD_IDR if p["market"] == "US" else 1.0
             try:
-                s = size_position(equity, p["market"], p["tier"], FULL_CONVICTION, (el + eh) / 2, sl, fx, rules)
+                s = size_position(equity, p["market"], p["tier"], FULL_CONVICTION, (el + eh) / 2, sl, fx, rules,
+                                  risk_scale=dd_scale)
             except ValueError:
                 continue
             if s.units <= 0:
                 continue
+            pick_risk = s.risk_pct * equity
+            if pick_risk > max_risk_room:
+                continue
+            max_risk_room -= pick_risk
             rec = RecState(status="menunggu", entry_low=el, entry_high=eh, sl=sl, tp1=tp1, tp2=tp2, atr=a,
                            trail_mult=rules.sl_atr_mult[p["style"]], high_since=eh, stop_current=sl, expires_at=FAR)
             exp = day + pd.Timedelta(days=INVESTASI_DAYS) if p["style"] not in EXPIRY_BARS else None

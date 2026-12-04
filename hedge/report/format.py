@@ -15,6 +15,8 @@ FLAG_TEXT = {
     "batas_posisi": "dibatasi maks 20% modal per posisi",
     "batas_micin": "⚠️ batas total micin 10% modal sudah penuh; lewati",
     "dipangkas_batas_micin": "dipangkas karena batas total micin 10% modal",
+    "batas_risiko_total": "⚠️ batas total risiko terbuka 8% modal sudah penuh; lewati",
+    "dipangkas_batas_risiko": "dipangkas karena batas total risiko terbuka 8% modal",
 }
 
 

@@ -24,7 +24,11 @@ MIN_CONVICTION = 5
 FULL_CONVICTION = 7
 MICIN_MAX_EXPOSURE = 0.10
 MAX_POSITION_VALUE = 0.20
+MAX_TOTAL_RISK_PCT = 0.08
+DRAWDOWN_BRAKE_PCT = 0.10
 SIM_START_CAPITAL = 10_000_000
+# Estimasi biaya transaksi pulang-pergi + spread realistis per pasar (dipakai di backtest & simulasi).
+ROUNDTRIP_FEE_PCT: dict[str, float] = {"IDX": 0.004, "US": 0.002, "CRYPTO": 0.006}
 
 SL_ATR_MULT: dict[str, float] = {"harian": 1.0, "swing": 1.5, "investasi": 2.5}
 # Bobot skor pemindai (dinormalkan) dan bobot kredibilitas rumor (jumlah = 1). Fase 4: nilai default tabel `rules`.

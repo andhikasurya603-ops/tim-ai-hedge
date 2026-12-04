@@ -19,7 +19,7 @@ from hedge.intel import catalysts, rotation, symbol_news
 from hedge.models import Asset, Pick, Sizing
 from hedge.notify import telegram
 from hedge.report.format import FLAG_TEXT, MARKET_NAME, format_listing_micin, format_morning, format_whale
-from hedge.risk.sizing import apply_micin_cap, size_position
+from hedge.risk.sizing import apply_micin_cap, apply_total_risk_cap, drawdown_scale, open_risk_idr, size_position
 from hedge.store import db
 from hedge.whale import stocks
 
@@ -231,7 +231,15 @@ def run_morning(now: datetime, *, dry_run: bool = False) -> str:
     notes += warnings
 
     open_keys = _safe(db.open_keys, set(), "Daftar rekomendasi terbuka", failures)
-    short = scanner.shortlist(all_assets, frames, open_keys)
+    benchmarks: dict = {}
+    if ("CRYPTO", "BTC") in frames:
+        benchmarks["CRYPTO"] = frames[("CRYPTO", "BTC")]
+    if ("US", "SPY") in frames:
+        benchmarks["US"] = frames[("US", "SPY")]
+    try:
+        short = scanner.shortlist(all_assets, frames, open_keys, benchmarks=benchmarks or None)
+    except TypeError:
+        short = scanner.shortlist(all_assets, frames, open_keys)
     if not dry_run:
         _safe(lambda: db.set_setting("shortlist_today", [[a.market, a.symbol] for a, _ in short]), None,
               "Simpan shortlist", failures)
@@ -315,6 +323,13 @@ def run_morning(now: datetime, *, dry_run: bool = False) -> str:
     # 4. porsi
     capital = float(_safe(lambda: db.get_setting("capital"), None, "Modal") or config.SIM_START_CAPITAL)
     existing_micin = float(_safe(lambda: db.micin_exposure("user"), 0.0, "Paparan micin") or 0.0)
+    sim_eq = float(_safe(db.sim_equity, config.SIM_START_CAPITAL, "Ekuitas simulasi") or 0)
+    snaps = _safe(lambda: db.equity_since(today - timedelta(days=90)), [], "Riwayat ekuitas") or []
+    peak_eq = max([sim_eq] + [float(r["sim_equity"]) for r in snaps if r.get("sim_equity") is not None])
+    dd_scale = drawdown_scale(sim_eq, peak_eq)
+    if dd_scale < 1.0:
+        notes.append("⚠️ Rem drawdown aktif (ekuitas turun ≥ 10% dari puncak): ukuran risiko dipotong setengah.")
+    existing_risk = open_risk_idr(_safe(db.user_positions, [], "Risiko posisi terbuka") or [])
     picks_by_market: dict[str, list[tuple[Pick, Sizing]]] = {}
     fx_by_key: dict[tuple[str, str], float] = {}
     for m in config.MARKETS:
@@ -324,7 +339,7 @@ def run_morning(now: datetime, *, dry_run: bool = False) -> str:
                 continue
             fx = float(fx_usd) if r.asset.quote_ccy == "USD" else 1.0
             s = size_position(capital, r.asset.market, r.asset.tier, r.conviction, r.levels.entry_mid,
-                              r.levels.sl, fx)
+                              r.levels.sl, fx, risk_scale=dd_scale)
             links = [(it.title, it.source_url) for it in thesis.top_intel(intel_by.get(r.asset.key, []))
                      if it.source_url][:3]
             pick = Pick(asset=r.asset, style=r.style, levels=r.levels, conviction=r.conviction,
@@ -335,6 +350,7 @@ def run_morning(now: datetime, *, dry_run: bool = False) -> str:
         picks_by_market[m] = rows
     flat = [x for m in config.MARKETS for x in picks_by_market[m]]
     capped = apply_micin_cap([s for _, s in flat], [p.asset.tier for p, _ in flat], capital, existing_micin)
+    capped = apply_total_risk_cap(capped, capital, existing_risk)
     it = iter(capped)
     filtered: dict[str, list[tuple[Pick, Sizing]]] = {}
     for m in config.MARKETS:
@@ -365,7 +381,6 @@ def run_morning(now: datetime, *, dry_run: bool = False) -> str:
         _safe(lambda: db.snapshot_equity(now.astimezone(WIB).date()), None, "Snapshot ekuitas", failures)
 
     # 6. laporan
-    sim_eq = float(_safe(db.sim_equity, config.SIM_START_CAPITAL, "Ekuitas simulasi") or 0)
     pick_keys = {p.asset.key for m in config.MARKETS for p, _ in picks_by_market[m]}
     report_cats = _cat_rows(cats, today, CATALYST_REPORT_DAYS, pick_keys | set(open_keys) | set(user_keys))
     micin = [p.asset.symbol for p, _ in picks_by_market.get("CRYPTO", []) if p.asset.tier == "MICIN"]
