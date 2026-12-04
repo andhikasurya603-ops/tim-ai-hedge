@@ -6,6 +6,7 @@ import { isOpen, type Market, wibDate, wibHour, wibMidnight } from "../_shared/m
 import { applyMicinCap, sizePosition } from "../_shared/sizing.ts";
 import { esc, fmtPrice } from "../_shared/telegram.ts";
 import { type IdxDay, runMarketAlerts } from "./market_alert.ts";
+import { runScheduler } from "./scheduler.ts";
 
 export interface MonitorDeps {
   db: Db;
@@ -16,6 +17,8 @@ export interface MonitorDeps {
   fetchIdxDay?(symbol: string): Promise<IdxDay | null>;
   // Backlog #3: pemicu penjelasan AI (workflow GitHub `cek`, mode `alert_explain`) untuk SL/TP/darurat.
   dispatchExplain?(symbol: string, market: string, eventKind: string): Promise<void>;
+  // Penjadwal cadangan berbasis pg_cron: memicu workflow GitHub lewat workflow_dispatch.
+  dispatchWorkflow?(workflow: string, inputs?: Record<string, string>): Promise<void>;
 }
 
 const MARKET_NAME: Record<Market, string> = { IDX: "Saham Indo", US: "Saham US", CRYPTO: "Crypto" };
@@ -254,6 +257,15 @@ export async function runMonitor(d: MonitorDeps): Promise<{ errors: string[] }> 
     }
   }
 
+  // ---------- penjadwal cadangan workflow GitHub (berbasis pg_cron tiap menit) ----------
+  if (d.dispatchWorkflow) {
+    try {
+      errors.push(...await runScheduler({ db, now, dispatchWorkflow: d.dispatchWorkflow }));
+    } catch (e) {
+      errors.push(`penjadwal workflow: ${(e as Error).message}`);
+    }
+  }
+
   // ---------- laporan pagi hilang (sekali per hari, mulai 08.00 WIB) ----------
   if (wibHour(now) >= 8) {
     const today = wibDate(now);
@@ -393,25 +405,26 @@ if (import.meta.main) {
     const { sendTelegram } = await import("../_shared/telegram.ts");
     const db = await createSupabaseDb();
     const now = new Date();
-    const dispatchExplain = async (symbol: string, market: string, kind: string): Promise<void> => {
+    const dispatchWorkflow = async (workflow: string, inputs?: Record<string, string>): Promise<void> => {
       const repo = Deno.env.get("GITHUB_REPO");
       const token = Deno.env.get("GITHUB_TOKEN");
       if (!repo || !token) return;
-      const r = await fetch(`https://api.github.com/repos/${repo}/actions/workflows/cek.yml/dispatches`, {
+      const body: Record<string, unknown> = { ref: Deno.env.get("GITHUB_REF") ?? "main" };
+      if (inputs && Object.keys(inputs).length) body.inputs = inputs;
+      const r = await fetch(`https://api.github.com/repos/${repo}/actions/workflows/${workflow}/dispatches`, {
         method: "POST",
         headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "User-Agent": "tim-ai-hedge-monitor" },
-        body: JSON.stringify({
-          ref: Deno.env.get("GITHUB_REF") ?? "main",
-          inputs: { symbol: `${symbol}|${kind}`, market, mode: "alert_explain" },
-        }),
+        body: JSON.stringify(body),
       });
       await r.body?.cancel();
-      if (r.status !== 204) throw new Error(`GitHub dispatch explain gagal: HTTP ${r.status}`);
+      if (r.status !== 204) throw new Error(`GitHub dispatch ${workflow} gagal: HTTP ${r.status}`);
     };
+    const dispatchExplain = (symbol: string, market: string, kind: string) =>
+      dispatchWorkflow("cek.yml", { symbol: `${symbol}|${kind}`, market, mode: "alert_explain" });
     try {
       const { errors } = await runMonitor({
         db, now, send: (t) => sendTelegram(t), fetchBar: (s, m, since) => fetchBar(s, m, since),
-        fetchIdxDay: (s) => fetchIdxDay(s), dispatchExplain,
+        fetchIdxDay: (s) => fetchIdxDay(s), dispatchExplain, dispatchWorkflow,
       });
       return Response.json({ ok: true, errors: errors.length });
     } catch (e) {
