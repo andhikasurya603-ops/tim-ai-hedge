@@ -75,6 +75,10 @@ def env(monkeypatch):
     sent = []
     collected = {"bei": [], "news": [], "sec": [], "ex": []}
     monkeypatch.setattr(intel, "db", db)
+    calls = []
+    monkeypatch.setattr(intel.sentiment_alert, "run", lambda now, items, by_key, **k: calls.append(
+        (sorted(i.title for i in items), sorted(by_key), k["dry_run"])) or [])
+    db.sentiment_calls = calls
     monkeypatch.setattr(intel.telegram, "send", lambda text, **k: sent.append(text))
     monkeypatch.setattr(intel.official, "collect_idx", lambda now, client=None: list(collected["bei"]))
     monkeypatch.setattr(intel.official, "sec_filings", lambda *a, **k: list(collected["sec"]))
@@ -343,3 +347,13 @@ def test_thesis_error_on_one_asset_still_updates_others_and_checks_invalidations
     with pytest.raises(RuntimeError):
         intel._thesis_work({("IDX", "BBCA"): [it], ("IDX", "TLKM"): [it]}, NOW)
     assert done == ["TLKM"] and checked == [NOW]
+
+
+def test_sentiment_alert_gets_recent_and_new_items(env):
+    db, sent, collected = env
+    db.items.append(official_item("TLKM", "kontrak besar", "https://idx.test/old"))
+    collected["bei"].append(official_item("BBCA", "laba naik", "https://idx.test/new"))
+    intel.run_intel(NOW)
+    titles, keys, dry = db.sentiment_calls[-1]
+    assert "BBCA: laba naik" in titles and "TLKM: kontrak besar" in titles
+    assert ("IDX", "BBCA") in keys and dry is False

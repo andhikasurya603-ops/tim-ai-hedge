@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 from hedge import config, runlog
 from hedge.data import prices
 from hedge.intel import credibility as cred
-from hedge.intel import importance, news, official
+from hedge.intel import importance, news, official, sentiment_alert
 from hedge.intel.normalize import IntelItem, assign_stories, match_symbols
 from hedge.intel.sources import priors
 from hedge.models import Asset
@@ -43,6 +43,7 @@ KIND_LABEL = {"fakta_resmi": "Fakta resmi", "berita": "Berita", "onchain": "On-c
 class IntelRunResult:
     new: int = 0
     alerts: int = 0
+    sentiment_alerts: int = 0
     failures: list[str] = field(default_factory=list)
     by_source: dict[str, int] = field(default_factory=dict)  # item baru per sumber (uji asap)
     save_failed: bool = False
@@ -289,6 +290,13 @@ def _run_intel(now: datetime, *, dry_run: bool) -> IntelRunResult:
                     if key in thesis_keys:
                         touched.setdefault(key, []).append(it)
         _safe(lambda: _thesis_work(touched, now), None, "Tesis", f)
+
+    # 8. alert "sentimen naik" otomatis (maks 5/hari, rumor tidak pernah cukup sendirian)
+    pool = list({i.hash: i for i in list(recent) + list(new)}.values())
+    sent_up = _safe(lambda: sentiment_alert.run(now, pool, by_key, get=db.get_setting, set_=db.set_setting,
+                                                send=telegram.send, fetch=prices.fetch_daily, dry_run=dry_run,
+                                                failures=f), [], "Alert sentimen", f)
+    res.sentiment_alerts = len(sent_up or [])
 
     if dry_run:
         for m in messages:
