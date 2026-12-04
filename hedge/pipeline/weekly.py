@@ -19,7 +19,7 @@ from hedge.audit import attribution, auditor, discipline, reputation
 from hedge.audit.auditor import AuditResult
 from hedge.backtest.report import LIMITATION
 from hedge.notify import telegram
-from hedge.report.format import MARKET_NAME, STYLE_NAME, TIER_NAME, esc, fmt_pct, fmt_signed_pct
+from hedge.report.format import MARKET_NAME, STYLE_NAME, TIER_NAME, esc, fmt_day, fmt_pct, fmt_signed_pct
 from hedge.store import db
 
 log = logging.getLogger(__name__)
@@ -51,7 +51,8 @@ def _pct(x: float | None) -> str:
 
 
 def format_stats(perf: list[attribution.PerfStat], agents: list[attribution.AgentStat], now: datetime) -> str:
-    lines = [f"📅 <b>Rapor mingguan</b> (7 hari sampai {now.date().isoformat()})"]
+    d = now.date()
+    lines = [f"📅 <b>Rapor mingguan</b> (7 hari sampai {fmt_day(d)} {d.year})"]
     if not perf:
         lines.append(EMPTY)
     else:

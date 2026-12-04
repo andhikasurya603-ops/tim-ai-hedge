@@ -263,3 +263,21 @@ def test_symbol_news_reaches_ai_context(fake, monkeypatch):
                   title=f"{asset.symbol} dapat kontrak baru - Kontan", published_at=NOW, assets=[asset.key])])
     morning.run_morning(NOW)
     assert seen["IDX"]["intel"]["BBCA"][0]["judul"] == "BBCA dapat kontrak baru - Kontan"
+
+
+def test_zero_unit_pick_not_inserted_and_noted(fake, monkeypatch):
+    fake.settings["capital"] = 100_000
+
+    def analyze(market, stance, cands, macro_notes="", **kw):
+        out = []
+        for a, _ in cands:
+            if a.symbol == "BBCA":
+                lv = Levels(entry_low=9400, entry_high=9500, sl=9000, tp1=9900, tp2=10700, rr=2.8, atr=200)
+                out.append(Analyzed(asset=a, style="swing", levels=lv, conviction=8, thesis="t", bull="b", bear="r",
+                                    tech=TechView(symbol="BBCA", style="swing", quality=8, notes=""), fund=None))
+        return out
+
+    monkeypatch.setattr(roles, "analyze_market", analyze)
+    text = morning.run_morning(NOW)
+    assert fake.inserted == []
+    assert "BBCA" in text and "dilewati" in text.lower()

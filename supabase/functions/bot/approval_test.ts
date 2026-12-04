@@ -82,3 +82,12 @@ Deno.test("usulan yang dibuat dari aturan lama dibalas aturan sudah berubah", as
   await handleUpdate(press(`rp:${ID}:ok`), x.deps);
   assertEquals(x.sent, ["Aturan sudah berubah sejak usulan ini dibuat, jadi usulan ini dibatalkan. Tunggu usulan baru dari Auditor."]);
 });
+
+Deno.test("tombol Setuju/Tolak dihapus dari pesan setelah diproses", async () => {
+  const x = mk();
+  const cleared: [string, number][] = [];
+  (x.deps as Record<string, unknown>).clearMarkup = async (c: string, mid: number) => { cleared.push([c, mid]); };
+  x.db.proposals[ID] = { status: "menunggu", created: x.db.now - DAY };
+  await handleUpdate({ callback_query: { id: "q1", from: { id: 42 }, message: { chat: { id: 42 }, message_id: 777 }, data: `rp:${ID}:ok` } }, x.deps);
+  assertEquals(cleared, [["42", 777]]);
+});

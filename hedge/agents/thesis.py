@@ -177,12 +177,14 @@ def _position_levels(p: dict) -> dict:
 
 
 def _eval_unlock(market: str, symbol: str, params: RuleParams, ctx: dict) -> tuple[bool, str]:
+    from hedge.report.format import _trim, fmt_day, fmt_num
+
     today: date = ctx["now"].date()
     lim = params.pct_circ_min if params.pct_circ_min is not None else DEFAULT_UNLOCK_PCT
     for c in db.catalysts_between(today, today + timedelta(days=UNLOCK_WINDOW_DAYS), keys={(market, symbol)}):
         pct = (c.get("data") or {}).get("pct_circ")
         if c.get("kind") == "unlock" and pct is not None and float(pct) >= lim:
-            return True, f"unlock {str(pct).replace('.', ',')}% suplai beredar pada {c['date']}"
+            return True, f"unlock {_trim(fmt_num(float(pct), 2))}% suplai beredar pada {fmt_day(str(c['date']))}"
     return False, ""
 
 

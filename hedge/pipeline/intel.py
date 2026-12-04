@@ -19,7 +19,7 @@ from hedge.intel.normalize import IntelItem, assign_stories, match_symbols
 from hedge.intel.sources import priors
 from hedge.models import Asset
 from hedge.notify import telegram
-from hedge.report.format import esc, fmt_num
+from hedge.report.format import esc, fmt_link, fmt_num
 from hedge.store import db
 
 log = logging.getLogger(__name__)
@@ -98,7 +98,7 @@ def format_alert(it: IntelItem, symbols: list[str], summary: str, emergency: boo
     parts = [head, esc(it.title)]
     if summary and summary.strip() != it.title.strip():
         parts.append(esc(summary))
-    parts.append(f'<a href="{esc(it.source_url)}">{esc(it.source)}</a>')
+    parts.append(fmt_link(it.source, it.source_url))
     return " — ".join(parts)
 
 

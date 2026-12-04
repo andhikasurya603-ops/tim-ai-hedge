@@ -5,7 +5,7 @@ export type MarketArg = "IDX" | "US" | "CRYPTO";
 export type Command =
   | { cmd: "modal"; amount: number }
   | { cmd: "beli"; symbol: string; price: number; qty: number; lots: boolean; market: MarketArg | null }
-  | { cmd: "jual"; symbol: string; price: number; qty: number | null; lots: boolean }
+  | { cmd: "jual"; symbol: string; price: number; qty: number | null; lots: boolean; market: MarketArg | null }
   | { cmd: "cek"; symbol: string; market: MarketArg | null }
   | { cmd: "tesis"; symbol: string; market: MarketArg | null }
   | { cmd: "tugas"; mode: TaskMode; symbol: string; market: MarketArg | null }
@@ -96,8 +96,14 @@ export function parseCommand(text: string): Command | ParseError {
   let args = parts.slice(1);
   const err = (key: string, error: string): ParseError => ({ error, usage: USAGE[key] ?? HELP });
 
+  // Hanya ambil kata pasar di ujung jika masih ada argumen minimal sebelum pasar (supaya `/cek AS` tidak memakan simbol AS).
+  const minBeforeMarket: Record<string, number> = {
+    "/cek": 1, "/tesis": 1, "/whale": 1, "/berita": 1, "/whitepaper": 1,
+    "/bandingkan": 2, "/beli": 3, "/jual": 2,
+  };
   let market: MarketArg | null = null;
-  if (args.length && MARKET_WORDS[args[args.length - 1].toLowerCase()]) {
+  const needBefore = minBeforeMarket[head];
+  if (needBefore !== undefined && args.length > needBefore && MARKET_WORDS[args[args.length - 1].toLowerCase()]) {
     market = MARKET_WORDS[args[args.length - 1].toLowerCase()];
     args = args.slice(0, -1);
   }
@@ -142,16 +148,18 @@ export function parseCommand(text: string): Command | ParseError {
       const price = parseNumber(args[1]);
       const q = parseQty(args.slice(2));
       if (!price || price <= 0 || !q) return err("beli", "Harga atau jumlah tidak terbaca.");
+      if (q.lots && !Number.isInteger(q.qty)) return err("beli", "Jumlah lot saham Indo harus bilangan bulat.");
       return { cmd: "beli", symbol: args[0].toUpperCase(), price, qty: q.qty, lots: q.lots, market };
     }
     case "/jual": {
       if (args.length < 2) return err("jual", "Format: simbol, harga, [jumlah].");
       const price = parseNumber(args[1]);
       if (!price || price <= 0) return err("jual", "Harga tidak terbaca.");
-      if (args.length === 2) return { cmd: "jual", symbol: args[0].toUpperCase(), price, qty: null, lots: false };
+      if (args.length === 2) return { cmd: "jual", symbol: args[0].toUpperCase(), price, qty: null, lots: false, market };
       const q = parseQty(args.slice(2));
       if (!q) return err("jual", "Jumlah tidak terbaca.");
-      return { cmd: "jual", symbol: args[0].toUpperCase(), price, qty: q.qty, lots: q.lots };
+      if (q.lots && !Number.isInteger(q.qty)) return err("jual", "Jumlah lot saham Indo harus bilangan bulat.");
+      return { cmd: "jual", symbol: args[0].toUpperCase(), price, qty: q.qty, lots: q.lots, market };
     }
     default:
       return { error: "Perintah tidak dikenal.", usage: HELP };

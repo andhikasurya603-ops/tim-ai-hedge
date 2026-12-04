@@ -18,7 +18,7 @@ from hedge.data import dexboost, prices, universe
 from hedge.intel import catalysts, rotation, symbol_news
 from hedge.models import Asset, Pick, Sizing
 from hedge.notify import telegram
-from hedge.report.format import MARKET_NAME, format_listing_micin, format_morning, format_whale
+from hedge.report.format import FLAG_TEXT, MARKET_NAME, format_listing_micin, format_morning, format_whale
 from hedge.risk.sizing import apply_micin_cap, size_position
 from hedge.store import db
 from hedge.whale import stocks
@@ -336,7 +336,18 @@ def run_morning(now: datetime, *, dry_run: bool = False) -> str:
     flat = [x for m in config.MARKETS for x in picks_by_market[m]]
     capped = apply_micin_cap([s for _, s in flat], [p.asset.tier for p, _ in flat], capital, existing_micin)
     it = iter(capped)
-    picks_by_market = {m: [(p, next(it)) for p, _ in picks_by_market[m]] for m in config.MARKETS}
+    filtered: dict[str, list[tuple[Pick, Sizing]]] = {}
+    for m in config.MARKETS:
+        kept: list[tuple[Pick, Sizing]] = []
+        for p, _ in picks_by_market[m]:
+            s = next(it)
+            if s.units <= 0:
+                reason = FLAG_TEXT.get(s.flag or "", "porsi modal 0")
+                notes.append(f"{p.asset.symbol} dilewati: {reason}")
+                continue
+            kept.append((p, s))
+        filtered[m] = kept
+    picks_by_market = filtered
 
     # 5. simpan
     if not dry_run:

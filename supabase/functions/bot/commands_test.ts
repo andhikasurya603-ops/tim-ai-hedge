@@ -22,7 +22,7 @@ Deno.test("parseCommand dasar", () => {
     { cmd: "beli", symbol: "BBCA", price: 9500, qty: 10, lots: true, market: null });
   assertEquals(parseCommand("/beli NVDA 120,5 0,25 us"),
     { cmd: "beli", symbol: "NVDA", price: 120.5, qty: 0.25, lots: false, market: "US" });
-  assertEquals(parseCommand("/jual BBCA 9.600"), { cmd: "jual", symbol: "BBCA", price: 9600, qty: null, lots: false });
+  assertEquals(parseCommand("/jual BBCA 9.600"), { cmd: "jual", symbol: "BBCA", price: 9600, qty: null, lots: false, market: null });
   assertEquals(parseCommand("/cek sol crypto"), { cmd: "cek", symbol: "SOL", market: "CRYPTO" });
   assertEquals(parseCommand("/cek@TimAiBot bbca"), { cmd: "cek", symbol: "BBCA", market: null });
   assertEquals(parseCommand("/posisi"), { cmd: "posisi" });
@@ -197,4 +197,45 @@ Deno.test("/tesis simbol di dua pasar meminta pilihan", async () => {
   assert(x.sent[0].includes("yang mana"), x.sent[0]);
   await handleUpdate(msg("/tesis SOL crypto"), x.deps);
   assert(x.sent[1].includes("b") && !x.sent[1].includes("Belum ada"), x.sent[1]);
+});
+
+Deno.test("/cek AS tidak memakan simbol AS sebagai kata pasar", () => {
+  assertEquals(parseCommand("/cek AS"), { cmd: "cek", symbol: "AS", market: null });
+  assertEquals(parseCommand("/cek AS us"), { cmd: "cek", symbol: "AS", market: "US" });
+});
+
+Deno.test("/beli lot pecahan untuk IDX ditolak", () => {
+  const r = parseCommand("/beli BBCA 9.500 1,5lot");
+  assert("error" in r);
+  assert(r.error.includes("bilangan bulat"));
+});
+
+Deno.test("/jual mendukung argumen pasar dan meminta pilihan saat ambigu", async () => {
+  assertEquals(parseCommand("/jual SOL 100 crypto"),
+    { cmd: "jual", symbol: "SOL", price: 100, qty: null, lots: false, market: "CRYPTO" });
+  const x = mk();
+  x.db.positions = [
+    { id: "u1", source: "user", symbol: "SOL", market: "US", qty: 2, qty_open: 2,
+      entry_price: 5, fx_at_entry: 16000, quote_ccy: "USD", status: "aktif", realized_pnl: 0 },
+    { id: "u2", source: "user", symbol: "SOL", market: "CRYPTO", qty: 1, qty_open: 1,
+      entry_price: 2_000_000, fx_at_entry: 1, quote_ccy: "IDR", status: "aktif", realized_pnl: 0 },
+  ];
+  await handleUpdate(msg("/jual SOL 2.500.000"), x.deps);
+  assert(x.sent[0].includes("yang mana"), x.sent[0]);
+  assertEquals(x.db.positions[0].status, "aktif");
+  assertEquals(x.db.positions[1].status, "aktif");
+  await handleUpdate(msg("/jual SOL 2.500.000 crypto"), x.deps);
+  assertEquals(x.db.positions[0].status, "aktif");
+  assertEquals(x.db.positions[1].status, "ditutup");
+});
+
+Deno.test("/tesis memakai format tanggal Indonesia", async () => {
+  const x = mk();
+  x.db.theses = [{
+    market: "IDX", symbol: "BBCA", version: 1, updated_at: "2026-12-03T02:00:00Z",
+    body: { story: "Stabil" }, invalidation: [],
+  }];
+  await handleUpdate(msg("/tesis BBCA"), x.deps);
+  assert(x.sent[0].includes("3 Des 2026"), x.sent[0]);
+  assert(!x.sent[0].includes("2026-12-03"), x.sent[0]);
 });

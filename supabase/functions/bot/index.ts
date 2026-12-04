@@ -29,6 +29,7 @@ export interface BotDeps {
   usdIdr(): Promise<number>;
   now?(): Date;
   answerCallback?(callbackId: string, text: string): Promise<void>;
+  clearMarkup?(chatId: string, messageId: number): Promise<void>;
 }
 
 const PROPOSAL_DATA = /^rp:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):(ok|no)$/;
@@ -55,6 +56,12 @@ async function handleCallback(cq: Row, deps: BotDeps): Promise<void> {
       ? RULES_CHANGED
       : ALREADY_DONE;
     await deps.send(deps.chatId, answer);
+    const mid = cq.message?.message_id;
+    if (deps.clearMarkup && typeof mid === "number") {
+      try {
+        await deps.clearMarkup(deps.chatId, mid);
+      } catch (_e) { /* abaikan bila pesan sudah terlalu lama / sudah diedit */ }
+    }
   } finally {
     if (deps.answerCallback && cq.id) await deps.answerCallback(String(cq.id), answer.slice(0, 190));
   }
@@ -79,10 +86,17 @@ const RULE_NAME: Record<string, string> = {
   harga_tutup_di_bawah: "harga tutup di bawah level", lainnya: "lainnya (dipantau manual)",
 };
 
+function fmtIsoDateId(iso: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso);
+  if (!m) return iso;
+  const mon = BULAN[Number(m[2]) - 1];
+  return mon ? `${Number(m[3])} ${mon} ${m[1]}` : iso;
+}
+
 function formatThesis(t: Row): string {
   const b = (t.body ?? {}) as Row;
   const list = (xs: unknown) => (Array.isArray(xs) ? xs : []).map((x) => `• ${esc(String(x))}`);
-  const tgl = String(t.updated_at ?? "").slice(0, 10);
+  const tgl = t.updated_at ? fmtIsoDateId(String(t.updated_at).slice(0, 10)) : "";
   const lines = [`<b>Tesis ${esc(t.symbol)}</b> (${MARKET_LABEL[t.market] ?? esc(t.market)}) · versi ${t.version}` +
     (tgl ? ` · diperbarui ${esc(tgl)}` : ""), "", esc(String(b.story ?? "-"))];
   const cat = list(b.catalysts), risk = list(b.risks);
@@ -278,12 +292,20 @@ export async function handleUpdate(update: Row, deps: BotDeps): Promise<void> {
     }
 
     case "jual": {
-      const open = (await db.openUserPositions()).filter((p) => p.symbol === parsed.symbol)
+      const allOpen = (await db.openUserPositions())
+        .filter((p) => p.symbol === parsed.symbol && (!parsed.market || p.market === parsed.market))
         .sort((a, b) => String(a.opened_at ?? "").localeCompare(String(b.opened_at ?? "")));
-      if (!open.length) {
+      if (!allOpen.length) {
         await reply(`Tidak ada posisi terbuka ${esc(parsed.symbol)}.`);
         return;
       }
+      const markets = [...new Set(allOpen.map((p) => p.market as string))];
+      if (markets.length > 1) {
+        await reply(`${esc(parsed.symbol)} yang mana: ${markets.map((m) => MARKET_LABEL[m]).join(" atau ")}? ` +
+          `Ulangi dengan menambah pasar, mis. ${markets.map((m) => `<code>/jual ${esc(parsed.symbol)} ${parsed.price} ${MARKET_ARG[m]}</code>`).join(" / ")}`);
+        return;
+      }
+      const open = allOpen;
       const market = open[0].market as string;
       const totalOpen = open.reduce((a, p) => a + Number(p.qty_open), 0);
       let remaining = parsed.qty === null ? totalOpen : (parsed.lots ? parsed.qty * 100 : parsed.qty);
@@ -405,6 +427,13 @@ if (import.meta.main) {
         await fetch(`https://api.telegram.org/bot${token}/answerCallbackQuery`, {
           method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ callback_query_id: callbackId, text }),
+        });
+      },
+      clearMarkup: async (chat, messageId) => {
+        const token = Deno.env.get("TELEGRAM_BOT_TOKEN");
+        await fetch(`https://api.telegram.org/bot${token}/editMessageReplyMarkup`, {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ chat_id: chat, message_id: messageId, reply_markup: { inline_keyboard: [] } }),
         });
       },
     };

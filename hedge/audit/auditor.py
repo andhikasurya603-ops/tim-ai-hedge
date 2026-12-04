@@ -152,7 +152,7 @@ def audit_week(now: datetime, *, current_result: BacktestResult | None = None) -
         if abs(float(cur) - float(p.proposed)) <= 1e-12:
             continue  # sama dengan aturan sekarang
         if p.param not in BACKTESTABLE:
-            findings.append(f"Usulan {p.param}: {_num(cur)} → {_num(p.proposed)} tidak bisa diuji backtest, "
+            findings.append(f"Usulan {param_label(p.param)} ({p.param}): {_num(cur)} → {_num(p.proposed)} tidak bisa diuji backtest, "
                             f"jadi tidak dikirim sebagai tombol. Alasan Auditor: {p.rationale}")
             continue
         proposals.append(RuleProposal(p.param, cur, p.proposed, p.rationale))
@@ -168,12 +168,35 @@ def _num(x: float) -> str:
     return fmt_num(x, 0 if float(x).is_integer() else 2)
 
 
+PARAM_LABEL: dict[str, str] = {
+    "SL_ATR_MULT.harian": "Pengali SL ATR (harian)",
+    "SL_ATR_MULT.swing": "Pengali SL ATR (swing)",
+    "SL_ATR_MULT.investasi": "Pengali SL ATR (investasi)",
+    "MIN_RR.default": "Rasio untung:rugi minimal",
+    "MIN_RR.MICIN": "Rasio untung:rugi minimal (micin)",
+    "SCANNER_WEIGHTS.trend": "Bobot pemindai: tren",
+    "SCANNER_WEIGHTS.momentum": "Bobot pemindai: momentum",
+    "SCANNER_WEIGHTS.volume": "Bobot pemindai: volume",
+    "SCANNER_WEIGHTS.breakout": "Bobot pemindai: breakout",
+    "HEALTH.top10_max": "Batas konsentrasi 10 holder teratas",
+    "ANOMALY.repeat_buys": "Minimal pembelian berulang on-chain",
+    "CREDIBILITY_WEIGHTS.source_rep": "Bobot kredibilitas rumor: reputasi sumber",
+    "CREDIBILITY_WEIGHTS.independent_sources": "Bobot kredibilitas rumor: sumber independen",
+    "CREDIBILITY_WEIGHTS.market_confirms": "Bobot kredibilitas rumor: konfirmasi harga",
+    "CREDIBILITY_WEIGHTS.official_followup": "Bobot kredibilitas rumor: tindak lanjut resmi",
+}
+
+
+def param_label(key: str) -> str:
+    return PARAM_LABEL.get(key, key)
+
+
 def _message(p: RuleProposal, diff: dict[str, float], comparison) -> str:
     lines = ["🛠 <b>Usulan perubahan aturan dari Auditor</b>",
-             f"{esc(p.param)}: {_num(p.current)} → {_num(diff.get(p.param, p.proposed))}"]
+             f"{esc(param_label(p.param))}: {_num(p.current)} → {_num(diff.get(p.param, p.proposed))}"]
     extra = [k for k in diff if k != p.param]
     if extra:
-        lines.append("Ikut dinormalkan: " + ", ".join(f"{esc(k)} = {_num(diff[k])}" for k in extra))
+        lines.append("Ikut dinormalkan: " + ", ".join(f"{esc(param_label(k))} = {_num(diff[k])}" for k in extra))
     if p.rationale:
         lines.append(f"Alasan: {esc(p.rationale)}")
     lines.append(format_comparison(comparison))
