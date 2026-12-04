@@ -145,3 +145,27 @@ def test_send_reply_markup_on_last_chunk_only(monkeypatch):
     telegram.send("a\n" * 5000, client=httpx.Client(transport=httpx.MockTransport(handler)), reply_markup=kb)
     assert [("reply_markup" in s) for s in sent] == [False, False, True]
     assert sent[-1]["reply_markup"] == kb
+
+
+def test_send_photo_multipart(monkeypatch):
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "T")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "42")
+    seen = {}
+
+    def handler(req):
+        seen["url"] = str(req.url)
+        seen["body"] = req.content
+        return httpx.Response(200, json={"ok": True})
+
+    telegram.send_photo(b"\x89PNGdata", "Kurva <b>12</b> minggu",
+                        client=httpx.Client(transport=httpx.MockTransport(handler)))
+    assert seen["url"].endswith("/sendPhoto")
+    assert b"\x89PNGdata" in seen["body"] and b"Kurva <b>12</b> minggu" in seen["body"] and b"42" in seen["body"]
+
+
+def test_send_photo_raises_on_error(monkeypatch):
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "T")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "42")
+    c = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(400, json={"ok": False})))
+    with pytest.raises(RuntimeError):
+        telegram.send_photo(b"x", "c", client=c)

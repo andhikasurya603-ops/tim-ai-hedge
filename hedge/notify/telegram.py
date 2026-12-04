@@ -57,3 +57,28 @@ def send(text: str, client: httpx.Client | None = None, chat_id: str | None = No
     finally:
         if own:
             client.close()
+
+
+CAPTION_LIMIT = 1024
+
+
+def send_photo(png: bytes, caption: str, client: httpx.Client | None = None, chat_id: str | None = None) -> None:
+    """Kirim gambar PNG dengan keterangan (parse_mode HTML, dipotong ke 1024 karakter)."""
+    token = os.environ["TELEGRAM_BOT_TOKEN"]
+    chat = chat_id or os.environ["TELEGRAM_CHAT_ID"]
+    own = client is None
+    client = client or httpx.Client(timeout=60)
+    try:
+        for attempt in range(3):
+            r = client.post(f"https://api.telegram.org/bot{token}/sendPhoto",
+                            data={"chat_id": chat, "caption": caption[:CAPTION_LIMIT], "parse_mode": "HTML"},
+                            files={"photo": ("kurva.png", png, "image/png")})
+            if r.status_code == 429 and attempt < 2:
+                time.sleep(int(r.json().get("parameters", {}).get("retry_after", 3)))
+                continue
+            if r.status_code != 200:
+                raise RuntimeError(f"Telegram sendPhoto gagal: HTTP {r.status_code}")
+            break
+    finally:
+        if own:
+            client.close()

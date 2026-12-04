@@ -572,3 +572,9 @@ def expire_proposals(before: datetime) -> int:
     rows = (client().table("rule_proposals").update({"status": "kedaluwarsa", "decided_at": now})
             .eq("status", "menunggu").lt("created_at", _iso(before)).execute().data)
     return len(rows)
+
+
+def equity_since(start: date) -> list[dict]:
+    """Snapshot ekuitas harian sejak `start`, urut tanggal."""
+    return (client().table("equity_snapshots").select("date,sim_equity,user_value")
+            .gte("date", start.isoformat()).order("date").execute().data)

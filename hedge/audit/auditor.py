@@ -47,6 +47,7 @@ class AuditResult:
     findings: list[str] = field(default_factory=list)
     proposals: list[RuleProposal] = field(default_factory=list)
     rules_version: int | None = None
+    backtest: BacktestResult | None = None  # backtest aturan sekarang, dipakai ulang oleh submit_proposals
 
 
 class _ProposalOut(BaseModel):
@@ -140,7 +141,7 @@ def audit_week(now: datetime, *, current_result: BacktestResult | None = None) -
             log.info("Usulan Auditor ditolak: %s", e)
             continue
         proposals.append(RuleProposal(p.param, _current_value(params, p.param), p.proposed, p.rationale))
-    return AuditResult(list(out.findings), proposals, rules_version=current.version)
+    return AuditResult(list(out.findings), proposals, rules_version=current.version, backtest=current_result)
 
 
 def _keyboard(pid: str) -> dict:
@@ -175,7 +176,7 @@ def submit_proposals(result: AuditResult, *, now: datetime,
     current = rules_mod.load_rules()
     params = _merged(current)
     if current_result is None:
-        current_result = _backtest(current)
+        current_result = result.backtest or _backtest(current)
     ids = []
     for p in result.proposals:
         new_params = rules_mod.apply_diff(params, {p.param: p.proposed})

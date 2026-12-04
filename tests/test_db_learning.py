@@ -150,3 +150,17 @@ def test_insert_and_expire_proposals(conn):
         assert row == ({"MIN_RR.default": 3.0}, {"usulan": {"avg_r": 0.4}})
     finally:
         conn.execute("truncate rule_proposals")
+
+
+def test_equity_since(conn):
+    from datetime import date
+
+    from hedge.store import db
+
+    conn.execute("truncate equity_snapshots")
+    try:
+        conn.execute("insert into equity_snapshots (date, sim_equity) values ('2026-09-01', 1), ('2026-11-01', 2),"
+                     " ('2026-10-01', 3)")
+        assert [r["sim_equity"] for r in db.equity_since(date(2026, 9, 15))] == [3, 2]
+    finally:
+        conn.execute("truncate equity_snapshots")
