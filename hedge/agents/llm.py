@@ -75,11 +75,11 @@ def _notify_deepseek_balance() -> None:
         log.warning("Pemberitahuan saldo DeepSeek gagal: %s", type(e).__name__)
 
 
-def _deepseek(client: httpx.Client, system: str, user: str) -> tuple[str, int]:
+def _deepseek(client: httpx.Client, system: str, user: str, *, model_override: str | None = None) -> tuple[str, int]:
     key = os.environ.get("DEEPSEEK_API_KEY")
     if not key:
         raise _SwitchProvider("DEEPSEEK_API_KEY kosong")
-    model = os.environ.get("DEEPSEEK_MODEL") or DEFAULT_DEEPSEEK_MODEL
+    model = model_override or os.environ.get("DEEPSEEK_MODEL") or DEFAULT_DEEPSEEK_MODEL
     r = client.post(
         DEEPSEEK_URL,
         headers={"Authorization": f"Bearer {key}"},
@@ -153,18 +153,22 @@ PROVIDERS = (("deepseek", _deepseek), ("gemini", _gemini), ("groq", _groq))
 KEY_ENV = {"deepseek": "DEEPSEEK_API_KEY", "gemini": "GEMINI_API_KEY", "groq": "GROQ_API_KEY"}
 
 
-def _providers(job: str | None) -> tuple:
-    """Urutan provider: DeepSeek dipindah ke belakang atau dilewati sesuai batas biaya (ai_cost.mode)."""
+def _providers(job: str | None, *, prefer_free: bool = False) -> tuple:
+    """Urutan provider: `prefer_free=True` coba Gemini/Groq gratis dulu (DeepSeek cadangan bila belum mati)."""
     if not os.environ.get(KEY_ENV["deepseek"]):
         return PROVIDERS
     m = ai_cost.mode(job)
-    if m == "utama":
-        return PROVIDERS
     rest = tuple(p for p in PROVIDERS if p[0] != "deepseek")
-    return rest if m == "mati" else rest + tuple(p for p in PROVIDERS if p[0] == "deepseek")
+    ds = tuple(p for p in PROVIDERS if p[0] == "deepseek")
+    if m == "mati":
+        return rest
+    if prefer_free or m != "utama":
+        return rest + ds
+    return PROVIDERS
 
 
-def ask_json(system: str, user: str, schema: type[T], client: httpx.Client | None = None) -> T:
+def ask_json(system: str, user: str, schema: type[T], client: httpx.Client | None = None, *,
+             prefer_free: bool = False, deepseek_model: str | None = None) -> T:
     """Raise BudgetExhausted kalau kuota job aktif (budget.job) habis; LLMUnavailable kalau semua provider gagal."""
     job = budget.current_job()
     own = client is None
@@ -172,7 +176,7 @@ def ask_json(system: str, user: str, schema: type[T], client: httpx.Client | Non
     sys_full = _system_with_schema(system, schema)
     errors: list[str] = []
     try:
-        for name, call in _providers(job):
+        for name, call in _providers(job, prefer_free=prefer_free):
             if not os.environ.get(KEY_ENV.get(name, "")):
                 errors.append(f"{name}: {KEY_ENV.get(name)} kosong")
                 continue
@@ -181,7 +185,10 @@ def ask_json(system: str, user: str, schema: type[T], client: httpx.Client | Non
                     raise budget.BudgetExhausted(job)
                 try:
                     CALLS[name] += 1
-                    text, tokens = call(client, sys_full, user)
+                    if name == "deepseek" and deepseek_model:
+                        text, tokens = call(client, sys_full, user, model_override=deepseek_model)
+                    else:
+                        text, tokens = call(client, sys_full, user)
                     budget.add_tokens(name, tokens)
                 except _SwitchProvider as e:
                     if "kosong" in str(e):

@@ -112,7 +112,7 @@ Deno.test("/menu menampilkan seluruh perintah beserta perkiraan biayanya dan ter
   x.db.settings.deepseek_spend = { bulan: "2026-12", rp: 15_000 };
   await handleUpdate(msg("/menu"), x.deps);
   const t = x.sent[0];
-  for (const k of ["Gratis (Rp0", "Rp50–170", "Rp300–900", "/cek", "/portofolio", "/tanya", "/pantau", "/sl", "/batal", "Rp15.000", "Rp75.000", "tarif separuh"]) {
+  for (const k of ["Gratis (Rp0", "Rp50–170", "Rp150–280", "/cek", "/portofolio", "/tanya", "/pantau", "/sl", "/batal", "Rp15.000", "Rp75.000", "tarif separuh"]) {
     assert(t.includes(k), `kurang ${k}: ${t}`);
   }
 });

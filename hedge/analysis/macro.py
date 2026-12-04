@@ -2,12 +2,17 @@
 from __future__ import annotations
 
 import logging
+import os
+from datetime import datetime, timedelta, timezone
 
 import httpx
 
 from hedge.data import coingecko, prices
 
 log = logging.getLogger(__name__)
+
+MACRO_CACHE_KEY = "macro_cache"
+MACRO_CACHE_TTL = timedelta(hours=4)
 
 TICKERS = {
     "IHSG": "^JKSE",
@@ -60,3 +65,51 @@ def snapshot() -> dict:
             log.warning("Kurs cadangan USD/IDR gagal: %s", e)
     snap["fx_to_idr"] = fx
     return snap
+
+
+def _get_cache():
+    if not os.environ.get("SUPABASE_URL"):
+        return None
+    from hedge.store import db
+
+    return db.get_setting(MACRO_CACHE_KEY)
+
+
+def _set_cache(value: dict) -> None:
+    if not os.environ.get("SUPABASE_URL"):
+        return
+    from hedge.store import db
+
+    db.set_setting(MACRO_CACHE_KEY, value)
+
+
+def save_macro_cache(snap: dict, mv, *, now: datetime | None = None) -> None:
+    """Simpan snapshot + pandangan makro ke `settings.macro_cache` untuk dipakai ulang 4 jam ke depan."""
+    now = now or datetime.now(timezone.utc)
+    try:
+        _set_cache({"at": now.isoformat(), "snap": snap, "view": {"stance": mv.stance, "notes": mv.notes}})
+    except Exception as e:  # noqa: BLE001
+        log.info("Simpan cache makro gagal: %s", type(e).__name__)
+
+
+def cached_macro_view(*, now: datetime | None = None, save: bool = True,
+                      fetch_snap=None, ask_mv=None):
+    """Kembalikan (snap, MacroView) dari cache 4 jam bila segar; selain itu tarik data + panggil AI makro."""
+    from hedge.agents import roles
+
+    now = now or datetime.now(timezone.utc)
+    try:
+        raw = _get_cache()
+        if isinstance(raw, dict) and raw.get("at") and isinstance(raw.get("view"), dict):
+            at = datetime.fromisoformat(str(raw["at"]))
+            if now - at < MACRO_CACHE_TTL:
+                mv = roles.MacroView(**raw["view"])
+                snap = raw.get("snap") if isinstance(raw.get("snap"), dict) else {}
+                return snap, mv
+    except Exception as e:  # noqa: BLE001
+        log.info("Baca cache makro gagal: %s", type(e).__name__)
+    snap = (fetch_snap or snapshot)()
+    mv = (ask_mv or roles.macro_view)(snap)
+    if save:
+        save_macro_cache(snap, mv, now=now)
+    return snap, mv

@@ -16,7 +16,7 @@ import pandas as pd
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from hedge import config
-from hedge.agents import budget
+from hedge.agents import ai_cost, budget
 from hedge.agents.llm import ask_json
 from hedge.analysis import fundamentals
 from hedge.analysis.indicators import atr, ema, rsi, volume_ratio
@@ -105,8 +105,34 @@ class CioPicks(BaseModel):
     picks: list[CioPickRaw]
 
 
+class CheckAnalystOut(BaseModel):
+    """Tahap 1 /cek pro: teknikal (multi-timeframe) + fundamental (saham) dalam 1 panggilan."""
+    tech: TechView
+    fund: FundView | None = None
+
+
+class BearOut(BaseModel):
+    """Tahap 2 /cek pro: kritik independen Bear lintas-model."""
+    bear: str
+
+
+class ThesisDraft(BaseModel):
+    """Draf tesis hidup dari Tahap 3 /cek; dikonversi dan divalidasi menjadi `thesis.Thesis`."""
+    story: str
+    catalysts: list[str] = Field(default_factory=list)
+    risks: list[str] = Field(default_factory=list)
+    invalidation: list[dict] = Field(default_factory=list)
+
+
+class CheckVerdictOut(BaseModel):
+    """Tahap 3 /cek pro: Bull + keputusan CIO + pembaruan Tesis Hidup dalam 1 panggilan."""
+    bull: str
+    pick: CioPickRaw | None = None
+    tesis_hidup: ThesisDraft | None = None
+
+
 ALL_SCHEMAS = (MacroView, TechView, TechViews, FundView, FundViews, Argument, Arguments, Debate, Reason,
-               CioPickRaw, CioPick, CioPicks)
+               CioPickRaw, CioPick, CioPicks, CheckAnalystOut, BearOut, ThesisDraft, CheckVerdictOut)
 
 
 @lru_cache(maxsize=None)
@@ -177,9 +203,68 @@ def cio_decide(market: Market, stance: str, items: list[dict]) -> list[CioPick]:
     return out[:limit]
 
 
+def check_analyst(market: Market, payload: dict) -> CheckAnalystOut:
+    """Tahap 1 /cek (deepseek-flash): teknikal multi-timeframe + fundamental (saham) dalam 1 panggilan."""
+    return ask_json(load_prompt("cek_analyst"), _dump({"pasar": market, **payload}), CheckAnalystOut)
+
+
+def bear_critique(market: Market, payload: dict) -> str:
+    """Tahap 2 /cek (prefer_free=True → Gemini/Groq gratis dulu): kritik Bear independen lintas-model."""
+    res = ask_json(load_prompt("bear"), _dump({"pasar": market, "kandidat": [payload]}), BearOut, prefer_free=True)
+    return res.bear.strip() or "-"
+
+
+def check_verdict(market: Market, stance: str, payload: dict, *, use_pro: bool = False):
+    """Tahap 3 /cek: Bull + CIO + Tesis Hidup (deepseek-v4-pro bila `use_pro=True`, else deepseek-flash)."""
+    import os
+    from hedge.agents import thesis as thesis_mod
+
+    pro_model = (os.environ.get("DEEPSEEK_PRO_MODEL") or ai_cost.PRO_MODEL) if use_pro else None
+    res = ask_json(
+        load_prompt("cek_verdict"),
+        _dump({"pasar": market, "sikap_makro": stance, **payload}),
+        CheckVerdictOut,
+        deepseek_model=pro_model,
+    )
+    pick: CioPick | None = None
+    if res.pick is not None:
+        try:
+            pick = CioPick.model_validate(res.pick.model_dump())
+        except ValidationError:
+            log.info("Pilihan CIO /cek dibuang: alasannya hanya rumor")
+    th = None
+    if res.tesis_hidup is not None:
+        try:
+            th = thesis_mod.Thesis.model_validate(res.tesis_hidup.model_dump())
+        except ValidationError:
+            log.info("Draf tesis /cek gagal validasi; dilewati")
+    return res.bull.strip() or "-", pick, th
+
+
 # ---------- ringkasan indikator untuk AI ----------
 
-def indicator_summary(asset: Asset, df: pd.DataFrame) -> dict:
+def _weekly_trend(df: pd.DataFrame) -> str | None:
+    """Tren mingguan dari resample candle harian (EMA20 vs EMA50 mingguan; atau EMA10 vs EMA20 bila riwayat 15–49 minggu)."""
+    close = df["close"].dropna()
+    if len(close) < 40:
+        return None
+    if isinstance(close.index, pd.DatetimeIndex):
+        wk = close.resample("W").last().dropna()
+    else:
+        wk = close.iloc[::5]
+    if len(wk) < 12:
+        return None
+    fast_n, slow_n = (20, 50) if len(wk) >= 50 else (10, 20)
+    c = float(wk.iloc[-1])
+    ef, es = float(ema(wk, fast_n).iloc[-1]), float(ema(wk, slow_n).iloc[-1])
+    if c > ef > es:
+        return "naik"
+    if c < ef < es:
+        return "turun"
+    return "datar"
+
+
+def indicator_summary(asset: Asset, df: pd.DataFrame, *, benchmark: pd.DataFrame | None = None) -> dict:
     close = df["close"]
     c = float(close.iloc[-1])
 
@@ -187,6 +272,16 @@ def indicator_summary(asset: Asset, df: pd.DataFrame) -> dict:
         return round((c / float(close.iloc[-n - 1]) - 1) * 100, 2) if len(close) > n else None
 
     e20, e50 = float(ema(close, 20).iloc[-1]), float(ema(close, 50).iloc[-1])
+    a = atr(df)
+    dist_atr = round((c - e20) / a, 2) if a and not pd.isna(a) and a > 0 else 0.0
+    win52 = df.tail(252)
+    hi52 = float(win52["high"].max())
+    lo52 = float(win52["low"].min())
+    rel_idx = None
+    if benchmark is not None and len(close) > 20 and len(benchmark) > 20:
+        bc = benchmark["close"].dropna()
+        if len(bc) > 20 and float(bc.iloc[-21]) > 0 and float(close.iloc[-21]) > 0:
+            rel_idx = round(((c / float(close.iloc[-21]) - 1) - (float(bc.iloc[-1]) / float(bc.iloc[-21]) - 1)) * 100, 2)
     return {
         "symbol": asset.symbol,
         "nama": asset.name,
@@ -197,8 +292,16 @@ def indicator_summary(asset: Asset, df: pd.DataFrame) -> dict:
         "ema20_di_atas_ema50": e20 > e50,
         "rasio_volume": round(volume_ratio(df), 2),
         "breakout_high_20h": c >= float(df["high"].iloc[-21:-1].max()),
-        "atr_pct": round(atr(df) / c * 100, 2),
+        "atr_pct": round(a / c * 100, 2) if c else 0.0,
         "skor_pemindai": round(score(df, asset.market) or 0, 3),
+        "tren_mingguan": _weekly_trend(df),
+        "jarak_ema20_atr": dist_atr,
+        "overextended": dist_atr > 2.5,
+        "posisi_52m_pct": {
+            "dari_puncak_pct": round((c / hi52 - 1) * 100, 1) if hi52 > 0 else 0.0,
+            "dari_dasar_pct": round((c / lo52 - 1) * 100, 1) if lo52 > 0 else 0.0,
+        },
+        "relatif_indeks_20h_pct": rel_idx,
     }
 
 

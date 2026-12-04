@@ -450,5 +450,7 @@ Urutan penting: **migrasi dulu, baru kode**. Kode Fase 4 membaca tabel `rules`.
 - **Menu perintah Telegram:** setelah deploy `bot`, jalankan `python scripts/set_bot_commands.py` sekali agar menu `/` di Telegram menampilkan semua perintah.
 - **Pagar risiko portofolio:** batas total risiko terbuka 8% modal (`MAX_TOTAL_RISK_PCT`), rem drawdown otomatis (ekuitas turun ≥ 10% dari puncak → ukuran risiko dipotong separuh), dan estimasi biaya transaksi pulang-pergi di backtest (`ROUNDTRIP_FEE_PCT`).
 - **Rapor akurasi sentimen:** setiap alert sentimen naik/turun dicatat di tabel `sentiment_alert_history`; `weekly` mengevaluasi return 1/3/5 hari dibanding indeks (IHSG/SPY/BTC) dan menampilkan saran penyetelan `MIN_SCORE`.
+- **Arsitektur 3-tahap `/cek` pro trader:** indikator kode kini memuat tren mingguan (Weekly+Daily), posisi 52 minggu, deteksi overextended (> 2,5 ATR dari EMA20), dan kekuatan relatif 20 hari vs indeks; makro di-cache 4 jam (`settings.macro_cache`, ikut diisi rapat pagi). Panggilan AI `/cek` turun dari 7 menjadi 3 tahap: Analis Teknikal+Fundamental (`deepseek-flash`), Bear independen lintas-model (`Gemini`/`Groq` gratis dulu, cadangan `deepseek-flash`), dan Hakim Akhir Bull+CIO+Tesis Hidup (`deepseek-v4-pro`, otomatis turun ke `deepseek-flash` bila RR gagal, aset tidak tersedia, atau biaya bulanan ≥ 75% target).
+
 
 

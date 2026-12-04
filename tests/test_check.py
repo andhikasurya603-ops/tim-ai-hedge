@@ -22,17 +22,19 @@ def ai(monkeypatch):
     monkeypatch.setattr(macro, "snapshot", lambda: {"fx_to_idr": 16000.0})
     monkeypatch.setattr(fundamentals, "metrics", lambda s, m: {"per": 12.0})
     monkeypatch.setattr(roles, "macro_view", lambda snap: roles.MacroView(stance="normal", notes="Pasar tenang"))
-    monkeypatch.setattr(roles, "technical_views", lambda m, items: [
-        roles.TechView(symbol=i["symbol"], style="swing", quality=8, notes="Tren naik rapi") for i in items])
-    monkeypatch.setattr(roles, "fundamental_views", lambda m, items: [
-        roles.FundView(symbol=i["symbol"], score=7, notes="Laba stabil",
-                       personas={"buffett": "Bisnis kuat", "graham": "Agak mahal", "lynch": "Tumbuh wajar"})
-        for i in items])
-    monkeypatch.setattr(roles, "debate", lambda m, items: [
-        roles.Debate(symbol=i["symbol"], bull="Momentum kuat", bear="Rawan koreksi") for i in items])
-    monkeypatch.setattr(roles, "cio_decide", lambda m, stance, items: [
-        roles.CioPick(symbol=i["symbol"], conviction=8, thesis="Tesis bagus",
-                      reasons=[{"kind": "teknikal", "ref": "tren"}]) for i in items])
+    monkeypatch.setattr(roles, "check_analyst", lambda m, payload: roles.CheckAnalystOut(
+        tech=roles.TechView(symbol=payload["indikator"]["symbol"], style="swing", quality=8, notes="Tren naik rapi"),
+        fund=(None if m == "CRYPTO" else roles.FundView(
+            symbol=payload["indikator"]["symbol"], score=7, notes="Laba stabil",
+            personas={"buffett": "Bisnis kuat", "graham": "Agak mahal", "lynch": "Tumbuh wajar"})),
+    ))
+    monkeypatch.setattr(roles, "bear_critique", lambda m, item: "Rawan koreksi")
+    monkeypatch.setattr(roles, "check_verdict", lambda m, stance, payload, *, use_pro=False: (
+        "Momentum kuat",
+        roles.CioPick(symbol=payload["kandidat"]["symbol"], conviction=8, thesis="Tesis bagus",
+                      reasons=[{"kind": "teknikal", "ref": "tren"}]),
+        thesis.Thesis(story="Cerita tesis"),
+    ))
     monkeypatch.setattr(prices, "fetch_daily", lambda asset, days=400: up_df())
     monkeypatch.setattr(prices, "price_source", lambda a: "Yahoo Finance (delay ±15 mnt)")
     monkeypatch.setattr(check, "capital", lambda: 10_000_000.0)
@@ -42,8 +44,7 @@ def ai(monkeypatch):
     monkeypatch.setattr(db, "intel_for", lambda m, s, days=7: [])
     monkeypatch.setattr(db, "catalysts_between", lambda d1, d2, keys=None: [])
     monkeypatch.setattr(db, "get_thesis", lambda m, s: None)
-    monkeypatch.setattr(thesis, "update_thesis", lambda m, s, inputs, *, job, reason=None: thesis.Thesis(
-        story="Cerita tesis"))
+    monkeypatch.setattr(thesis, "save_thesis", lambda m, s, t, inputs, *, reason=None, prev=None: t)
     monkeypatch.setattr(tokenomics, "tokenomics_view", lambda symbol, *, job, now=None: tokenomics.TokenomicsView(
         utility="u", score=5))
     from hedge.risk import health

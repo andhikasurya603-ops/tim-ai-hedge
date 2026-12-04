@@ -113,13 +113,11 @@ def inputs_for(market: str, symbol: str, **extra: Any) -> ThesisInputs:
                         **extra)
 
 
-def update_thesis(market: str, symbol: str, inputs: ThesisInputs, *, job: str, reason: str | None = None) -> Thesis:
-    """Buat/perbarui tesis (anggaran `job`). Raise BudgetExhausted/LLMUnavailable ke pemanggil."""
-    prev = db.get_thesis(market, symbol)
-    payload = {"pasar": market, "simbol": symbol, "masukan": inputs.model_dump(),
-               "tesis_sebelumnya": prev["body"] if prev else None}
-    with budget.job(job):
-        t = ask_json(load_prompt("thesis"), json.dumps(payload, ensure_ascii=False, default=str), Thesis)
+def save_thesis(market: str, symbol: str, t: Thesis, inputs: ThesisInputs, *, reason: str | None = None,
+                prev: dict | None = None) -> Thesis:
+    """Validasi URL sumber dari kode, jaga aturan rumor, dan simpan tesis ke DB."""
+    if prev is None:
+        prev = db.get_thesis(market, symbol)
     known = [x.get("url") for x in inputs.intel + inputs.catalysts if x.get("url")]
     t.sources = list(dict.fromkeys(known))  # sumber = URL input saja; URL karangan AI dibuang
     if not any(x.get("label") and x["label"] != "rumor" for x in inputs.intel) and not (inputs.tech or inputs.fund):
@@ -129,6 +127,19 @@ def update_thesis(market: str, symbol: str, inputs: ThesisInputs, *, job: str, r
     db.save_thesis(market, symbol, body, [_rule_dump(r) for r in t.invalidation],
                    reason or ("tesis awal" if not prev else "pembaruan"), t.sources)
     return t
+
+
+ThesisOut = Thesis
+
+
+def update_thesis(market: str, symbol: str, inputs: ThesisInputs, *, job: str, reason: str | None = None) -> Thesis:
+    """Buat/perbarui tesis (anggaran `job`). Raise BudgetExhausted/LLMUnavailable ke pemanggil."""
+    prev = db.get_thesis(market, symbol)
+    payload = {"pasar": market, "simbol": symbol, "masukan": inputs.model_dump(),
+               "tesis_sebelumnya": prev["body"] if prev else None}
+    with budget.job(job):
+        t = ask_json(load_prompt("thesis"), json.dumps(payload, ensure_ascii=False, default=str), Thesis)
+    return save_thesis(market, symbol, t, inputs, reason=reason, prev=prev)
 
 
 # ---------- syarat gugur ----------

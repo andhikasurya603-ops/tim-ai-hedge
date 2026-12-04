@@ -5,7 +5,9 @@ Ditulis 4 Desember 2026 untuk siapa pun (manusia atau agen AI lain) yang melanju
 ## Status
 
 - Fase 1–4 selesai, lulus tes, ter-deploy.
-- Fitur tambahan + seluruh backlog (1–9) + penyempurnaan fondasi & UX sudah diimplementasikan dan lulus seluruh tes lokal (tinggal deploy migrasi `0009`, push ke `main`, deploy fungsi `bot` & `monitor`, dan jalankan `scripts/set_bot_commands.py`):
+- Fitur tambahan + seluruh backlog (1–9) + penyempurnaan fondasi, UX (`/menu`), dan arsitektur 3-tahap `/cek` pro trader sudah ter-deploy di `main` dan produksi (migrasi `0009`, fungsi `bot` & `monitor`, 18 perintah di menu `/` Telegram):
+  - **Arsitektur 3-tahap `/cek` pro trader:** indikator kode Weekly+Daily, posisi 52 minggu, overextended (> 2,5 ATR dari EMA20), kekuatan relatif 20 hari vs indeks, cache makro 4 jam (`settings.macro_cache`), lalu 3 tahap AI: Analis Teknikal+Fundamental (`deepseek-flash`), Bear independen lintas-model (`Gemini`/`Groq` gratis dulu), dan Hakim Akhir Bull+CIO+Tesis Hidup (`deepseek-v4-pro`, otomatis turun ke `flash` bila RR gagal/tidak tersedia/belanja ≥ 75% target).
+  - **Perintah `/menu` (alias `/daftar`):** daftar lengkap seluruh perintah dikelompokkan berdasarkan biaya (Rp0, ±Rp50–170, ±Rp150–280) + status pemakaian DeepSeek bulan berjalan.
   - **Fondasi & perbaikan utang kecil:** `split_message` aman HTML, lewati simpan/alert `units=0`, perbaikan parser bot (`/cek AS`, tolak lot pecahan IDX, `/jual` dengan pasar), hapus tombol Setuju/Tolak pasca-keputusan (`editMessageReplyMarkup`), label Indonesia parameter Auditor, format tanggal & angka Indonesia.
   - **Pemindai & pagar risiko portofolio:** penalti overextended (> 2,5 ATR dari EMA20), kekuatan relatif vs indeks, filter rezim pasar bear, batas total risiko terbuka 8% modal, rem drawdown otomatis (≥ 10% → potong risiko separuh), serta estimasi biaya transaksi pulang-pergi di backtest.
   - **Posisi manual, watchlist & UX Telegram:** `/beli` mendukung `sl`/`tp` manual, `monitor` tetap memperbarui harga & mengirim alert untuk posisi manual, perintah `/sl`, `/batal`, `/pantau` (terhubung ke fokus `morning`/`intel`/`onchain`), tombol inline cepat `[🔍 Cek]`/`[📰 Berita]`, dan `scripts/set_bot_commands.py`.
@@ -41,16 +43,9 @@ Catatan:
 - Repo publik: log tidak boleh memuat modal, posisi, atau isi laporan.
 - Commit diakhiri baris `Co-Authored-By` sesuai alat yang dipakai.
 
-## Backlog & Langkah Deploy Berikutnya
+## Backlog
 
-Seluruh item backlog 1–9 telah selesai diimplementasikan di `main` lokal. Urutan deploy ke produksi:
-
-1. Terapkan migrasi `0009_manual_targets_and_sentiment.sql`: `npx supabase db push --remote`
-2. Push commit ke GitHub `main` (memperbarui workflow `cek.yml` dan kode Python).
-3. Deploy ulang fungsi `bot` dan `monitor`:
-   - `npx supabase functions deploy bot --no-verify-jwt --project-ref nubsxapsdoaatldqrykd --yes`
-   - `npx supabase functions deploy monitor --no-verify-jwt --project-ref nubsxapsdoaatldqrykd --yes`
-4. Daftarkan menu autocomplete Telegram: `.venv/Scripts/python scripts/set_bot_commands.py` (memakai `TELEGRAM_BOT_TOKEN` di `.env`).
+Seluruh item backlog 1–9 dan seluruh penyempurnaan telah selesai dan ter-deploy ke produksi.
 
 ## Hal terbuka
 

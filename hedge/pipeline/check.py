@@ -11,7 +11,7 @@ import os
 from datetime import datetime, timedelta, timezone
 
 from hedge import config, runlog
-from hedge.agents import budget, roles, thesis, tokenomics
+from hedge.agents import ai_cost, budget, roles, thesis, tokenomics
 from hedge.agents.llm import LLMUnavailable
 from hedge.analysis import fundamentals, macro
 from hedge.data import defillama, listings, prices, universe
@@ -261,7 +261,14 @@ def build_check(symbol: str, market: str | None = None, *, save_thesis: bool = T
     available = bool(asset.venues)
     header = (f"<b>🔎 /cek {esc(sym)}</b> · {MARKET_NAME[asset.market]} · {TIER_NAME[asset.tier]}"
               f" · beli di: {esc(', '.join(asset.venues) or 'tidak ada di aplikasimu')}")
-    summary = roles.indicator_summary(asset, df)
+    BENCH = {"IDX": Asset("^JKSE", "IDX", "L1"), "US": Asset("SPY", "US", "L1"), "CRYPTO": Asset("BTC", "CRYPTO", "MAJOR")}
+    bench_df = None
+    if sym != BENCH[asset.market].symbol:
+        try:
+            bench_df = prices.fetch_daily(BENCH[asset.market], days=90)
+        except Exception:  # noqa: BLE001
+            bench_df = None
+    summary = roles.indicator_summary(asset, df, benchmark=bench_df)
     key = (asset.market, sym)
     today = datetime.now(timezone.utc).date()
     intel = _safe_list(lambda: db.intel_for(asset.market, sym, days=7), "Intel")
@@ -279,64 +286,85 @@ def build_check(symbol: str, market: str | None = None, *, save_thesis: bool = T
         ctx["whale"] = whale.data
     wl = stocks.whale_lines(whale)
     tok = None
+    prev_thesis = _stored_thesis(asset.market, sym)
+    use_pro = False
     try:
-        snap = macro.snapshot()
-        mv = roles.macro_view(snap)
-        tech_list = roles.technical_views(asset.market, [{**summary, **ctx}])
-        if not tech_list:
-            raise LLMUnavailable("agent teknikal tidak memberi penilaian")
-        tech = tech_list[0]
-        levels = compute_levels(df, asset.market, asset.tier, tech.style)
-        fund = None
-        if asset.market != "CRYPTO":
-            fl = roles.fundamental_views(asset.market, [{"symbol": sym, "metrik": fundamentals.metrics(sym, asset.market),
-                                                         **ctx}])
-            fund = fl[0] if fl else None
-        else:
+        # 0. Makro dari cache 4 jam (0 panggilan AI bila masih segar dari rapat pagi / /cek sebelumnya)
+        snap, mv = macro.cached_macro_view(save=save_thesis)
+
+        # 1. Tahap 1 (deepseek-flash): Analis Teknikal (multi-timeframe) + Fundamental dalam 1 panggilan
+        fund_metrics = fundamentals.metrics(sym, asset.market) if asset.market != "CRYPTO" else None
+        analyst_payload = {"indikator": summary, "makro": {"sikap": mv.stance, "catatan": mv.notes}, **ctx}
+        if fund_metrics is not None:
+            analyst_payload["metrik_fundamental"] = fund_metrics
+        an = roles.check_analyst(asset.market, analyst_payload)
+        tech = an.tech
+        fund = an.fund if asset.market != "CRYPTO" else None
+        if asset.market == "CRYPTO":
             try:
                 tok = tokenomics.tokenomics_view(sym, job="cek")
             except budget.BudgetExhausted:
                 raise
             except Exception as e:  # noqa: BLE001  (LLMUnavailable, jaringan)
                 log.warning("Tokenomics gagal: %s", type(e).__name__)
+
+        # Tengah (100% kode, Rp0): hitung zona masuk, SL, TP1, TP2, RR
+        levels = compute_levels(df, asset.market, asset.tier, tech.style)
+
         item = {"symbol": sym, "nama": asset.name, "lapis": asset.tier, "gaya": tech.style,
+                "indikator": summary,
                 "teknikal": {"kualitas": tech.quality, "catatan": tech.notes}, "makro": mv.notes,
                 "rasio_untung_rugi": round(levels.rr, 2) if levels else "tidak memenuhi syarat", **ctx}
         if fund:
             item["fundamental"] = fund.model_dump()
         if tok:
             item["tokenomics"] = tok.model_dump(exclude={"data"})
-        deb = (roles.debate(asset.market, [item]) or [roles.Debate(symbol=sym, bull="-", bear="-")])[0]
-        picks = roles.cio_decide(asset.market, mv.stance, [{**item, "bull": deb.bull, "bear": deb.bear}])
+
+        # 2. Tahap 2 (Gemini/Groq gratis dulu, cadangan deepseek-flash): Bear independen lintas-model
+        bear_arg = roles.bear_critique(asset.market, item)
+
+        # 3. Tahap 3 (deepseek-v4-pro bila layak beli & anggaran < 75% target, else flash): Bull + CIO + Tesis Hidup
+        use_pro = available and levels is not None and ai_cost.pro_allowed()
+        verdict_payload = {
+            "kandidat": {**item, "bear": bear_arg},
+            "tesis_sebelumnya": prev_thesis if prev_thesis else None,
+        }
+        bull_arg, pick, new_thesis = roles.check_verdict(asset.market, mv.stance, verdict_payload, use_pro=use_pro)
     except budget.BudgetExhausted:
         return _no_ai(header, asset, df, summary, intel, cats, f"<b>{QUOTA_TEXT}</b>", hl, wl)
     except LLMUnavailable as e:
         return _no_ai(header, asset, df, summary, intel, cats, f"Analisis AI tidak tersedia saat ini: {esc(e)}", hl, wl)
 
-    # tesis hidup: selalu dibuat/diperbarui oleh /cek (anggaran "cek"); gagal → tampilkan yang tersimpan
+    # Simpan tesis hidup dari Tahap 3 (0 panggilan AI tambahan!)
     th, saved = None, False
-    if save_thesis:
+    if save_thesis and new_thesis is not None:
         inputs = thesis.ThesisInputs(tech=tech.model_dump(), fund=fund.model_dump() if fund else None,
                                      tokenomics=tok.model_dump() if tok else None,
                                      intel=thesis.intel_brief(intel), catalysts=thesis.catalyst_brief(cats))
         try:
-            t = thesis.update_thesis(asset.market, sym, inputs, job="cek", reason="/cek")
+            t = thesis.save_thesis(asset.market, sym, new_thesis, inputs, reason="/cek")
             th, saved = {**t.model_dump(exclude={"invalidation"}),
                          "invalidation": [r.model_dump() for r in t.invalidation]}, True
-        except Exception as e:  # noqa: BLE001  (kuota habis, AI mati, DB)
-            log.warning("Tesis tidak diperbarui: %s", type(e).__name__)
+        except Exception as e:  # noqa: BLE001
+            log.warning("Tesis tidak tersimpan: %s", type(e).__name__)
+    elif new_thesis is not None:
+        th = {**new_thesis.model_dump(exclude={"invalidation"}),
+              "invalidation": [r.model_dump() for r in new_thesis.invalidation]}
     if th is None:
-        th = _stored_thesis(asset.market, sym)
+        th = prev_thesis
 
-    pick = picks[0] if picks else None
     conviction = pick.conviction if pick else None
     decision = _decide(available, levels is not None, tech.quality, conviction)
     lines = [header, f"<b>Keputusan: {decision}</b> · keyakinan {conviction or '-'}/10"]
     if not available:
         lines.append(NOT_AVAILABLE)
-    lines += ["", f"<b>Teknikal</b> (gaya {STYLE_NAME[tech.style]}, kualitas {tech.quality}/10): {esc(tech.notes)}",
+    wk_txt = f" · Tren mingguan: {summary['tren_mingguan']}" if summary.get("tren_mingguan") else ""
+    ov_txt = " · ⚠️ Overextended" if summary.get("overextended") else ""
+    p52 = summary.get("posisi_52m_pct") or {}
+    lines += ["", f"<b>Teknikal</b> (gaya {STYLE_NAME[tech.style]}, kualitas {tech.quality}/10{wk_txt}{ov_txt}): {esc(tech.notes)}",
               f"RSI {summary['rsi14']} · rasio volume {summary['rasio_volume']} · "
-              f"perubahan 5 hari {summary['chg_5h_pct']}%"]
+              f"5 hari {summary['chg_5h_pct']}% · 52 minggu: {p52.get('dari_puncak_pct', 0)}% dr puncak / "
+              f"+{p52.get('dari_dasar_pct', 0)}% dr dasar"]
     if asset.market != "CRYPTO":
         if fund:
             lines.append(f"<b>Fundamental</b> (skor {fund.score}/10): {esc(fund.notes)}")
@@ -352,7 +380,7 @@ def build_check(symbol: str, market: str | None = None, *, save_thesis: bool = T
     lines += hl
     lines += wl
     lines += [f"<b>Makro</b>: sikap {esc(mv.stance)}: {esc(mv.notes)}",
-              f"🐂 Bull: {esc(deb.bull)}", f"🐻 Bear: {esc(deb.bear)}"]
+              f"🐂 Bull: {esc(bull_arg)}", f"🐻 Bear: {esc(bear_arg)}"]
     lines += _intel_sections(intel, cats)
     lines += [""] + _thesis_lines(th, saved)
     if pick:

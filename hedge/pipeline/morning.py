@@ -300,6 +300,8 @@ def run_morning(now: datetime, *, dry_run: bool = False) -> str:
         with budget.job("morning"):
             mv = roles.macro_view({**snap, **macro_ctx})
             stance = mv.stance
+            if not dry_run:
+                macro.save_macro_cache(snap, mv, now=now)
             for m in config.MARKETS:
                 cands = [(a, frames[a.key]) for a, _ in short if a.market == m]
                 if m == "US" and cands and not fx_usd:

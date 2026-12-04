@@ -32,14 +32,14 @@ def test_check_crypto_includes_tokenomics(ai, monkeypatch):  # noqa: F811
         return tokenomics.TokenomicsView(utility="Gas jaringan Aptos", score=6, red_flags=["Unlock tim besar"],
                                          whitepaper_used=True)
 
-    def ut(market, symbol, inputs, *, job, reason=None):
-        jobs["thesis"] = job
+    def st(market, symbol, t, inputs, *, reason=None, prev=None):
+        jobs["thesis"] = budget.current_job()
         assert inputs.tokenomics and inputs.tokenomics["utility"] == "Gas jaringan Aptos"
         return thesis.Thesis(story="Ekosistem Aptos tumbuh.", invalidation=[
             thesis.Rule(kind="unlock_besar", description="Unlock > 2% suplai")])
 
     monkeypatch.setattr(tokenomics, "tokenomics_view", tv)
-    monkeypatch.setattr(thesis, "update_thesis", ut)
+    monkeypatch.setattr(thesis, "save_thesis", st)
     text = check.run_check("APT")
     order = ["Teknikal", "Tokenomics & whitepaper", "Gas jaringan Aptos", "Unlock tim besar",
              "Berita & keterbukaan informasi", "APT naik", "Rumor", "Rumor APT ETF", "Katalis", "Unlock APT",
@@ -59,8 +59,8 @@ def test_check_budget_exhausted_message(ai, monkeypatch):  # noqa: F811
     def out(*a, **k):
         raise budget.BudgetExhausted("cek")
 
-    monkeypatch.setattr(roles, "technical_views", out)
-    monkeypatch.setattr(thesis, "update_thesis", out)
+    monkeypatch.setattr(roles, "check_analyst", out)
+    monkeypatch.setattr(thesis, "save_thesis", out)
     text = check.run_check("APT")
     assert "Kuota analisis hari ini habis, coba lagi besok setelah 07.00 WIB" in text
     # bagian tanpa AI tetap tampil
@@ -116,8 +116,10 @@ def test_check_shows_whale_section_and_no_phase_note(ai, monkeypatch):  # noqa: 
 
     monkeypatch.setattr(stocks, "whale_view", whale)
     techs = []
-    monkeypatch.setattr(roles, "technical_views", lambda m, items: techs.extend(items) or [
-        roles.TechView(symbol=i["symbol"], style="swing", quality=8, notes="Tren naik rapi") for i in items])
+    monkeypatch.setattr(roles, "check_analyst", lambda m, payload: techs.append(payload) or roles.CheckAnalystOut(
+        tech=roles.TechView(symbol=payload["indikator"]["symbol"], style="swing", quality=8, notes="Tren naik rapi"),
+        fund=roles.FundView(symbol=payload["indikator"]["symbol"], score=7, notes="Laba stabil", personas={}),
+    ))
     monkeypatch.setattr(check, "lookup", lambda s: [Asset(symbol="NVDA", market="US", tier="L1", venues=["Ajaib"])])
     text = check.run_check("NVDA")
     assert seen["args"] == ("US", "NVDA", True)

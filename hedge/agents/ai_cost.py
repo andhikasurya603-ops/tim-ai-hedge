@@ -24,6 +24,8 @@ WIB = ZoneInfo("Asia/Jakarta")
 # (input cache hit, input cache miss, output) per 1 juta token, tarif jam sibuk
 PRICES_PEAK_USD = {"deepseek-flash": (0.006, 0.30, 1.20), "deepseek-v4-flash": (0.006, 0.30, 1.20),
                    "deepseek-v4-pro": (0.044, 1.32, 3.96)}
+PRO_MODEL = "deepseek-v4-pro"
+PRO_BUDGET_RATIO = 0.75  # pakai v4-pro selama belanja bulanan < 75% target (otomatis turun ke flash bila mendekati target)
 UNKNOWN_MODEL = "deepseek-v4-pro"  # model tak dikenal: dihitung tarif termahal
 PEAK_UTC = ((1, 4), (6, 10))
 CAP_KEY = "deepseek_cap"
@@ -110,6 +112,19 @@ def mode(job: str | None, now: datetime | None = None) -> str:
     if rp >= cap["target_rp"] or (job in PEAK_FREE_FIRST and is_peak(now)):
         return "cadangan"
     return "utama"
+
+
+def pro_allowed(now: datetime | None = None) -> bool:
+    """True bila belanja bulanan masih < 75% target (aman memakai deepseek-v4-pro untuk keputusan akhir /cek)."""
+    if not os.environ.get("SUPABASE_URL"):
+        return True
+    now = now or datetime.now(timezone.utc)
+    try:
+        cap, rp = _cap(), float(_spend(now).get("rp") or 0)
+    except Exception as e:  # noqa: BLE001
+        log.warning("Cek batas pro DeepSeek gagal: %s", type(e).__name__)
+        return False
+    return rp < float(cap["target_rp"]) * PRO_BUDGET_RATIO
 
 
 def record(model: str, usage: dict, at: datetime | None = None) -> None:
