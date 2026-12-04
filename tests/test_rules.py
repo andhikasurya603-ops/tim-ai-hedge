@@ -8,13 +8,13 @@ import pytest
 from hedge import config, rules
 from hedge.risk.levels import compute_levels
 
-MIGRATION = Path(__file__).resolve().parents[1] / "supabase" / "migrations" / "0005_learning.sql"
+MIGRATION = Path(__file__).resolve().parents[1] / "supabase" / "migrations" / "0006_learning.sql"
 
 
 def _seed_params() -> dict:
     sql = MIGRATION.read_text(encoding="utf-8")
     m = re.search(r"insert into rules \(version, params, created_by, note\)\s+values \(1, '(\{.*?\})'::jsonb", sql, re.S)
-    assert m, "baris versi 1 tidak ditemukan di 0005_learning.sql"
+    assert m, "baris versi 1 tidak ditemukan di 0006_learning.sql"
     return json.loads(m.group(1))
 
 
