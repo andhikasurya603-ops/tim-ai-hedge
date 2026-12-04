@@ -32,7 +32,7 @@ Proyek milik Andhika: tim AI yang menganalisis saham Indonesia, saham US, dan cr
 
 - Semua teks untuk pengguna (Telegram, runbook) dalam bahasa Indonesia, angka format Indonesia (`Rp9.500`, `1:2,4`).
 - Angka harga masuk, TP, SL, rasio, dan porsi modal selalu dihitung kode, tidak pernah oleh AI.
-- Biaya Rp0: jangan menambah layanan berbayar atau yang butuh kartu. Satu-satunya pengecualian (disetujui Andhika, 4 Desember 2026): API DeepSeek sebagai penyedia AI utama, saldo prabayar, dibatasi anggaran panggilan harian; Gemini dan Groq gratis tetap jadi cadangan.
+- Biaya Rp0: jangan menambah layanan berbayar atau yang butuh kartu. Satu-satunya pengecualian (disetujui Andhika, 4 Desember 2026): API DeepSeek sebagai penyedia AI utama, saldo prabayar, dibatasi anggaran panggilan harian dan batas biaya bulanan (Rp75.000 target, Rp100.000 maks; `settings.deepseek_cap`); Gemini dan Groq gratis tetap jadi cadangan.
 - Kegagalan job tidak boleh diam: selalu kirim pemberitahuan ke Telegram.
 - Rekomendasi crypto hanya untuk koin yang sudah bisa dibeli di Tokocrypto, FLOQ, Triv, atau Pintu.
 - Rumor tidak pernah menjadi satu-satunya alasan rekomendasi.

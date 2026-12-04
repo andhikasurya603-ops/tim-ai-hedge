@@ -1,4 +1,4 @@
-"""Ringkasan sore (±16.30 WIB, hari bursa) dan briefing malam (±20.00 WIB).
+"""Ringkasan sore (±17.05 WIB, hari bursa; setelah jam sibuk DeepSeek 13.00-17.00 WIB) dan briefing malam (±20.00 WIB).
 
 Jalankan: python -m hedge.pipeline.evening --mode sore|malam [--dry-run]
 Log tidak pernah mencetak isi ringkasan, modal, atau posisi.
@@ -31,7 +31,7 @@ PROMPT = Path(__file__).resolve().parents[1] / "agents" / "prompts" / "evening.m
 HARI = ("Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu")
 STATUS_NAME = {"menunggu": "menunggu harga masuk", "aktif": "aktif", "tp1": "TP1 tercapai, sisa jalan"}
 FUTURES = {"ES=F": "S&P 500 (ES=F)", "NQ=F": "Nasdaq 100 (NQ=F)"}
-SCHEDULE_MODE = {"30 9 * * 1-5": "sore", "0 13 * * *": "malam"}
+SCHEDULE_MODE = {"5 10 * * 1-5": "sore", "0 13 * * *": "malam"}
 DISCLOSURE_MAX = 10
 INTEL_MAX = 8
 

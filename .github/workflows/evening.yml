@@ -2,7 +2,7 @@ name: evening
 
 on:
   schedule:
-    - cron: "30 9 * * 1-5"   # 16.30 WIB: ringkasan sore (dilewati saat libur bursa)
+    - cron: "5 10 * * 1-5"   # 17.05 WIB: ringkasan sore (dilewati saat libur bursa); setelah jam sibuk DeepSeek
     - cron: "0 13 * * *"     # 20.00 WIB: briefing malam
   workflow_dispatch:
     inputs:

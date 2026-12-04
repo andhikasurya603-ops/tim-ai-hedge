@@ -100,7 +100,8 @@ def test_dry_run_sends_nothing(env):
 
 
 def test_mode_from_schedule():
-    assert evening.mode_for("30 9 * * 1-5", "") == "sore"
+    assert evening.mode_for("5 10 * * 1-5", "") == "sore"  # 17.05 WIB: di luar jam sibuk DeepSeek
+    assert "30 9 * * 1-5" not in evening.SCHEDULE_MODE
     assert evening.mode_for("0 13 * * *", "") == "malam"
     assert evening.mode_for("", "sore") == "sore"
     with pytest.raises(SystemExit):

@@ -16,7 +16,7 @@ from typing import TypeVar
 import httpx
 from pydantic import BaseModel, ValidationError
 
-from hedge.agents import budget
+from hedge.agents import ai_cost, budget
 
 log = logging.getLogger(__name__)
 
@@ -97,7 +97,9 @@ def _deepseek(client: httpx.Client, system: str, user: str) -> tuple[str, int]:
     if r.status_code != 200:
         raise _SwitchProvider(f"DeepSeek HTTP {r.status_code}")
     j = r.json()
-    tokens = int((j.get("usage") or {}).get("total_tokens") or 0)
+    usage = j.get("usage") or {}
+    ai_cost.record(model, usage)
+    tokens = int(usage.get("total_tokens") or 0)
     return j["choices"][0]["message"]["content"], tokens
 
 
@@ -151,6 +153,17 @@ PROVIDERS = (("deepseek", _deepseek), ("gemini", _gemini), ("groq", _groq))
 KEY_ENV = {"deepseek": "DEEPSEEK_API_KEY", "gemini": "GEMINI_API_KEY", "groq": "GROQ_API_KEY"}
 
 
+def _providers(job: str | None) -> tuple:
+    """Urutan provider: DeepSeek dipindah ke belakang atau dilewati sesuai batas biaya (ai_cost.mode)."""
+    if not os.environ.get(KEY_ENV["deepseek"]):
+        return PROVIDERS
+    m = ai_cost.mode(job)
+    if m == "utama":
+        return PROVIDERS
+    rest = tuple(p for p in PROVIDERS if p[0] != "deepseek")
+    return rest if m == "mati" else rest + tuple(p for p in PROVIDERS if p[0] == "deepseek")
+
+
 def ask_json(system: str, user: str, schema: type[T], client: httpx.Client | None = None) -> T:
     """Raise BudgetExhausted kalau kuota job aktif (budget.job) habis; LLMUnavailable kalau semua provider gagal."""
     job = budget.current_job()
@@ -159,7 +172,7 @@ def ask_json(system: str, user: str, schema: type[T], client: httpx.Client | Non
     sys_full = _system_with_schema(system, schema)
     errors: list[str] = []
     try:
-        for name, call in PROVIDERS:
+        for name, call in _providers(job):
             if not os.environ.get(KEY_ENV.get(name, "")):
                 errors.append(f"{name}: {KEY_ENV.get(name)} kosong")
                 continue

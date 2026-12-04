@@ -46,7 +46,7 @@ Laporan selalu menyebut di aplikasi mana aset bisa dibeli.
   - ringkasan tesis, ringkasan debat bull vs bear, dan sumber-sumber yang dipakai
 
   Kalau tidak ada yang layak, laporan bilang "hari ini tidak ada".
-- **Ringkasan sore ±16.30 WIB**: hasil sesi BEI dan keterbukaan informasi penting hari itu.
+- **Ringkasan sore ±17.05 WIB** (digeser dari 16.30 agar di luar jam sibuk DeepSeek, 4 Desember 2026): hasil sesi BEI dan keterbukaan informasi penting hari itu.
 - **Briefing malam ±20.00 WIB**: persiapan sesi US dan kabar crypto.
 - **Rekomendasi kilat** (di luar jadwal): hanya untuk koin yang sudah bisa dibeli di salah satu dari empat exchange (baru listing), dan untuk sinyal intel yang sangat kuat. Pengumuman listing yang belum aktif diperdagangkan cuma jadi intel, bukan rekomendasi beli. Isinya sama lengkap dengan rekomendasi pagi, dan ikut dicatat di rapor.
 - **Alert harga**: zona masuk tersentuh, TP1 (ambil sebagian, lalu SL digeser ke harga modal), TP2, trailing stop, SL, kedaluwarsa.
@@ -73,7 +73,7 @@ Laporan selalu menyebut di aplikasi mana aset bisa dibeli.
 **Tujuan**
 - Menemukan peluang terbaik di tiga pasar dan semua lapis dengan semua metode di atas.
 - Setiap rekomendasi tercatat sampai selesai dan dinilai, sehingga tim terbukti dan makin pintar dari minggu ke minggu.
-- Biaya Rp0 per bulan, tanpa kartu kredit/debit. Pengecualian (disetujui Andhika, 4 Desember 2026): API DeepSeek berbayar kecil (prabayar) sebagai penyedia AI utama.
+- Biaya Rp0 per bulan, tanpa kartu kredit/debit. Pengecualian (disetujui Andhika, 4 Desember 2026): API DeepSeek berbayar kecil (prabayar) sebagai penyedia AI utama, batas biaya Rp75.000-100.000 per bulan (`settings.deepseek_cap`).
 
 **Bukan tujuan (untuk sekarang)**
 - Eksekusi order otomatis.
@@ -251,7 +251,7 @@ Setiap fase sudah bisa dipakai sendiri.
 
 ## 14. Keputusan kecil yang diambil Claude (silakan cek)
 
-- **Jam laporan**: pagi ±07.30, sore ±16.30, malam ±20.00 WIB.
+- **Jam laporan**: pagi ±07.30, sore ±17.05, malam ±20.00 WIB.
 - **Rekomendasi kilat** cuma untuk listing baru dan sinyal intel yang sangat kuat. Selebihnya mengikuti jadwal.
 - **Modal**: modal awal portofolio simulasi Rp10 juta. Porsi dihitung dalam persen dan bisa diubah lewat `/modal`.
 - **Harga crypto**: dari Tokocrypto (pasangan IDR) kalau koinnya ada di sana. Kalau tidak, dari harga pasar global yang dikonversi ke Rupiah.

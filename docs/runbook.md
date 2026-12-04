@@ -109,7 +109,7 @@ Semua gratis, tanpa kartu. Tambahkan sebagai **GitHub Secrets** (A.4.3).
    npx supabase functions deploy monitor --no-verify-jwt
    ```
    Skema `0003_intel.sql` menambah tabel intel, tesis, katalis, reputasi sumber, cache tokenomics, dan kuota AI harian.
-6. Workflow baru otomatis aktif setelah di-push ke `main`: `intel` (tiap 30 menit) dan `evening` (16.30 WIB hari kerja = ringkasan sore, 20.00 WIB tiap hari = briefing malam).
+6. Workflow baru otomatis aktif setelah di-push ke `main`: `intel` (tiap 30 menit) dan `evening` (17.05 WIB hari kerja = ringkasan sore, 20.00 WIB tiap hari = briefing malam).
 
 ### 7. Akun tambahan Fase 3 (on-chain, listing, whale)
 
@@ -157,6 +157,18 @@ Disetujui Andhika 4 Desember 2026. DeepSeek dipanggil lebih dulu; kalau gagal at
    - *Secrets*: `DEEPSEEK_API_KEY`.
    - *Variables* (opsional): `DEEPSEEK_MODEL` (default `deepseek-flash`; pilihan lain `deepseek-v4-pro`, ±4× lebih mahal).
 5. Pantau pemakaian dan saldo di dashboard DeepSeek (*Usage*).
+
+**Batas biaya bulanan** (disetujui Andhika 4 Desember 2026: Rp75.000-100.000 per bulan). Kode menghitung biaya tiap panggilan dari jumlah token dan tarif resmi (`hedge/agents/ai_cost.py`; jam sibuk 08.00-11.00 dan 13.00-17.00 WIB Senin-Jumat, di luar itu tarif separuh) lalu menjumlahkannya per bulan di `settings.deepseek_spend`.
+- Mulai **Rp75.000** (target): job terjadwal memakai Gemini/Groq gratis lebih dulu; `/cek` tetap DeepSeek. Pemberitahuan Telegram sekali.
+- Pada **Rp100.000** (maks): DeepSeek tidak dipakai sampai tanggal 1 bulan berikutnya (WIB). Pemberitahuan Telegram sekali.
+- Job `intel` di jam sibuk selalu memakai Gemini/Groq lebih dulu. Rapat pagi (06.30 WIB), ringkasan sore (17.05 WIB), briefing malam (20.00 WIB), dan rapor Minggu sudah di luar jam sibuk.
+- Mengubah batas (mis. bulan depan):
+  ```sql
+  insert into settings (key, value) values ('deepseek_cap', '{"target_rp": 75000, "maks_rp": 100000}')
+  on conflict (key) do update set value = excluded.value;
+  ```
+- Melihat biaya bulan ini: `select value from settings where key = 'deepseek_spend';`
+- Angka ini taksiran kode (kurs USD/IDR harian); tagihan sebenarnya tetap di dashboard DeepSeek. Kalau tarif DeepSeek berubah, perbarui `PRICES_PEAK_USD` dan `PEAK_UTC` di `hedge/agents/ai_cost.py`.
 
 ## B. Uji asap
 
