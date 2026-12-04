@@ -202,10 +202,11 @@ def run_afternoon(now: datetime, *, dry_run: bool = False) -> str:
     cats = [c for c in _safe(lambda: db.catalysts_between(nd, nd), [], "Katalis", failures)
             if c["market"] == "IDX" or not c.get("symbol")][:10]
 
+    has_activity = bool(recs) or any(it.importance == "tinggi" for it in disclosures) or abs(day.chg_pct) >= 1.5
     facts = {"ihsg_pct": round(day.chg_pct, 2), "sektor": [(n, round(x, 2)) for n, x in day.sectors],
              "keterbukaan": [it.title for it in disclosures], "katalis_besok": [c["title"] for c in cats],
              "rekomendasi": [(r["symbol"], r["status"]) for r in recs]}
-    para = _opening("sore", facts)
+    para = _opening("sore", facts) if has_activity else None
 
     out = [f"<b>🌇 Ringkasan Sore</b> · {HARI[today.weekday()]}, {fmt_day(today)}"]
     if para:
@@ -254,16 +255,13 @@ def run_night(now: datetime, *, dry_run: bool = False) -> str:
     out += ["", "<b>Kabar crypto 12 jam terakhir</b>"] + ([fmt_intel_line(it) for it in cr_intel] or ["• tidak ada"])
     out += ["<b>Rekomendasi crypto terbuka</b>"] + ([_rec_line(r) for r in cr_recs] or ["• tidak ada"])
     cal_text, cal_keys, reminded = _calendar(now, failures)
+    if cal_text:
+        out += ["", cal_text]
     text = _finish(out, failures)
     if dry_run:
-        return text + (f"\n\n{cal_text}" if cal_text else "")
+        return text
     telegram.send(text)
     if cal_text:
-        try:
-            telegram.send(cal_text)
-        except Exception as e:  # noqa: BLE001 - briefing sudah terkirim; pengingat dicoba lagi besok
-            log.warning("Kirim pengingat kalender gagal: %s", type(e).__name__)
-            return text
         stamp = now.isoformat()
         _safe(lambda: db.set_setting(REMINDED_KEY, {**reminded, **{k: stamp for k in cal_keys}}), None,
               "Simpan pengingat kalender", [])

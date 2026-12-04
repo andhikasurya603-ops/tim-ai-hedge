@@ -133,14 +133,24 @@ def test_night_sends_calendar_reminder_once(env, monkeypatch):
 
     monkeypatch.setattr(evening.calendar_alert, "build", build)
     text = evening.run_night(THU_NIGHT)
-    assert env["sent"] == [text, "⏰ <b>Pengingat kalender</b> · isi"]
+    # Digabung menjadi satu pesan dengan briefing malam (kurangi kebisingan)
+    assert env["sent"] == [text]
+    assert "⏰ <b>Pengingat kalender</b> · isi" in text
     assert set(store["calendar_reminded"]) == {"k1"}
-    evening.run_night(THU_NIGHT)
-    assert len(env["sent"]) == 3 and seen[-1] == {"k1"}  # tidak diulang
+    text2 = evening.run_night(THU_NIGHT)
+    assert len(env["sent"]) == 2 and "Pengingat kalender" not in text2 and seen[-1] == {"k1"}
 
 
 def test_night_dry_run_includes_calendar(env, monkeypatch):
     monkeypatch.setattr(evening.calendar_alert, "build", lambda now, reminded=None, failures=None: ("⏰ kal", ["k"]))
     monkeypatch.setattr(db, "get_setting", lambda k: None)
     text = evening.run_night(THU_NIGHT, dry_run=True)
-    assert text.endswith("⏰ kal") and env["sent"] == []
+    assert "⏰ kal" in text and env["sent"] == []
+
+
+def test_afternoon_skips_ai_on_quiet_day(env, monkeypatch):
+    monkeypatch.setattr(db, "open_recommendations", lambda: [])
+    monkeypatch.setattr(db, "recent_intel", lambda hours=48: [])
+    text = evening.run_afternoon(THU_PM)
+    assert env["jobs"] == []  # hari tenang tanpa posisi/keterbukaan penting: tidak buang panggilan AI
+    assert "Ringkasan Sore" in text and "IHSG" in text

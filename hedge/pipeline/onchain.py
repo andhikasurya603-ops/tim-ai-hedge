@@ -406,12 +406,16 @@ def run_onchain(now: datetime, *, dry_run: bool = False) -> OnchainResult:
                     f.append(f"Kirim alert smart money: {type(e).__name__}")
     new = {it.hash for it in db.upsert_intel([it for _, _, it in items])} if items else set()
     fresh = [(sym, s) for sym, s, it in items if it.hash in new]
+    local_h = now.astimezone(WIB).hour
+    quiet = local_h >= 22 or local_h < 6
     for sym, s, it in items:
         if it.hash not in new:
             continue
         emergency = s.kind in EMERGENCY
         if emergency and sym not in important:
             continue  # dompet tim / whale ke exchange pada koin lain: cukup jadi intel
+        if not emergency and quiet:
+            continue  # sinyal non-darurat malam hari (22.00-06.00 WIB): masuk ringkasan pagi saja
         try:
             telegram.send(format_alert(it, [sym], it.summary, emergency=emergency))
             res.alerts += 1

@@ -265,7 +265,9 @@ def _run_intel(now: datetime, *, dry_run: bool) -> IntelRunResult:
                 syms = [s for (m, s), k in zip(hit, keys) if k in fresh_keys]
                 pending.append((format_alert(it, syms, it.summary, emergency=True), fresh_keys, None, it.id))
             continue
-        if (it.kind == "rumor" and (it.credibility or 0) >= INTEL_RUMOR_MIN and it.assets
+        local_h = now.astimezone(WIB).hour
+        quiet = local_h >= 22 or local_h < 6
+        if (not quiet and it.kind == "rumor" and (it.credibility or 0) >= INTEL_RUMOR_MIN and it.assets
                 and it.story_id not in alerted_stories and it.story_id not in claimed
                 and daily < INTEL_ALERTS_PER_DAY):
             claimed.add(it.story_id)
