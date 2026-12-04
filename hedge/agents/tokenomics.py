@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 from hedge.agents import budget
 from hedge.agents.llm import ask_json
 from hedge.agents.roles import load_prompt
-from hedge.data import coingecko
+from hedge.data import coingecko, defillama
 
 log = logging.getLogger(__name__)
 
@@ -42,6 +42,7 @@ class TokenomicsAI(BaseModel):
 class TokenomicsView(TokenomicsAI):
     data: dict = Field(default_factory=dict)
     whitepaper_used: bool = False
+    defillama: dict = Field(default_factory=dict)  # TVL/fee/pendapatan, selalu diambil segar (bukan dari cache AI)
 
 
 # ---------- data CoinGecko ----------
@@ -162,6 +163,14 @@ def cache_put(symbol: str, view: TokenomicsView) -> None:
                                                   "at": datetime.now(timezone.utc).isoformat()}).execute()
 
 
+def _llama(cid: str | None) -> dict:
+    try:
+        return defillama.fundamentals(cid) or {}
+    except Exception as e:  # noqa: BLE001 - DefiLlama gagal: analisis tetap jalan tanpa TVL
+        log.info("DefiLlama gagal: %s", type(e).__name__)
+        return {}
+
+
 # ---------- analis ----------
 
 def tokenomics_view(symbol: str, *, job: str, now: datetime | None = None) -> TokenomicsView:
@@ -174,18 +183,23 @@ def tokenomics_view(symbol: str, *, job: str, now: datetime | None = None) -> To
         log.info("Cache tokenomics gagal: %s", type(e).__name__)
         cached = None
     if cached and now - cached[1] < timedelta(days=CACHE_DAYS):
-        return TokenomicsView(**cached[0])
+        view = TokenomicsView(**cached[0])
+        view.defillama = _llama(coingecko_id(symbol))
+        return view
 
     cid = coingecko_id(symbol)
+    llama = _llama(cid)
     coin = coin_data(cid) if cid else {}
     data = supply_data(coin) if coin else {}
     wp_url = ((coin.get("links") or {}).get("whitepaper") or "").strip() or None
     wp, wp_ok = whitepaper_text(wp_url)
     payload = {"simbol": symbol, "nama": coin.get("name"), "deskripsi": ((coin.get("description") or {}).get("en") or "")[:2000],
                "data_suplai": data, "whitepaper": wp if wp_ok else "tidak tersedia"}
+    if llama:
+        payload["data_defillama"] = llama
     with budget.job(job):
         ai = ask_json(load_prompt("tokenomics"), json.dumps(payload, ensure_ascii=False, default=str), TokenomicsAI)
-    view = TokenomicsView(**ai.model_dump(), data=data, whitepaper_used=wp_ok)
+    view = TokenomicsView(**ai.model_dump(), data=data, whitepaper_used=wp_ok, defillama=llama)
     try:
         cache_put(symbol, view)
     except Exception as e:  # noqa: BLE001

@@ -14,7 +14,7 @@ from hedge import config, runlog
 from hedge.agents import budget, roles, thesis, tokenomics
 from hedge.agents.llm import LLMUnavailable
 from hedge.analysis import fundamentals, macro
-from hedge.data import listings, prices, universe
+from hedge.data import defillama, listings, prices, universe
 from hedge.data.universe import IDX_MANUAL, IDX_VENUES, classify_tier
 from hedge.intel import symbol_news
 from hedge.models import Asset
@@ -148,6 +148,7 @@ def _tokenomics_lines(tok) -> list[str]:
                        ("Audit", tok.audit)):
         if val:
             lines.append(f"• {label}: {esc(val)}")
+    lines += defillama.lines(tok.defillama)
     if tok.red_flags:
         lines.append(f"• 🚩 Tanda bahaya: {esc('; '.join(tok.red_flags))}")
     return lines

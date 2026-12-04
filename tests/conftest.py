@@ -22,6 +22,14 @@ def _no_symbol_news(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_defillama(monkeypatch):
+    """Tes tidak mengunduh daftar protokol DefiLlama kecuali tes menggantinya."""
+    from hedge.data import defillama
+
+    monkeypatch.setattr(defillama, "fundamentals", lambda cid: None)
+
+
+@pytest.fixture(autouse=True)
 def _no_gate_derivatives(monkeypatch):
     """Tes tidak memanggil Gate sungguhan untuk data derivatif kecuali tes menggantinya."""
     from hedge.data import derivatives
