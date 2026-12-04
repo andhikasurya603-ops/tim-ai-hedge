@@ -70,6 +70,7 @@ Jangan pernah menempel kunci API ke kode, commit, atau chat. Kunci hanya masuk k
    `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, `GEMINI_API_KEY`, `GROQ_API_KEY`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`.
    Fase 2 menambah: `SEC_USER_AGENT`, `REDDIT_CLIENT_ID`, `REDDIT_CLIENT_SECRET`, `CRYPTOPANIC_TOKEN` (opsional), `IDX_RELAY_URLS`, `IDX_RELAY_SECRET` (lihat A.6).
    Fase 3 menambah: `ETHERSCAN_API_KEY`, `HELIUS_API_KEY` (lihat A.7).
+   Opsional: `COINGECKO_API_KEY` (lihat A.8).
 4. Tab *Variables* (opsional): `GEMINI_MODEL`, `GROQ_MODEL`.
 5. *Settings → Actions → General → Workflow permissions*: pilih **Read and write** (dipakai workflow `keepalive`).
 
@@ -133,6 +134,17 @@ Semua gratis, tanpa kartu. Tambahkan sebagai **GitHub Secrets** (A.4.3).
    on conflict (key) do update set value = 'true';
    ```
    Sebelum ini dijalankan, listing baru dan sinyal on-chain hanya dicatat sebagai intel tanpa rapat kilat.
+
+### 8. Kunci Demo CoinGecko (opsional, `COINGECKO_API_KEY`)
+
+Tanpa kunci, CoinGecko tetap jalan dengan batas publik yang kecil (job on-chain pernah gagal mengambil alamat kontrak karena batas ini). Kunci Demo gratis, tanpa kartu: 10.000 panggilan/bulan, 100 per menit.
+
+1. Buka <https://www.coingecko.com/en/api/pricing> → pilih **Demo** (gratis) → daftar dengan email.
+2. Masuk ke *Developer Dashboard* → *Add New Key* → salin kunci (diawali `CG-`).
+3. GitHub → *Settings → Secrets and variables → Actions → New repository secret*: nama `COINGECKO_API_KEY`, isi kuncinya.
+4. Tidak perlu deploy ulang. Job berikutnya otomatis memakai kunci ini (header `x-cg-demo-api-key`).
+
+Jangan kirim kuncinya lewat chat; cukup simpan di GitHub Secrets (dan `.env` lokal kalau perlu uji lokal).
 
 ## B. Uji asap
 
@@ -273,6 +285,13 @@ Sesuai aturan proyek, sumber yang berubah/mati diganti alternatif **gratis**:
 - **RPC publik EVM** (cadangan tanpa kunci Etherscan, dicek 4 Desember 2026): publicnode Arbitrum kini meminta token untuk `eth_getLogs`, jadi Arbitrum memakai RPC resmi gratis `arb1.arbitrum.io/rpc` (publicnode sebagai cadangan). publicnode Ethereum hanya menyimpan log ±1–2 hari terakhir: kalau job `onchain` mati lebih lama tanpa `ETHERSCAN_API_KEY`, celah itu dilewati. Daftar RPC ada di `PUBLIC_RPC` (`hedge/onchain/evm.py`); RPC di daftar dicoba berurutan.
 - **Router DEX / bot MEV**: router atau agregator DEX yang meneruskan token dari pool bisa terbaca sebagai pembeli "akumulasi berulang". Router umum (1inch, 0x, Uniswap, PancakeSwap) sudah ada di `data/dex_contracts.csv` dan diperlakukan seperti pool. Kalau sinyal seperti itu muncul berulang dari alamat kontrak lain, cek di explorer; kalau memang router/agregator/bot, tambahkan ke `data/dex_contracts.csv` (kolom `chain,address,name`). Jangan masukkan router ke `exchange_wallets.csv`: penjualan lewat router akan terbaca sebagai kiriman ke exchange.
 
+- **Harga crypto rupiah** (dicek 4 Desember 2026): sumber pertama kini **Indodax** (`indodax.com/tradingview/history_v2`, candle harian dan per jam IDR, gratis tanpa kunci). Indodax hanya dipakai sebagai sumber harga, bukan tempat beli. Koin yang tidak ada di Indodax, datanya basi (lebih dari 3 hari), atau pasarnya tipis (nilai transaksi harian median < Rp100 juta) pindah ke Tokocrypto lalu harga global × kurs. Harga global kini dicoba dari **Binance market data** (`data-api.binance.vision`, tanpa kunci, riwayat sampai 800 hari) lebih dulu, lalu Gate → KuCoin → OKX. Indodax dan Binance market data ikut dalam daftar host relai (dari runner AS dicoba langsung dulu; kalau diblokir, lewat relai Tokyo yang sudah diuji 200).
+- **Kurs USD/IDR cadangan** (dicek 4 Desember 2026): kalau Yahoo `IDR=X` gagal, kurs diambil dari `open.er-api.com` lalu Frankfurter. Snapshot makro (agent Makro, porsi saham US) juga memakai cadangan ini.
+- **CoinGecko**: semua panggilan lewat `hedge/data/coingecko.py`. Kunci Demo gratis opsional (A.8).
+- **Suasana pasar crypto** (laporan pagi): Fear & Greed dari `api.alternative.me/fng` (wajib menyebut sumber "alternative.me", sudah tercetak di laporan), funding rate BTC dari Gate (`api.gateio.ws/api/v4/futures/usdt/funding_rate`; Binance/Bybit/OKX memblokir IP AS), pasokan stablecoin dari DefiLlama (`stablecoins.llama.fi/stablecoincharts/all`). Sumber yang gagal disebut di "Sumber yang gagal".
+- **Boost DexScreener** (`api.dexscreener.com/token-boosts/{top,latest}/v1`): koin micin atau listing baru yang sedang dipromosikan berbayar diberi peringatan di laporan pagi. Dicocokkan lewat alamat kontrak di tabel `token_contracts`, jadi koin yang kontraknya belum tersimpan tidak terdeteksi.
+- Riset lengkap sumber gratis (yang jalan dan yang mati): `docs/riset-sumber-data.md`.
+
 ## G. Sumber berita & rumor (`data/sources.yaml`)
 
 Tiap baris satu sumber: `id` (unik, dipakai di skor reputasi), `type` (`rss`, `reddit`, `telegram_public`, `cryptopanic`), alamat (`url` untuk RSS, `name` untuk subreddit/kanal Telegram publik), `market` (`IDX`/`US`/`CRYPTO`), `default_kind` (`berita` atau `rumor`), dan `prior` (reputasi awal 0–1).
@@ -281,6 +300,7 @@ Tiap baris satu sumber: `id` (unik, dipakai di skor reputasi), `type` (`rss`, `r
 - **Menghapus**: hapus barisnya. Riwayat item lama tetap tersimpan.
 - Uji tanpa kirim apa pun: `.venv\Scripts\python scripts\smoke.py --dry-run --phase 2`. Sumber baru harus muncul di daftar `intel: ... dari N sumber`.
 - Jangan menambah sumber berbayar atau yang butuh kartu.
+- Feed tambahan 4 Desember 2026: Google News RSS (`gnews_ihsg`, `gnews_kripto`; tautannya lewat news.google.com), Detik Finance, Kontan Investasi, Liputan6 Bisnis, Okezone Ekonomi, Seeking Alpha, Nasdaq, Blockchainmedia.id, The Block, Bitcoin Magazine. Tempo Bisnis dan Blockworks tidak dipasang: feed-nya masih 200 tapi berhenti diperbarui (terakhir 26 November 2026 dan Januari 2026).
 
 ## H. Kalender makro tahunan (`data/macro_calendar.csv`, tiap Januari)
 

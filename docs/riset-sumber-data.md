@@ -59,7 +59,22 @@ Aturan proyek tetap berlaku: biaya Rp0, tanpa kartu. Sumber yang butuh kunci gra
 - **Gate** (harga global crypto): 200.
 - **SEC EDGAR**: 403 dari uji ini hanya karena User-Agent uji tidak berisi kontak. Job memakai `SEC_USER_AGENT`, jadi tidak terdampak.
 
-## 4. Urutan yang disarankan
+## 4. Status pemasangan (4 Desember 2026)
+
+| Sumber | Status |
+|---|---|
+| Indodax (harga IDR) | Terpasang, sumber harga crypto pertama. Lewat relai Tokyo: 200. |
+| Binance market data (`data-api.binance.vision`) | Terpasang untuk harga global dan riwayat sampai 800 hari. Lewat relai Tokyo: 200. |
+| Binance Vision (ZIP) | Belum. Riwayat 800 hari dari market data sudah cukup untuk backtest 12 bulan. |
+| CoinGecko Demo | Kode siap; aktif setelah Andhika mengisi secret `COINGECKO_API_KEY` (runbook A.8). |
+| Kurs cadangan (open.er-api, Frankfurter) | Terpasang. |
+| Fear & Greed, funding Gate, stablecoin DefiLlama | Terpasang sebagai seksi "Suasana pasar crypto" di laporan pagi dan masukan agent Makro. |
+| RSS baru | 11 feed terpasang. Tempo Bisnis dan Blockworks tidak: feed berhenti diperbarui. |
+| DexScreener boost | Terpasang sebagai peringatan untuk micin dan listing baru. |
+| GeckoTerminal | Tidak dipasang. Rekomendasi crypto hanya untuk koin di Tokocrypto, FLOQ, Triv, atau Pintu; pool DEX yang belum listing di sana tidak bisa direkomendasikan. |
+| DefiLlama TVL dan fee per protokol | Belum. Kandidat berikutnya untuk agent Tokenomics. |
+
+## 5. Urutan yang disarankan (saat riset)
 
 1. **Indodax sebagai sumber harga IDR utama** untuk koin yang ada di sana; cadangan tetap Gate × kurs. Dampak terbesar: harga dan level di rekomendasi crypto memakai harga pasar rupiah sungguhan.
 2. **Binance (`data-api.binance.vision` + Binance Vision) untuk riwayat panjang backtest crypto**, setelah diuji dari runner GitHub (pakai relai Tokyo kalau 451).

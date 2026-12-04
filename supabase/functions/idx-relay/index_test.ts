@@ -1,5 +1,5 @@
 import { assertEquals } from "jsr:@std/assert@1";
-import { handleRelay } from "./index.ts";
+import { allowedTarget, handleRelay } from "./index.ts";
 
 const ok = (async () => new Response('{"ResultCount":0}', { status: 200 })) as unknown as typeof fetch;
 
@@ -45,4 +45,24 @@ Deno.test("relai juga meneruskan ke Tokocrypto (diblokir dari IP AS)", async () 
     "https://cloudme-toko.2meta.app/api/v1/klines?symbol=BTCIDR&interval=1d&limit=2"]);
   assertEquals(seen.every((s) => s[1]?.startsWith("https://www.tokocrypto.com/")), true); // bukan Referer BEI
   assertEquals((await handleRelay(req("https://tokocrypto.com.evil.com/a"), "s", f)).status, 400);
+});
+
+Deno.test("relai meneruskan harga crypto Indodax dan Binance market data", async () => {
+  const seen: [string, string | null][] = [];
+  const f = (async (u: string, init?: RequestInit) => (
+    seen.push([String(u), new Headers(init?.headers).get("Referer")]), new Response("[]", { status: 200 })
+  )) as unknown as typeof fetch;
+  const urls = ["https://indodax.com/api/pairs",
+    "https://data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=2"];
+  for (const u of urls) assertEquals((await handleRelay(req(u), "s", f)).status, 200, u);
+  assertEquals(seen.map((s) => s[0]), urls);
+  assertEquals(seen[0][1]?.startsWith("https://indodax.com/"), true);
+  assertEquals(seen[1][1]?.includes("idx.co.id"), false);
+  assertEquals((await handleRelay(req("https://api.binance.com/api/v3/time"), "s", f)).status, 400);
+});
+
+Deno.test("host prototipe objek tidak lolos daftar izin", () => {
+  for (const u of ["https://constructor/x", "https://__proto__/x", "https://hasownproperty/x"]) {
+    assertEquals(allowedTarget(u), null, u);
+  }
 });
