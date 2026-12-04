@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Literal
@@ -218,6 +219,14 @@ def _news_safe() -> list[str]:
 
 # ---------- teks ----------
 
+UNITS = {"K": " rb", "M": " jt", "B": " M", "T": " T"}
+
+
+def id_num(s: str) -> str:
+    """Angka ForexFactory (format Inggris) ke format Indonesia: 0.3% -> 0,3%, 92K -> 92 rb, 2.1B -> 2,1 M."""
+    s = re.sub(r"(?<=\d)\.(?=\d)", ",", s.strip())
+    return re.sub(r"(?<=\d)([KMBT])(?![A-Za-z])", lambda m: UNITS[m.group(1)], s)
+
 def _day(d: date) -> str:
     return f"{HARI[d.weekday()]} {d.day} {BULAN[d.month]}"
 
@@ -228,8 +237,8 @@ def _line(e: Event) -> str:
     sym = f"{esc(e.symbol)} · " if e.symbol else ""
     name = e.name or e.title
     line = f"• {when} · {who}{sym}{fmt_link(name, e.url)}"
-    nums = [x for x in (f"perkiraan {e.forecast}" if e.forecast else "",
-                        f"sebelumnya {e.previous}" if e.previous else "") if x]
+    nums = [x for x in (f"perkiraan {id_num(e.forecast)}" if e.forecast else "",
+                        f"sebelumnya {id_num(e.previous)}" if e.previous else "") if x]
     if nums:
         line += f" ({esc(' · '.join(nums))})"
     line += f" — {LABEL.get(e.sentiment, LABEL['belum_diketahui'])}"

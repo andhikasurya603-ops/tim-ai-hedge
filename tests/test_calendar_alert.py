@@ -75,7 +75,7 @@ def test_sentiment_code_rules_and_ai(src):
     text, keys = ca.build(NIGHT)
     assert "🟢 positif: pembagian dividen" in text
     assert "Data tenaga kerja AS" in text and "🟢 positif: Perkiraan membaik" in text
-    assert "perkiraan 50K · sebelumnya 22K" in text
+    assert "perkiraan 50 rb · sebelumnya 22 rb" in text
     assert src["ai_calls"] == 1 and [a["judul"] for a in src["payload"]["acara"]] == ["Non-Farm Employment Change"]
     assert text.startswith("⏰ <b>Pengingat kalender</b>")
     assert "<b>🌍 Makro dunia</b>" in text and "<b>🇮🇩 Indonesia</b>" in text
@@ -106,3 +106,8 @@ def test_ff_failure_falls_back_and_reports(src, monkeypatch):
     failures = []
     text, _ = ca.build(NIGHT, failures=failures)
     assert "Keputusan FOMC" in text and failures[0] == "Kalender makro dunia (ForexFactory)"
+
+
+def test_ff_numbers_in_indonesian_format():
+    assert ca.id_num("0.3%") == "0,3%" and ca.id_num("92K") == "92 rb" and ca.id_num("1.25M") == "1,25 jt"
+    assert ca.id_num("-0.1%") == "-0,1%" and ca.id_num("2.1B") == "2,1 M" and ca.id_num("") == ""
