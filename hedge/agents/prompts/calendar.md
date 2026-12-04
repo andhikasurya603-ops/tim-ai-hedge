@@ -9,4 +9,4 @@ Untuk tiap acara kalender, isi:
 Dasar penilaian hanya data yang diberikan: angka perkiraan (forecast) dibanding angka sebelumnya, dan berita terbaru.
 Contoh: inflasi diperkirakan turun, suku bunga diperkirakan turun, atau pertumbuhan diperkirakan membaik tanpa memicu
 inflasi biasanya positif; kebalikannya negatif. Kalau tidak ada perkiraan dan berita yang relevan, isi "belum_diketahui".
-Jangan mengarang angka.
+Jangan mengarang angka. Tulis angka dalam format Indonesia seperti di data (92 rb, 0,3%).

@@ -193,8 +193,8 @@ def judge(events: list[Event], failures: list[str] | None = None) -> None:
     if not ask:
         return
     payload = {"acara": [{"id": i, "judul": e.title, "tanggal": e.day.isoformat(), "jam_wib": e.time,
-                          "negara_atau_pasar": e.flag or e.section, "kode": e.symbol, "perkiraan": e.forecast or None,
-                          "sebelumnya": e.previous or None} for i, e in enumerate(ask)],
+                          "negara_atau_pasar": e.flag or e.section, "kode": e.symbol, "perkiraan": id_num(e.forecast) or None,
+                          "sebelumnya": id_num(e.previous) or None} for i, e in enumerate(ask)],
                "berita_terbaru": _news_safe()}
     try:
         res = _ask(payload)

@@ -76,6 +76,7 @@ def test_sentiment_code_rules_and_ai(src):
     assert "🟢 positif: pembagian dividen" in text
     assert "Data tenaga kerja AS" in text and "🟢 positif: Perkiraan membaik" in text
     assert "perkiraan 50 rb · sebelumnya 22 rb" in text
+    assert (src["payload"]["acara"][0]["perkiraan"], src["payload"]["acara"][0]["sebelumnya"]) == ("50 rb", "22 rb")
     assert src["ai_calls"] == 1 and [a["judul"] for a in src["payload"]["acara"]] == ["Non-Farm Employment Change"]
     assert text.startswith("⏰ <b>Pengingat kalender</b>")
     assert "<b>🌍 Makro dunia</b>" in text and "<b>🇮🇩 Indonesia</b>" in text
