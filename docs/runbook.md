@@ -70,7 +70,7 @@ Jangan pernah menempel kunci API ke kode, commit, atau chat. Kunci hanya masuk k
    `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, `GEMINI_API_KEY`, `GROQ_API_KEY`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`.
    Fase 2 menambah: `SEC_USER_AGENT`, `REDDIT_CLIENT_ID`, `REDDIT_CLIENT_SECRET`, `CRYPTOPANIC_TOKEN` (opsional), `IDX_RELAY_URLS`, `IDX_RELAY_SECRET` (lihat A.6).
    Fase 3 menambah: `ETHERSCAN_API_KEY`, `HELIUS_API_KEY` (lihat A.7).
-   Opsional: `COINGECKO_API_KEY` (lihat A.8).
+   Opsional: `COINGECKO_API_KEY` (lihat A.8), `DEEPSEEK_API_KEY` (lihat A.9).
 4. Tab *Variables* (opsional): `GEMINI_MODEL`, `GROQ_MODEL`.
 5. *Settings → Actions → General → Workflow permissions*: pilih **Read and write** (dipakai workflow `keepalive`).
 
@@ -145,6 +145,18 @@ Tanpa kunci, CoinGecko tetap jalan dengan batas publik yang kecil (job on-chain 
 4. Tidak perlu deploy ulang. Job berikutnya otomatis memakai kunci ini (header `x-cg-demo-api-key`).
 
 Jangan kirim kuncinya lewat chat; cukup simpan di GitHub Secrets (dan `.env` lokal kalau perlu uji lokal).
+
+### 9. DeepSeek (AI utama, berbayar kecil, `DEEPSEEK_API_KEY`)
+
+Disetujui Andhika 4 Desember 2026. DeepSeek dipanggil lebih dulu; kalau gagal atau saldonya habis, analisis pindah ke Gemini lalu Groq (gratis). Saldo habis (HTTP 402) memicu pemberitahuan Telegram paling banyak sekali sehari. Biaya dibatasi jatah panggilan harian (`settings.ai_budget`, maksimal 190 panggilan/hari) dan saldo prabayar.
+
+1. Daftar di <https://platform.deepseek.com> → *Top up* saldo (prabayar).
+2. *API keys* → *Create new API key* → salin (diawali `sk-`). Jangan kirim kuncinya lewat chat.
+3. Simpan di `.env` lokal: `DEEPSEEK_API_KEY=sk-...`.
+4. GitHub → *Settings → Secrets and variables → Actions*:
+   - *Secrets*: `DEEPSEEK_API_KEY`.
+   - *Variables* (opsional): `DEEPSEEK_MODEL` (default `deepseek-chat`).
+5. Pantau pemakaian dan saldo di dashboard DeepSeek (*Usage*).
 
 ## B. Uji asap
 

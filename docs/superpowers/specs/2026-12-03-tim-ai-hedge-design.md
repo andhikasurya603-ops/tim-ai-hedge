@@ -73,7 +73,7 @@ Laporan selalu menyebut di aplikasi mana aset bisa dibeli.
 **Tujuan**
 - Menemukan peluang terbaik di tiga pasar dan semua lapis dengan semua metode di atas.
 - Setiap rekomendasi tercatat sampai selesai dan dinilai, sehingga tim terbukti dan makin pintar dari minggu ke minggu.
-- Biaya Rp0 per bulan, tanpa kartu kredit/debit.
+- Biaya Rp0 per bulan, tanpa kartu kredit/debit. Pengecualian (disetujui Andhika, 4 Desember 2026): API DeepSeek berbayar kecil (prabayar) sebagai penyedia AI utama.
 
 **Bukan tujuan (untuk sekarang)**
 - Eksekusi order otomatis.

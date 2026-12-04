@@ -1,6 +1,8 @@
-"""Klien LLM: Gemini (utama) → Groq (cadangan), keluaran JSON tervalidasi pydantic.
+"""Klien LLM: DeepSeek (berbayar kecil, kalau DEEPSEEK_API_KEY ada) → Gemini → Groq (gratis, cadangan).
 
-Nama model dibaca dari env GEMINI_MODEL / GROQ_MODEL; default di bawah hanya cadangan.
+Keluaran JSON tervalidasi pydantic. Nama model dibaca dari env DEEPSEEK_MODEL / GEMINI_MODEL / GROQ_MODEL;
+default di bawah hanya cadangan. Saldo DeepSeek habis (HTTP 402): pindah ke cadangan gratis dan kirim
+pemberitahuan Telegram sekali sehari.
 """
 from __future__ import annotations
 
@@ -20,6 +22,7 @@ log = logging.getLogger(__name__)
 
 T = TypeVar("T", bound=BaseModel)
 
+DEFAULT_DEEPSEEK_MODEL = "deepseek-chat"
 DEFAULT_GEMINI_MODEL = "gemini-flash-latest"
 DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"  # llama-3.3-70b-versatile dicabut Groq (Des 2026)
 TIMEOUT = 90
@@ -45,6 +48,57 @@ def _extract_json(text: str) -> str:
 def _system_with_schema(system: str, schema: type[BaseModel]) -> str:
     return (f"{system}\n\nBalas HANYA dengan satu objek JSON valid (tanpa teks lain) "
             f"yang sesuai skema JSON berikut:\n{json.dumps(schema.model_json_schema(), ensure_ascii=False)}")
+
+
+DEEPSEEK_URL = "https://api.deepseek.com/chat/completions"
+BALANCE_ALERT_KEY = "deepseek_balance_alert"
+
+
+def _notify_deepseek_balance() -> None:
+    """Pemberitahuan saldo DeepSeek habis, paling banyak sekali per hari (WIB). Tidak pernah raise."""
+    if not os.environ.get("SUPABASE_URL"):
+        return
+    try:
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        from hedge.notify import telegram
+        from hedge.store import db
+
+        today = datetime.now(ZoneInfo("Asia/Jakarta")).date().isoformat()
+        if db.get_setting(BALANCE_ALERT_KEY) == today:
+            return
+        db.set_setting(BALANCE_ALERT_KEY, today)
+        telegram.send("⚠️ Saldo DeepSeek habis. Analisis AI sementara memakai Gemini/Groq gratis "
+                      "(bisa kena batas kuota). Isi ulang saldo di platform.deepseek.com.")
+    except Exception as e:  # noqa: BLE001
+        log.warning("Pemberitahuan saldo DeepSeek gagal: %s", type(e).__name__)
+
+
+def _deepseek(client: httpx.Client, system: str, user: str) -> tuple[str, int]:
+    key = os.environ.get("DEEPSEEK_API_KEY")
+    if not key:
+        raise _SwitchProvider("DEEPSEEK_API_KEY kosong")
+    model = os.environ.get("DEEPSEEK_MODEL") or DEFAULT_DEEPSEEK_MODEL
+    r = client.post(
+        DEEPSEEK_URL,
+        headers={"Authorization": f"Bearer {key}"},
+        json={
+            "model": model,
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+            "response_format": {"type": "json_object"},
+            "temperature": 0.3,
+        },
+        timeout=TIMEOUT,
+    )
+    if r.status_code == 402:
+        _notify_deepseek_balance()
+        raise _SwitchProvider("DeepSeek HTTP 402 (saldo habis)")
+    if r.status_code != 200:
+        raise _SwitchProvider(f"DeepSeek HTTP {r.status_code}")
+    j = r.json()
+    tokens = int((j.get("usage") or {}).get("total_tokens") or 0)
+    return j["choices"][0]["message"]["content"], tokens
 
 
 def _gemini(client: httpx.Client, system: str, user: str) -> tuple[str, int]:
@@ -93,8 +147,8 @@ def _groq(client: httpx.Client, system: str, user: str) -> tuple[str, int]:
     return j["choices"][0]["message"]["content"], tokens
 
 
-PROVIDERS = (("gemini", _gemini), ("groq", _groq))
-KEY_ENV = {"gemini": "GEMINI_API_KEY", "groq": "GROQ_API_KEY"}
+PROVIDERS = (("deepseek", _deepseek), ("gemini", _gemini), ("groq", _groq))
+KEY_ENV = {"deepseek": "DEEPSEEK_API_KEY", "gemini": "GEMINI_API_KEY", "groq": "GROQ_API_KEY"}
 
 
 def ask_json(system: str, user: str, schema: type[T], client: httpx.Client | None = None) -> T:
