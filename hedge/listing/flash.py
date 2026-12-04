@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from hedge import config
 from hedge.agents import budget, roles
 from hedge.agents.llm import LLMUnavailable
+from hedge.audit import attribution
 from hedge.data import listings, prices
 from hedge.intel.normalize import IntelItem
 from hedge.models import Asset, Pick
@@ -139,7 +140,13 @@ def run_flash(market: str, symbol: str, reason: str, *, dry_run: bool = False,
     text = "\n".join(lines)
     if dry_run:
         return text
-    db.insert_recommendation(pick, s, fx_at_entry=fx, expires_at=expires_at("harian", market, now),
-                             price_source=prices.price_source(asset))
+    rec_id = db.insert_recommendation(pick, s, fx_at_entry=fx, expires_at=expires_at("harian", market, now),
+                                      price_source=prices.price_source(asset))
+    try:
+        an = roles.Analyzed(asset=asset, style="harian", levels=levels, conviction=p.conviction, thesis=p.thesis,
+                            bull=bull, bear=bear, tech=v, fund=None)
+        db.insert_opinions(rec_id, attribution.opinions_for(an))
+    except Exception as e:  # noqa: BLE001 — atribusi gagal tidak membatalkan rekomendasi
+        log.warning("Atribusi agent rapat kilat gagal: %s", type(e).__name__)
     telegram.send(text)
     return text

@@ -15,6 +15,10 @@ class Db:
     def __init__(self, micin=0.0):
         self.recs, self.health, self.settings, self.intel = [], [], {"capital": 10_000_000}, []
         self.micin = micin
+        self.opinions = []
+
+    def insert_opinions(self, rec_id, ops):
+        self.opinions.append((rec_id, ops))
 
     def get_setting(self, k):
         return self.settings.get(k)
@@ -116,3 +120,11 @@ def test_flash_dry_run_writes_and_sends_nothing(env):
     db, sent, calls = env
     text = flash.run_flash("CRYPTO", "NEWC", "listing baru di Pintu", now=NOW, dry_run=True)
     assert text and text.startswith("⚡ Rekomendasi kilat") and db.recs == [] and sent == [] and db.health == []
+
+
+def test_flash_writes_agent_opinions(env):
+    db, sent, calls = env
+    flash.run_flash("CRYPTO", "NEWC", "listing baru di Pintu", now=NOW)
+    (rec_id, ops), = db.opinions
+    assert rec_id == "rec1"
+    assert {(o.agent, o.stance) for o in ops} == {("teknikal", "dukung"), ("bull", "dukung"), ("bear", "tolak")}

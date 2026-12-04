@@ -73,6 +73,8 @@ def fake(monkeypatch):
         return "id"
 
     monkeypatch.setattr(db, "insert_recommendation", insert)
+    f.opinions = []
+    monkeypatch.setattr(db, "insert_opinions", lambda rec_id, ops: f.opinions.append((rec_id, ops)))
     monkeypatch.setattr(telegram, "send", lambda text, **k: f.sent.append(text))
     # konteks intel (Fase 2): hermetis, tanpa jaringan/DB
     from hedge.agents import thesis

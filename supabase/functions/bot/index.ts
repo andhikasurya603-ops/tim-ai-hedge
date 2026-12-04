@@ -209,6 +209,7 @@ export async function handleUpdate(update: Row, deps: BotDeps): Promise<void> {
         const left = Number(p.qty_open) - take;
         await db.updatePosition(p.id, {
           qty_open: left, realized_pnl: Number(p.realized_pnl ?? 0) + piece, last_price: parsed.price,
+          exit_price: parsed.price,
           ...(left <= 1e-12 ? { status: "ditutup", closed_at: new Date().toISOString() } : {}),
         });
       }

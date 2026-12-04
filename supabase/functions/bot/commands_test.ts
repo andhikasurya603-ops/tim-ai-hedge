@@ -147,6 +147,7 @@ Deno.test("/jual menutup posisi dan menghitung PnL", async () => {
   await handleUpdate(msg("/jual BBCA 9.600"), x.deps);
   assertEquals(x.db.positions[0].status, "ditutup");
   assertEquals(x.db.positions[0].realized_pnl, 10_000);
+  assertEquals(x.db.positions[0].exit_price, 9600); // Fase 4: dipakai evaluasi disiplin jurnal
   assert(x.sent[0].includes("Rp10.000"), x.sent[0]);
 });
 

@@ -13,6 +13,7 @@ from hedge import config, runlog
 from hedge.agents import budget, roles, thesis
 from hedge.agents.llm import LLMUnavailable
 from hedge.analysis import macro, scanner
+from hedge.audit import attribution
 from hedge.data import prices, universe
 from hedge.intel import catalysts, rotation
 from hedge.models import Asset, Pick, Sizing
@@ -298,6 +299,8 @@ def run_morning(now: datetime, *, dry_run: bool = False) -> str:
             failures.append("Kuota AI habis di tengah rapat: pasar yang belum selesai dianalisis dilewati"
                             + (f" (selesai: {', '.join(done)})" if done else ""))
 
+    analyzed_by_key = {r.asset.key: r for m in config.MARKETS for r in analyzed[m]}
+
     # 4. porsi
     capital = float(_safe(lambda: db.get_setting("capital"), None, "Modal") or config.SIM_START_CAPITAL)
     existing_micin = float(_safe(lambda: db.micin_exposure("user"), 0.0, "Paparan micin") or 0.0)
@@ -328,9 +331,15 @@ def run_morning(now: datetime, *, dry_run: bool = False) -> str:
     if not dry_run:
         for m in config.MARKETS:
             for p, s in picks_by_market[m]:
-                db.insert_recommendation(p, s, fx_at_entry=fx_by_key[p.asset.key],
-                                         expires_at=expires_at(p.style, p.asset.market, now),
-                                         price_source=prices.price_source(p.asset))
+                rec_id = db.insert_recommendation(p, s, fx_at_entry=fx_by_key[p.asset.key],
+                                                  expires_at=expires_at(p.style, p.asset.market, now),
+                                                  price_source=prices.price_source(p.asset))
+                an = analyzed_by_key.get(p.asset.key)
+                wv = whale_by.get(p.asset.key)
+                if an is not None:
+                    _safe(lambda rec_id=rec_id, an=an, wv=wv: attribution.write_opinions(
+                        rec_id, attribution.opinions_for(an, wv.data if wv is not None else None)),
+                        None, "Atribusi agent", failures)
         _safe(lambda: db.snapshot_equity(now.astimezone(WIB).date()), None, "Snapshot ekuitas", failures)
 
     # 6. laporan

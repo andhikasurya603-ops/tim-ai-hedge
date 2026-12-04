@@ -464,3 +464,101 @@ def activity_since(since: datetime) -> list[dict]:
         if len(rows) < 1000:
             return out
         start += 1000
+
+
+# ---------- Fase 4: atribusi, disiplin, reputasi ----------
+
+FINISHED_STATUSES = ("tp2", "trailing", "sl", "kedaluwarsa")
+
+
+def _iso(v) -> str:
+    return v.isoformat() if isinstance(v, datetime) else str(v)
+
+
+def insert_opinions(rec_id: str, ops: list) -> None:
+    rows = [{"rec_id": rec_id, "agent": o.agent, "stance": o.stance, "score": o.score, "notes": o.notes or None}
+            for o in ops]
+    if rows:
+        client().table("agent_opinions").upsert(rows, on_conflict="rec_id,agent").execute()
+
+
+def finished_recs(since: datetime) -> list[dict]:
+    """Rekomendasi yang selesai (tp2/trailing/sl/kedaluwarsa) sejak `since`."""
+    return (client().table("recommendations")
+            .select("id,market,symbol,tier,style,status,status_at,fill_price,sl,tp1,tp2,rule_version")
+            .in_("status", list(FINISHED_STATUSES)).gte("status_at", _iso(since)).execute().data)
+
+
+def rec_events(rec_ids: list[str]) -> dict[str, list[tuple[str, float]]]:
+    out: dict[str, list[tuple[str, float]]] = {i: [] for i in rec_ids}
+    for i in range(0, len(rec_ids), 200):
+        rows = (client().table("events").select("rec_id,kind,price,at,id").in_("rec_id", rec_ids[i:i + 200])
+                .is_("position_id", "null").order("at").order("id").execute().data)
+        for r in rows:
+            out[r["rec_id"]].append((r["kind"], float(r["price"]) if r["price"] is not None else float("nan")))
+    return out
+
+
+def opinions_for(rec_ids: list[str]) -> dict[str, list]:
+    from hedge.audit.attribution import Opinion
+
+    out: dict[str, list] = {i: [] for i in rec_ids}
+    for i in range(0, len(rec_ids), 200):
+        rows = (client().table("agent_opinions").select("rec_id,agent,stance,score,notes")
+                .in_("rec_id", rec_ids[i:i + 200]).execute().data)
+        for r in rows:
+            out[r["rec_id"]].append(Opinion(r["agent"], r["stance"], r["score"], r["notes"] or ""))
+    return out
+
+
+def user_positions_since(since: datetime) -> list[dict]:
+    """Posisi user yang masih terbuka atau ditutup sejak `since`."""
+    return (client().table("positions").select("*").eq("source", "user")
+            .or_(f"status.neq.ditutup,closed_at.gte.{_iso(since)}").execute().data)
+
+
+def recs_by_ids(ids: list[str]) -> dict[str, dict]:
+    out: dict[str, dict] = {}
+    for i in range(0, len(ids), 200):
+        for r in client().table("recommendations").select("*").in_("id", ids[i:i + 200]).execute().data:
+            out[r["id"]] = r
+    return out
+
+
+def position_events(position_ids: list[str]) -> dict[str, list[tuple[str, str]]]:
+    out: dict[str, list[tuple[str, str]]] = {i: [] for i in position_ids}
+    for i in range(0, len(position_ids), 200):
+        rows = (client().table("events").select("position_id,kind,at").in_("position_id", position_ids[i:i + 200])
+                .order("at").execute().data)
+        for r in rows:
+            out[r["position_id"]].append((r["kind"], r["at"]))
+    return out
+
+
+def rumors_unscored(since: datetime) -> list[dict]:
+    """Rumor sejak `since` yang belum dinilai untuk reputasi sumber."""
+    rows = (client().table("intel_items").select("id,source,direction,published_at,intel_assets(market,symbol)")
+            .eq("kind", "rumor").gte("published_at", _iso(since)).is_("data->>reputasi", "null")
+            .order("published_at").limit(1000).execute().data)
+    return [{"id": r["id"], "source": r["source"], "direction": r["direction"], "published_at": r["published_at"],
+             "assets": [(a["market"], a["symbol"]) for a in r.get("intel_assets") or []]} for r in rows]
+
+
+def official_for(market: str, symbol: str, start: datetime, end: datetime) -> list[dict]:
+    return (client().table("intel_items").select("direction,published_at,intel_assets!inner(market,symbol)")
+            .eq("kind", "fakta_resmi").eq("intel_assets.market", market).eq("intel_assets.symbol", symbol)
+            .gte("published_at", _iso(start)).lte("published_at", _iso(end)).order("published_at")
+            .execute().data)
+
+
+def add_reputation(source: str, hits: int, misses: int) -> None:
+    rows = client().table("source_reputation").select("*").eq("source", source).execute().data
+    cur = rows[0] if rows else {"source": source, "hits": 0, "misses": 0}
+    client().table("source_reputation").upsert({**cur, "hits": int(cur["hits"]) + hits,
+                                                 "misses": int(cur["misses"]) + misses}).execute()
+
+
+def mark_rumor_scored(intel_id: str, verdict: str) -> None:
+    rows = client().table("intel_items").select("data").eq("id", intel_id).execute().data
+    data = (rows[0].get("data") if rows else None) or {}
+    client().table("intel_items").update({"data": {**data, "reputasi": verdict}}).eq("id", intel_id).execute()

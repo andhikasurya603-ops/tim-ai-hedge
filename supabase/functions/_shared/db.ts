@@ -55,6 +55,7 @@ export interface Position {
   realized_pnl: number;
   last_price: number | null;
   last_price_at?: string | null;
+  exit_price?: number | null; // harga jual terakhir dari /jual (Fase 4)
   last_checked_at?: string | null;
   opened_at: string;
   closed_at?: string | null;
