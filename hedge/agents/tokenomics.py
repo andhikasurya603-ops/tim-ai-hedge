@@ -26,6 +26,9 @@ WP_MAX_PAGES = 80
 CACHE_DAYS = 30
 SECTION = re.compile(r"tokenomics?|token economics|allocation|alokasi|vesting|distribution|distribusi|emission|"
                      r"emisi|token supply|unlock", re.I)
+PAPER_LINK = re.compile(r"white\s*-?paper|lite\s*-?paper", re.I)
+TOKENOMICS_LINK = re.compile(r"tokenomic|token[\s_-]*economics|token[\s_-]*(distribution|allocation)", re.I)
+DOCS_LINK = re.compile(r"(^|[^a-z])docs?([^a-z]|$)|documentation|dokumentasi|gitbook", re.I)
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130 Safari/537.36"}
 
 
@@ -123,9 +126,74 @@ def extract(text: str, limit: int = WP_LIMIT) -> str:
     return out[:limit]
 
 
+def _anchors(html: str, base: str) -> list[tuple[str, str]]:
+    """[(teks tautan, URL absolut http/https)] dari halaman HTML."""
+    from urllib.parse import urljoin, urlparse
+
+    from selectolax.lexbor import LexborHTMLParser
+
+    out = []
+    for a in LexborHTMLParser(html).css("a[href]"):
+        href = (a.attributes.get("href") or "").strip()
+        if not href or href.startswith(("#", "mailto:", "javascript:")):
+            continue
+        u = urljoin(base, href)
+        if urlparse(u).scheme in ("http", "https"):
+            out.append(((a.text() or "").strip(), u))
+    return out
+
+
+def _pick(anchors: list[tuple[str, str]], pattern: re.Pattern, exclude: str = "") -> str | None:
+    from urllib.parse import urlparse
+
+    for text, u in anchors:
+        if u.rstrip("/") == exclude.rstrip("/"):
+            continue
+        p = urlparse(u)
+        if pattern.search(text) or pattern.search(p.netloc + p.path):
+            return u
+    return None
+
+
+def find_whitepaper_url(coin: dict) -> str | None:
+    """Link whitepaper CoinGecko; kalau kosong, cari di beranda resmi: whitepaper/litepaper → tokenomics → docs."""
+    links = coin.get("links") or {}
+    wp = (links.get("whitepaper") or "").strip()
+    if wp:
+        return wp
+    homes = [h.strip() for h in links.get("homepage") or [] if h and h.strip()]
+    if not homes:
+        return None
+    try:
+        with _client() as c:
+            r = c.get(homes[0])
+            if r.status_code != 200 or "html" not in r.headers.get("content-type", "html"):
+                return None
+            html = r.text[:WP_MAX_BYTES]
+    except Exception as e:  # noqa: BLE001 - beranda mati/diblokir: lanjut tanpa whitepaper
+        log.info("Beranda proyek gagal: %s", type(e).__name__)
+        return None
+    anchors = _anchors(html, homes[0])
+    for pattern in (PAPER_LINK, TOKENOMICS_LINK, DOCS_LINK):
+        found = _pick(anchors, pattern, exclude=homes[0])
+        if found:
+            return found
+    return None
+
+
+GITHUB_BLOB = re.compile(r"^https?://github\.com/([^/]+)/([^/]+)/blob/(.+)$")
+
+
+def raw_url(url: str) -> str:
+    """Link GitHub 'blob' (halaman HTML) → berkas mentah raw.githubusercontent.com."""
+    m = GITHUB_BLOB.match(url)
+    return f"https://raw.githubusercontent.com/{m.group(1)}/{m.group(2)}/{m.group(3)}" if m else url
+
+
 def whitepaper_text(url: str | None) -> tuple[str, bool]:
     if not url:
         return "", False
+    url = raw_url(url)
     try:
         with _client() as c:
             r = c.get(url)
@@ -134,10 +202,20 @@ def whitepaper_text(url: str | None) -> tuple[str, bool]:
                 return "", False
             data = r.content[:WP_MAX_BYTES]
             ctype = r.headers.get("content-type", "")
-        if "pdf" in ctype or url.lower().split("?")[0].endswith(".pdf") or data[:5] == b"%PDF-":
-            text = _pdf_text(data)
-        else:
-            text = _html_text(data.decode(r.encoding or "utf-8", errors="replace"))
+            if "pdf" in ctype or url.lower().split("?")[0].endswith(".pdf") or data[:5] == b"%PDF-":
+                text = _pdf_text(data)
+            else:
+                html = data.decode(r.encoding or "utf-8", errors="replace")
+                text = _html_text(html)
+                # halaman docs: bagian tokenomics sering di sub-halaman sendiri
+                sub = _pick(_anchors(html, url), TOKENOMICS_LINK, exclude=url)
+                if sub:
+                    try:
+                        s = c.get(sub)
+                        if s.status_code == 200 and "pdf" not in s.headers.get("content-type", ""):
+                            text = _html_text(s.text[:WP_MAX_BYTES]) + "\n\n" + text
+                    except httpx.HTTPError as e:
+                        log.info("Sub-halaman tokenomics gagal: %s", type(e).__name__)
     except Exception as e:  # noqa: BLE001 - PDF rusak/hasil scan/link mati: lanjut tanpa whitepaper
         log.info("Whitepaper gagal: %s", type(e).__name__)
         return "", False
@@ -191,7 +269,7 @@ def tokenomics_view(symbol: str, *, job: str, now: datetime | None = None) -> To
     llama = _llama(cid)
     coin = coin_data(cid) if cid else {}
     data = supply_data(coin) if coin else {}
-    wp_url = ((coin.get("links") or {}).get("whitepaper") or "").strip() or None
+    wp_url = find_whitepaper_url(coin) if coin else None
     wp, wp_ok = whitepaper_text(wp_url)
     payload = {"simbol": symbol, "nama": coin.get("name"), "deskripsi": ((coin.get("description") or {}).get("en") or "")[:2000],
                "data_suplai": data, "whitepaper": wp if wp_ok else "tidak tersedia"}

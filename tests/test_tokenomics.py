@@ -99,3 +99,76 @@ def test_job_passed_through_budget(env, monkeypatch):
     monkeypatch.setattr(tk, "ask_json", lambda s, u, schema, client=None: (jobs.append(budget.current_job()), schema(**AI))[1])
     tk.tokenomics_view("APT", job="morning", now=NOW)
     assert jobs == ["morning"]
+
+
+# ---------- cari whitepaper dari situs resmi ----------
+
+def _site(pages: dict):
+    def h(req):
+        body = pages.get(str(req.url))
+        if body is None:
+            return httpx.Response(404)
+        return httpx.Response(200, text=body, headers={"content-type": "text/html"})
+    return lambda: httpx.Client(transport=httpx.MockTransport(h))
+
+
+def test_find_whitepaper_uses_coingecko_link_first(monkeypatch):
+    monkeypatch.setattr(tk, "_client", _site({}))
+    assert tk.find_whitepaper_url({"links": {"whitepaper": "https://a.io/wp.pdf",
+                                             "homepage": ["https://a.io"]}}) == "https://a.io/wp.pdf"
+
+
+def test_find_whitepaper_from_homepage_links(monkeypatch):
+    home = ('<html><body><a href="/blog">Blog</a><a href="https://docs.a.io/">Docs</a>'
+            '<a href="/files/Litepaper.pdf">Litepaper</a></body></html>')
+    monkeypatch.setattr(tk, "_client", _site({"https://a.io/": home}))
+    assert tk.find_whitepaper_url({"links": {"whitepaper": "", "homepage": ["https://a.io/", ""]}}) \
+        == "https://a.io/files/Litepaper.pdf"
+
+
+def test_find_whitepaper_docs_when_no_paper(monkeypatch):
+    home = '<html><body><a href="https://docs.a.io/">Documentation</a></body></html>'
+    monkeypatch.setattr(tk, "_client", _site({"https://a.io/": home}))
+    assert tk.find_whitepaper_url({"links": {"homepage": ["https://a.io/"]}}) == "https://docs.a.io/"
+
+
+def test_find_whitepaper_none(monkeypatch):
+    monkeypatch.setattr(tk, "_client", _site({"https://a.io/": "<html><body>halo</body></html>"}))
+    assert tk.find_whitepaper_url({"links": {"homepage": ["https://a.io/"]}}) is None
+    assert tk.find_whitepaper_url({}) is None
+
+
+def test_docs_page_follows_tokenomics_link(monkeypatch):
+    docs = ('<html><body><h1>Intro</h1><p>' + "Protokol ini adalah jaringan pembayaran. " * 5 + '</p>'
+            '<a href="/token/tokenomics">Tokenomics</a></body></html>')
+    tok = '<html><body><p>Alokasi: komunitas 40%, tim 20% vesting 4 tahun.</p></body></html>'
+    monkeypatch.setattr(tk, "_client", _site({"https://docs.a.io/": docs, "https://docs.a.io/token/tokenomics": tok}))
+    text, ok = tk.whitepaper_text("https://docs.a.io/")
+    assert ok and "komunitas 40%" in text and "jaringan pembayaran" in text
+
+
+def test_view_uses_homepage_fallback(env, monkeypatch):
+    seen = []
+    monkeypatch.setattr(tk, "find_whitepaper_url", lambda coin: "https://a.io/files/Litepaper.pdf")
+    monkeypatch.setattr(tk, "whitepaper_text", lambda url: (seen.append(url), ("isi litepaper " * 10, True))[1])
+    v = tk.tokenomics_view("APT", job="cek", now=NOW)
+    assert seen == ["https://a.io/files/Litepaper.pdf"] and v.whitepaper_used
+
+
+def test_github_blob_link_converted_to_raw():
+    assert tk.raw_url("https://github.com/MystenLabs/sui/blob/main/doc/paper/sui.pdf") == \
+        "https://raw.githubusercontent.com/MystenLabs/sui/main/doc/paper/sui.pdf"
+    assert tk.raw_url("https://a.io/wp.pdf") == "https://a.io/wp.pdf"
+
+
+def test_whitepaper_text_fetches_raw_github(monkeypatch):
+    asked = []
+
+    def h(req):
+        asked.append(str(req.url))
+        return httpx.Response(200, text="<html><body><p>" + "Sui adalah jaringan. " * 10 + "</p></body></html>",
+                              headers={"content-type": "text/html"})
+
+    monkeypatch.setattr(tk, "_client", lambda: httpx.Client(transport=httpx.MockTransport(h)))
+    tk.whitepaper_text("https://github.com/MystenLabs/sui/blob/main/doc/sui.md")
+    assert asked == ["https://raw.githubusercontent.com/MystenLabs/sui/main/doc/sui.md"]
