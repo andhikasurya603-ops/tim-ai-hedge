@@ -14,7 +14,7 @@ from hedge.agents import budget, roles, thesis
 from hedge.agents.llm import LLMUnavailable
 from hedge.analysis import crypto_mood, macro, scanner
 from hedge.audit import attribution
-from hedge.data import prices, universe
+from hedge.data import dexboost, prices, universe
 from hedge.intel import catalysts, rotation
 from hedge.models import Asset, Pick, Sizing
 from hedge.notify import telegram
@@ -164,7 +164,7 @@ def _ts(v) -> datetime | None:
     return v if isinstance(v, datetime) else datetime.fromisoformat(str(v).replace("Z", "+00:00"))
 
 
-def _listing_section(now: datetime, micin: list[str]) -> list[str]:
+def _listing_section(now: datetime, micin: list[str], failures: list[str] | None = None) -> list[str]:
     """Listing baru (bukan seed) dalam 24 jam di aplikasi pengguna, dengan status cek kesehatan tersimpan."""
     since = now - timedelta(hours=LISTING_HOURS)
     by_sym: dict[str, dict] = {}
@@ -186,7 +186,10 @@ def _listing_section(now: datetime, micin: list[str]) -> list[str]:
         h = _safe(lambda s=r["symbol"]: db.get_health(s), None, "Kesehatan koin")
         if h is not None:
             health[r["symbol"]] = h
-    return format_listing_micin(rows, health, micin)
+    syms = sorted({r["symbol"] for r in rows} | set(micin))
+    boosted = _safe(lambda: dexboost.boosted_symbols(db.contracts_for(syms), dexboost.boosted()), [],
+                    "Boost DexScreener", failures) if syms else []
+    return format_listing_micin(rows, health, micin, boosted=boosted)
 
 
 def _whale_section(now: datetime, dry_run: bool) -> list[str]:
@@ -355,7 +358,7 @@ def run_morning(now: datetime, *, dry_run: bool = False) -> str:
     micin = [p.asset.symbol for p, _ in picks_by_market.get("CRYPTO", []) if p.asset.tier == "MICIN"]
     text = format_morning(stance, picks_by_market, failures, sim_eq, ai_ok, notes,
                           catalysts=report_cats[:CATALYST_REPORT_MAX], rotation=rot, crypto_mood=mood,
-                          listings=_safe(lambda: _listing_section(now, micin), [], "Listing baru", failures),
+                          listings=_safe(lambda: _listing_section(now, micin, failures), [], "Listing baru", failures),
                           whale=_safe(lambda: _whale_section(now, dry_run), [], "Whale", failures))
     if not dry_run:
         telegram.send(text)

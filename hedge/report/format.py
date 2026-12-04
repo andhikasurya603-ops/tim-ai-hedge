@@ -167,7 +167,8 @@ def format_crypto_mood(m) -> list[str]:
     return out
 
 
-def format_listing_micin(listings: list[dict], health: dict[str, dict], micin: list[str]) -> list[str]:
+def format_listing_micin(listings: list[dict], health: dict[str, dict], micin: list[str],
+                         boosted: list[str] | None = None) -> list[str]:
     """Seksi Listing & Micin: listing baru 24 jam (status kesehatan dari coin_health) dan micin terpilih hari ini."""
     lines = []
     for r in listings:
@@ -183,6 +184,9 @@ def format_listing_micin(listings: list[dict], health: dict[str, dict], micin: l
         lines.append(f"• {name} di {esc(', '.join(r.get('exchanges') or []))}: {status}, {st}")
     if micin:
         lines.append(f"• Micin terpilih: {esc(', '.join(micin))}")
+    if boosted:
+        lines.append(f"• ⚠️ Sedang dipromosikan berbayar di DexScreener: {esc(', '.join(boosted))}. "
+                     "Hype bisa dibeli; jangan jadikan alasan masuk.")
     return lines
 
 

@@ -26,3 +26,15 @@ sources:
   - {id: r_cryptocurrency, type: reddit, name: CryptoCurrency, market: CRYPTO, default_kind: rumor, prior: 0.25}
   - {id: r_cryptomarkets, type: reddit, name: CryptoMarkets, market: CRYPTO, default_kind: rumor, prior: 0.2}
   - {id: r_indonesia_saham, type: reddit, name: finansial, market: IDX, default_kind: rumor, prior: 0.25}
+  # --- feed gratis tambahan (diuji 4 Desember 2026, docs/riset-sumber-data.md) ---
+  - {id: gnews_ihsg, type: rss, url: "https://news.google.com/rss/search?q=IHSG+OR+saham+OR+emiten&hl=id&gl=ID&ceid=ID:id", market: IDX, default_kind: berita, prior: 0.6}
+  - {id: detik_finance, type: rss, url: "https://finance.detik.com/rss", market: IDX, default_kind: berita, prior: 0.7}
+  - {id: kontan_investasi, type: rss, url: "https://investasi.kontan.co.id/rss", market: IDX, default_kind: berita, prior: 0.75}
+  - {id: liputan6_bisnis, type: rss, url: "https://feed.liputan6.com/rss/bisnis", market: IDX, default_kind: berita, prior: 0.65}
+  - {id: okezone_ekonomi, type: rss, url: "https://sindikasi.okezone.com/index.php/rss/11/RSS2.0", market: IDX, default_kind: berita, prior: 0.6}
+  - {id: seekingalpha_currents, type: rss, url: "https://seekingalpha.com/market_currents.xml", market: US, default_kind: berita, prior: 0.65}
+  - {id: nasdaq_stocks, type: rss, url: "https://www.nasdaq.com/feed/rssoutbound?category=Stocks", market: US, default_kind: berita, prior: 0.7}
+  - {id: gnews_kripto, type: rss, url: "https://news.google.com/rss/search?q=kripto+OR+bitcoin&hl=id&gl=ID&ceid=ID:id", market: CRYPTO, default_kind: berita, prior: 0.6}
+  - {id: blockchainmedia_id, type: rss, url: "https://blockchainmedia.id/feed/", market: CRYPTO, default_kind: berita, prior: 0.6}
+  - {id: theblock, type: rss, url: "https://www.theblock.co/rss.xml", market: CRYPTO, default_kind: berita, prior: 0.75}
+  - {id: bitcoinmagazine, type: rss, url: "https://bitcoinmagazine.com/feed", market: CRYPTO, default_kind: berita, prior: 0.6}
