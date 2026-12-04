@@ -92,6 +92,7 @@ def _report_failures(failures: list[str], now: datetime) -> None:
 def _watch(now: datetime) -> tuple[set[str], set[str]]:
     """(semua koin yang dipantau, koin yang direkomendasikan/dipegang)."""
     held = {s for m, s in db.user_position_keys() if m == "CRYPTO"}
+    watch = {s for m, s in (db.watchlist_keys() if hasattr(db, "watchlist_keys") else set()) if m == "CRYPTO"}
     open_ = {r["symbol"] for r in db.open_recommendations() if r.get("market") == "CRYPTO"}
     short = {s for m, s in (db.get_setting("shortlist_today") or []) if m == "CRYPTO"}
     fresh = set()
@@ -102,7 +103,7 @@ def _watch(now: datetime) -> tuple[set[str], set[str]]:
         if r.get("status") == "aktif" and live and \
                 now - datetime.fromisoformat(str(live).replace("Z", "+00:00")) <= timedelta(days=NEW_LISTING_DAYS):
             fresh.add(r["symbol"])
-    return held | open_ | short | fresh, held | open_
+    return held | watch | open_ | short | fresh, held | watch | open_
 
 
 def _contracts(symbols: set[str]) -> list[dict]:

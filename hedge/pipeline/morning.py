@@ -247,7 +247,8 @@ def run_morning(now: datetime, *, dry_run: bool = False) -> str:
     # 2. konteks intel (tanpa AI): katalis, rotasi, intel 7 hari per kandidat
     today = now.astimezone(WIB).date()
     user_keys = _safe(db.user_position_keys, set(), "Daftar posisi pengguna") or set()
-    focus = {a.key for a, _ in short} | set(open_keys) | set(user_keys)
+    watch_keys = (_safe(db.watchlist_keys, set(), "Daftar pantauan") or set()) if hasattr(db, "watchlist_keys") else set()
+    focus = {a.key for a, _ in short} | set(open_keys) | set(user_keys) | set(watch_keys)
     cats = _safe(lambda: catalysts.collect_catalysts(
         today, 30, focus={k for k in focus if k[0] != "CRYPTO"},
         intel_items=_safe(lambda: db.recent_intel(48), [], "Intel terbaru"),

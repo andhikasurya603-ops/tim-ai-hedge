@@ -14,6 +14,7 @@ export interface BotDb {
   openUserPositions(): Promise<Row[]>;
   insertPosition(row: Row): Promise<string>;
   updatePosition(id: string, patch: Row): Promise<void>;
+  deletePosition?(id: string): Promise<void>;
   micinExposure(): Promise<number>;
   thesesBySymbol(symbol: string): Promise<Row[]>;
   /** Fungsi Postgres decide_proposal: 'disetujui' | 'ditolak' | 'sudah_diproses'. */
@@ -33,18 +34,34 @@ export interface BotDeps {
 }
 
 const PROPOSAL_DATA = /^rp:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):(ok|no)$/;
+const ACTION_DATA = /^act:(cek|berita|whale):(IDX|US|CRYPTO):([A-Z0-9._-]+)$/;
 export const ALREADY_DONE = "Usulan ini sudah diproses atau kedaluwarsa.";
 export const RULES_CHANGED =
   "Aturan sudah berubah sejak usulan ini dibuat, jadi usulan ini dibatalkan. Tunggu usulan baru dari Auditor.";
 
-/** Tombol Setuju/Tolak usulan aturan (Fase 4). Hanya pemilik; perubahan diterapkan sekali oleh decide_proposal. */
+/** Tombol Setuju/Tolak usulan aturan (Fase 4) & tombol aksi cepat (Cek/Berita/Whale). Hanya pemilik. */
 async function handleCallback(cq: Row, deps: BotDeps): Promise<void> {
   let answer = "";
   try {
     const owner = String(cq.from?.id) === String(deps.chatId) && String(cq.message?.chat?.id) === String(deps.chatId);
-    const m = PROPOSAL_DATA.exec(String(cq.data ?? ""));
-    if (!owner || !m || !deps.db.decideProposal) {
-      answer = owner ? "Tombol tidak dikenal." : "Tidak diizinkan.";
+    if (!owner) {
+      answer = "Tidak diizinkan.";
+      return;
+    }
+    const raw = String(cq.data ?? "");
+    const act = ACTION_DATA.exec(raw);
+    if (act) {
+      const [, mode, market, symbol] = act;
+      await deps.dispatchCek(symbol, market, mode);
+      answer = mode === "cek"
+        ? `Tim sedang menganalisis ${symbol} (±2–5 menit).`
+        : `${TASK_LABEL[mode] ?? mode} ${symbol} sedang disiapkan (±1–3 menit).`;
+      await deps.send(deps.chatId, answer);
+      return;
+    }
+    const m = PROPOSAL_DATA.exec(raw);
+    if (!m || !deps.db.decideProposal) {
+      answer = "Tombol tidak dikenal.";
       return;
     }
     const res = await deps.db.decideProposal(m[1], m[2] === "ok");
@@ -266,19 +283,28 @@ export async function handleUpdate(update: Row, deps: BotDeps): Promise<void> {
       const asset = (await db.assetsBySymbol(parsed.symbol)).find((a) => a.market === market);
       const tier = rec?.tier ?? asset?.tier ?? null;
       const fx = market === "US" ? (rec?.fx_at_entry ?? await deps.usdIdr()) : 1;
+      const slVal = parsed.sl ?? rec?.sl ?? null;
+      const tp1Val = parsed.tp1 ?? rec?.tp1 ?? null;
+      const tp2Val = parsed.tp2 ?? rec?.tp2 ?? null;
       await db.insertPosition({
         source: "user", rec_id: rec?.id ?? null, symbol: parsed.symbol, market, tier, qty, qty_open: qty,
         entry_price: parsed.price, quote_ccy: ccyOf(market), fx_at_entry: fx, status: "aktif",
-        stop_current: rec?.sl ?? null, high_since: parsed.price, tp1_hit: false, realized_pnl: 0,
+        stop_current: slVal, ...(parsed.tp1 != null ? { tp1_target: parsed.tp1 } : {}),
+        ...(parsed.tp2 != null ? { tp2_target: parsed.tp2 } : {}),
+        high_since: parsed.price, tp1_hit: false, realized_pnl: 0,
         last_price: parsed.price, opened_at: new Date().toISOString(),
       });
       const p = (x: number) => fmtPrice(x, ccyOf(market));
       const lines = [`Tercatat: beli <b>${esc(parsed.symbol)}</b> ${units(qty, market)} @ ${p(parsed.price)}` +
         ` ≈ ${fmtIdr(qty * parsed.price * fx)}.`];
       if (rec) {
-        lines.push(`Alert mengikuti level rekomendasi: TP1 ${p(rec.tp1)} · TP2 ${p(rec.tp2)} · SL ${p(rec.sl)}.`);
+        lines.push(`Alert mengikuti level rekomendasi: TP1 ${p(tp1Val)} · TP2 ${p(tp2Val)} · SL ${p(slVal)}.`);
+      } else if (slVal != null || tp1Val != null) {
+        const lv = [slVal != null ? `SL ${p(slVal)}` : null, tp1Val != null ? `TP1 ${p(tp1Val)}` : null,
+          tp2Val != null ? `TP2 ${p(tp2Val)}` : null].filter(Boolean).join(" · ");
+        lines.push(`Alert manual aktif: ${lv}. Harga terakhir dipantau otomatis.`);
       } else {
-        lines.push("Tidak ada rekomendasi terbuka untuk aset ini, jadi posisi dicatat tanpa alert.");
+        lines.push(`Tidak ada rekomendasi terbuka untuk aset ini, jadi dicatat tanpa alert SL/TP (harga tetap dipantau; pasang SL kapan saja lewat <code>/sl ${esc(parsed.symbol)} HARGA</code>).`);
       }
       const capital = Number(await db.getSetting("capital") ?? 0);
       if (tier === "MICIN") {
@@ -360,6 +386,82 @@ export async function handleUpdate(update: Row, deps: BotDeps): Promise<void> {
       await reply(lines.join("\n"));
       return;
     }
+
+    case "sl": {
+      const open = (await db.openUserPositions())
+        .filter((p) => p.symbol === parsed.symbol && (!parsed.market || p.market === parsed.market));
+      if (!open.length) {
+        await reply(`Tidak ada posisi terbuka ${esc(parsed.symbol)}.`);
+        return;
+      }
+      const markets = [...new Set(open.map((p) => p.market as string))];
+      if (markets.length > 1) {
+        await reply(`${esc(parsed.symbol)} yang mana: ${markets.map((m) => MARKET_LABEL[m]).join(" atau ")}? ` +
+          `Ulangi dengan menambah pasar, mis. ${markets.map((m) => `<code>/sl ${esc(parsed.symbol)} ${parsed.price} ${MARKET_ARG[m]}</code>`).join(" / ")}`);
+        return;
+      }
+      for (const p of open) {
+        await db.updatePosition(p.id, { stop_current: parsed.price, ...(p.alert_status === "sl" ? { alert_status: "aktif" } : {}) });
+      }
+      await reply(`SL posisi <b>${esc(parsed.symbol)}</b> diperbarui ke ${fmtPrice(parsed.price, ccyOf(markets[0]))}.`);
+      return;
+    }
+
+    case "batal": {
+      if (!db.deletePosition) {
+        await reply("Hapus posisi tidak tersedia.");
+        return;
+      }
+      const open = (await db.openUserPositions())
+        .filter((p) => !parsed.symbol || p.symbol === parsed.symbol)
+        .sort((a, b) => String(b.opened_at ?? "").localeCompare(String(a.opened_at ?? "")));
+      if (!open.length) {
+        await reply(parsed.symbol ? `Tidak ada posisi terbuka ${esc(parsed.symbol)}.` : "Tidak ada posisi terbuka untuk dibatalkan.");
+        return;
+      }
+      const target = open[0];
+      await db.deletePosition(target.id);
+      await reply(`🗑️ Posisi terakhir <b>${esc(target.symbol)}</b> (${units(Number(target.qty_open), target.market)} @ ` +
+        `${fmtPrice(target.entry_price, target.quote_ccy ?? ccyOf(target.market))}) dibatalkan/dihapus.`);
+      return;
+    }
+
+    case "pantau": {
+      const cur = (Array.isArray(await db.getSetting("watchlist")) ? await db.getSetting("watchlist") : []) as [string, string][];
+      if (parsed.action === "daftar") {
+        if (!cur.length) {
+          await reply("Daftar pantauan kosong. Tambah dengan <code>/pantau BBCA</code>.");
+          return;
+        }
+        const lines = ["<b>👀 Daftar pantauan pribadi</b>",
+          ...cur.map(([m, s]) => `• <b>${esc(s)}</b> (${MARKET_LABEL[m] ?? esc(m)})`)];
+        await reply(lines.join("\n"));
+        return;
+      }
+      const sym = parsed.symbol!;
+      if (parsed.action === "hapus") {
+        const next = cur.filter(([m, s]) => !(s === sym && (!parsed.market || m === parsed.market)));
+        if (next.length === cur.length) {
+          await reply(`${esc(sym)} tidak ada di daftar pantauan.`);
+          return;
+        }
+        await db.setSetting("watchlist", next);
+        await reply(`<b>${esc(sym)}</b> dihapus dari daftar pantauan.`);
+        return;
+      }
+      const res = await resolveMarket(deps, sym, parsed.market, []);
+      if ("ask" in res) {
+        await reply(res.ask!);
+        return;
+      }
+      const market = res.market ?? "IDX";
+      if (!cur.some(([m, s]) => m === market && s === sym)) {
+        cur.push([market, sym]);
+        await db.setSetting("watchlist", cur);
+      }
+      await reply(`👀 <b>${esc(sym)}</b> (${MARKET_LABEL[market]}) ditambahkan ke daftar pantauan.`);
+      return;
+    }
   }
 }
 
@@ -399,6 +501,7 @@ async function createBotDb(): Promise<BotDb> {
     openUserPositions: openUser,
     insertPosition: async (row) => ok(await sb.from("positions").insert(row).select("id").single()).id,
     updatePosition: async (id, patch) => void ok(await sb.from("positions").update(patch).eq("id", id)),
+    deletePosition: async (id) => void ok(await sb.from("positions").delete().eq("id", id)),
     decideProposal: async (id, okv) => String(ok(await sb.rpc("decide_proposal", { p_id: id, p_ok: okv }))),
     micinExposure: async () =>
       (await openUser()).filter((p: Row) => p.tier === "MICIN")

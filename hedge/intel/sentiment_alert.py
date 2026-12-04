@@ -162,7 +162,12 @@ def run(now: datetime, items, by_key: dict, *, get, set_, send, fetch, dry_run: 
             out.append(text)
             continue
         try:
-            send(text)
+            from hedge.notify.telegram import action_buttons
+
+            try:
+                send(text, reply_markup=action_buttons(c.key[0], c.key[1]))
+            except TypeError:
+                send(text)
         except Exception as e:  # noqa: BLE001
             log.warning("Kirim alert sentimen gagal: %s", type(e).__name__)
             if failures is not None:

@@ -4,8 +4,11 @@ export type MarketArg = "IDX" | "US" | "CRYPTO";
 
 export type Command =
   | { cmd: "modal"; amount: number }
-  | { cmd: "beli"; symbol: string; price: number; qty: number; lots: boolean; market: MarketArg | null }
+  | { cmd: "beli"; symbol: string; price: number; qty: number; lots: boolean; market: MarketArg | null; sl: number | null; tp1: number | null; tp2: number | null }
   | { cmd: "jual"; symbol: string; price: number; qty: number | null; lots: boolean; market: MarketArg | null }
+  | { cmd: "sl"; symbol: string; price: number; market: MarketArg | null }
+  | { cmd: "batal"; symbol: string | null }
+  | { cmd: "pantau"; action: "daftar" | "tambah" | "hapus"; symbol: string | null; market: MarketArg | null }
   | { cmd: "cek"; symbol: string; market: MarketArg | null }
   | { cmd: "tesis"; symbol: string; market: MarketArg | null }
   | { cmd: "tugas"; mode: TaskMode; symbol: string; market: MarketArg | null }
@@ -20,8 +23,11 @@ export type ParseError = { error: string; usage: string };
 
 export const USAGE: Record<string, string> = {
   modal: "/modal 10jt  (atau /modal 2,5 juta)",
-  beli: "/beli BBCA 9.500 1lot  ·  /beli NVDA 120,5 0,25  ·  /beli PEPE 0,06 1000000 crypto",
+  beli: "/beli BBCA 9.500 1lot [sl 9.100 tp 10.300]  ·  /beli NVDA 120,5 0,25 us",
   jual: "/jual BBCA 9.600  (semua)  ·  /jual BBCA 9.600 1lot",
+  sl: "/sl BBCA 9.600  ·  /sl SOL 2.100.000 crypto",
+  batal: "/batal  (hapus posisi terakhir)  ·  /batal BBCA",
+  pantau: "/pantau  ·  /pantau BBCA  ·  /pantau hapus BBCA",
   cek: "/cek BBCA  ·  /cek NVDA  ·  /cek SOL crypto",
   posisi: "/posisi",
   tesis: "/tesis BBCA  ·  /tesis SOL crypto",
@@ -36,8 +42,11 @@ export const HELP = [
   "Perintah:",
   `• ${USAGE.cek}: analisis lengkap satu aset`,
   `• ${USAGE.modal}: set modal untuk hitung porsi`,
-  `• ${USAGE.beli}: catat pembelian nyata`,
+  `• ${USAGE.beli}: catat pembelian nyata (+ opsional sl/tp manual)`,
   `• ${USAGE.jual}: catat penjualan`,
+  `• ${USAGE.sl}: ubah level stop loss posisi terbuka`,
+  `• ${USAGE.batal}: hapus posisi terakhir yang salah catat`,
+  `• ${USAGE.pantau}: kelola watchlist pantauan pribadi`,
   `• ${USAGE.posisi}: daftar posisi terbuka`,
   `• ${USAGE.tesis}: tesis terbaru satu aset`,
   `• ${USAGE.whale}: jejak pemain besar + bacaan tim AI`,
@@ -99,7 +108,7 @@ export function parseCommand(text: string): Command | ParseError {
   // Hanya ambil kata pasar di ujung jika masih ada argumen minimal sebelum pasar (supaya `/cek AS` tidak memakan simbol AS).
   const minBeforeMarket: Record<string, number> = {
     "/cek": 1, "/tesis": 1, "/whale": 1, "/berita": 1, "/whitepaper": 1,
-    "/bandingkan": 2, "/beli": 3, "/jual": 2,
+    "/bandingkan": 2, "/beli": 3, "/jual": 2, "/sl": 2, "/pantau": 1,
   };
   let market: MarketArg | null = null;
   const needBefore = minBeforeMarket[head];
@@ -146,10 +155,54 @@ export function parseCommand(text: string): Command | ParseError {
     case "/beli": {
       if (args.length < 3) return err("beli", "Format: simbol, harga, jumlah.");
       const price = parseNumber(args[1]);
-      const q = parseQty(args.slice(2));
-      if (!price || price <= 0 || !q) return err("beli", "Harga atau jumlah tidak terbaca.");
+      if (!price || price <= 0) return err("beli", "Harga atau jumlah tidak terbaca.");
+      // Pisahkan opsi sl / tp / tp1 / tp2 dari token jumlah
+      const rest = args.slice(2);
+      const qtyTokens: string[] = [];
+      let sl: number | null = null;
+      let tp1: number | null = null;
+      let tp2: number | null = null;
+      for (let i = 0; i < rest.length; i++) {
+        const k = rest[i].toLowerCase();
+        if ((k === "sl" || k === "tp" || k === "tp1" || k === "tp2") && i + 1 < rest.length) {
+          const v = parseNumber(rest[++i]);
+          if (!v || v <= 0) return err("beli", `Nilai ${k.toUpperCase()} tidak terbaca.`);
+          if (k === "sl") sl = v;
+          else if (k === "tp" || k === "tp1") tp1 = v;
+          else tp2 = v;
+        } else {
+          qtyTokens.push(rest[i]);
+        }
+      }
+      const q = parseQty(qtyTokens);
+      if (!q) return err("beli", "Harga atau jumlah tidak terbaca.");
       if (q.lots && !Number.isInteger(q.qty)) return err("beli", "Jumlah lot saham Indo harus bilangan bulat.");
-      return { cmd: "beli", symbol: args[0].toUpperCase(), price, qty: q.qty, lots: q.lots, market };
+      return { cmd: "beli", symbol: args[0].toUpperCase().replace(/\.JK$/, ""), price, qty: q.qty, lots: q.lots, market, sl, tp1, tp2 };
+    }
+    case "/sl": {
+      if (args.length !== 2) return err("sl", "Format: simbol dan harga SL baru.");
+      const price = parseNumber(args[1]);
+      if (!price || price <= 0) return err("sl", "Harga SL tidak terbaca.");
+      return { cmd: "sl", symbol: args[0].toUpperCase().replace(/\.JK$/, ""), price, market };
+    }
+    case "/batal":
+    case "/hapus": {
+      if (args.length > 1) return err("batal", "Sebutkan paling banyak satu simbol.");
+      return { cmd: "batal", symbol: args[0] ? args[0].toUpperCase().replace(/\.JK$/, "") : null };
+    }
+    case "/pantau": {
+      if (!args.length) return { cmd: "pantau", action: "daftar", symbol: null, market: null };
+      const first = args[0].toLowerCase();
+      if (first === "hapus" || first === "buang" || first === "del") {
+        if (args.length !== 2) return err("pantau", "Sebutkan simbol yang mau dihapus.");
+        return { cmd: "pantau", action: "hapus", symbol: args[1].toUpperCase().replace(/\.JK$/, ""), market };
+      }
+      if (first === "tambah" || first === "add") {
+        if (args.length !== 2) return err("pantau", "Sebutkan simbol yang mau dipantau.");
+        return { cmd: "pantau", action: "tambah", symbol: args[1].toUpperCase().replace(/\.JK$/, ""), market };
+      }
+      if (args.length !== 1) return err("pantau", "Format tidak dikenali.");
+      return { cmd: "pantau", action: "tambah", symbol: args[0].toUpperCase().replace(/\.JK$/, ""), market };
     }
     case "/jual": {
       if (args.length < 2) return err("jual", "Format: simbol, harga, [jumlah].");

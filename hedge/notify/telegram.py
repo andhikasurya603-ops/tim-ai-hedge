@@ -151,3 +151,47 @@ def send_photo(png: bytes, caption: str, client: httpx.Client | None = None, cha
     finally:
         if own:
             client.close()
+
+
+BOT_COMMANDS: list[dict[str, str]] = [
+    {"command": "cek", "description": "Analisis lengkap satu aset"},
+    {"command": "posisi", "description": "Daftar posisi terbuka & untung/rugi"},
+    {"command": "portofolio", "description": "Tinjauan AI atas seluruh posisi nyata"},
+    {"command": "beli", "description": "Catat pembelian (+ opsional sl/tp manual)"},
+    {"command": "jual", "description": "Catat penjualan posisi"},
+    {"command": "sl", "description": "Ubah level stop loss posisi terbuka"},
+    {"command": "batal", "description": "Hapus posisi terakhir yang salah catat"},
+    {"command": "pantau", "description": "Kelola daftar pantauan (watchlist) pribadi"},
+    {"command": "modal", "description": "Set modal untuk hitung porsi"},
+    {"command": "tesis", "description": "Lihat tesis terbaru satu aset"},
+    {"command": "whale", "description": "Jejak pemain besar + bacaan tim AI"},
+    {"command": "berita", "description": "Berita, keterbukaan, katalis + bacaan AI"},
+    {"command": "whitepaper", "description": "Tokenomics & whitepaper crypto + AI"},
+    {"command": "bandingkan", "description": "Bandingkan dua aset berdampingan"},
+    {"command": "tanya", "description": "Pertanyaan bebas berbasis data tim AI"},
+    {"command": "biaya", "description": "Cek biaya DeepSeek bulan ini"},
+    {"command": "bantuan", "description": "Daftar lengkap perintah dan contoh"},
+]
+
+
+def action_buttons(market: str, symbol: str) -> dict:
+    """Tombol inline cepat [🔍 Cek] dan [📰 Berita] untuk alert Telegram."""
+    m, s = market.upper(), symbol.upper()
+    return {"inline_keyboard": [[
+        {"text": f"🔍 Cek {s}", "callback_data": f"act:cek:{m}:{s}"},
+        {"text": f"📰 Berita {s}", "callback_data": f"act:berita:{m}:{s}"},
+    ]]}
+
+
+def set_my_commands(client: httpx.Client | None = None) -> None:
+    """Daftarkan daftar perintah ke menu autocomplete Telegram."""
+    token = os.environ["TELEGRAM_BOT_TOKEN"]
+    own = client is None
+    client = client or httpx.Client(timeout=30)
+    try:
+        r = client.post(f"https://api.telegram.org/bot{token}/setMyCommands", json={"commands": BOT_COMMANDS})
+        if r.status_code != 200:
+            raise RuntimeError(f"Telegram setMyCommands gagal: HTTP {r.status_code}")
+    finally:
+        if own:
+            client.close()

@@ -19,9 +19,9 @@ Deno.test("parseNumber format Indonesia", () => {
 Deno.test("parseCommand dasar", () => {
   assertEquals(parseCommand("/modal 10jt"), { cmd: "modal", amount: 10_000_000 });
   assertEquals(parseCommand("/beli bbca 9.500 10lot"),
-    { cmd: "beli", symbol: "BBCA", price: 9500, qty: 10, lots: true, market: null });
+    { cmd: "beli", symbol: "BBCA", price: 9500, qty: 10, lots: true, market: null, sl: null, tp1: null, tp2: null });
   assertEquals(parseCommand("/beli NVDA 120,5 0,25 us"),
-    { cmd: "beli", symbol: "NVDA", price: 120.5, qty: 0.25, lots: false, market: "US" });
+    { cmd: "beli", symbol: "NVDA", price: 120.5, qty: 0.25, lots: false, market: "US", sl: null, tp1: null, tp2: null });
   assertEquals(parseCommand("/jual BBCA 9.600"), { cmd: "jual", symbol: "BBCA", price: 9600, qty: null, lots: false, market: null });
   assertEquals(parseCommand("/cek sol crypto"), { cmd: "cek", symbol: "SOL", market: "CRYPTO" });
   assertEquals(parseCommand("/cek@TimAiBot bbca"), { cmd: "cek", symbol: "BBCA", market: null });

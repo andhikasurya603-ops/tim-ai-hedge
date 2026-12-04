@@ -49,6 +49,8 @@ export interface Position {
   fx_at_entry: number;
   status: "aktif" | "tp1" | "ditutup";
   stop_current: number | null;
+  tp1_target?: number | null;
+  tp2_target?: number | null;
   high_since: number | null;
   tp1_hit: boolean;
   alert_status: Status | null;

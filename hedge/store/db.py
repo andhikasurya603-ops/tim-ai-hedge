@@ -36,6 +36,18 @@ def set_setting(key: str, value: Any) -> None:
     client().table("settings").upsert({"key": key, "value": value}).execute()
 
 
+def watchlist_keys() -> set[tuple[str, str]]:
+    """Daftar pantauan pribadi dari `settings.watchlist` (`[[market, symbol], ...]`)."""
+    raw = get_setting("watchlist")
+    if not isinstance(raw, list):
+        return set()
+    out: set[tuple[str, str]] = set()
+    for item in raw:
+        if isinstance(item, (list, tuple)) and len(item) == 2 and item[0] and item[1]:
+            out.add((str(item[0]).upper(), str(item[1]).upper()))
+    return out
+
+
 # ---------- assets ----------
 
 def save_assets(assets: list[Asset]) -> None:

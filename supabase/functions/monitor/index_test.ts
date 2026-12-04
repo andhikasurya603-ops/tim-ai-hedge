@@ -302,3 +302,32 @@ Deno.test("delist tidak menutup alert posisi nyata user", async () => {
   assertEquals(db.positions[0].alert_status, "aktif"); // posisi nyata tetap dipantau SL/TP
   assert(!x.sent.some((t) => t.includes("Posisimu")), x.sent.join(" | "));
 });
+
+Deno.test("posisi manual tanpa rekomendasi tetap memperbarui last_price dan alert SL/TP manual", async () => {
+  const db = new FakeDb();
+  db.positions = [{
+    id: "m1", source: "user", rec_id: null, symbol: "TLKM", market: "IDX", tier: "L1", qty: 100, qty_open: 100,
+    entry_price: 3000, quote_ccy: "IDR", fx_at_entry: 1, status: "aktif", stop_current: 2850,
+    tp1_target: 3300, tp2_target: 3600, high_since: 3000, tp1_hit: false, alert_status: "aktif",
+    realized_pnl: 0, last_price: 3000, opened_at: "2026-12-07T02:00:00Z",
+  } as Position];
+  const x = deps(db, { "IDX:TLKM": { open: 2900, high: 2920, low: 2800, close: 2820 } }, MON_10_WIB);
+  await runMonitor(x.d);
+  assertEquals(db.positions[0].last_price, 2820);
+  assertEquals(db.positions[0].alert_status, "sl");
+  assert(x.sent.some((t) => t.includes("TLKM") && t.includes("SL")), x.sent.join(" | "));
+});
+
+Deno.test("posisi manual tanpa SL tetap memperbarui last_price tanpa alert", async () => {
+  const db = new FakeDb();
+  db.positions = [{
+    id: "m2", source: "user", rec_id: null, symbol: "BBCA", market: "IDX", tier: "L1", qty: 100, qty_open: 100,
+    entry_price: 9500, quote_ccy: "IDR", fx_at_entry: 1, status: "aktif", stop_current: null,
+    high_since: 9500, tp1_hit: false, alert_status: null, realized_pnl: 0, last_price: 9500,
+    opened_at: "2026-12-07T02:00:00Z",
+  } as Position];
+  const x = deps(db, { "IDX:BBCA": { open: 9600, high: 9700, low: 9550, close: 9650 } }, MON_10_WIB);
+  await runMonitor(x.d);
+  assertEquals(db.positions[0].last_price, 9650);
+  assertEquals(x.sent.length, 0);
+});

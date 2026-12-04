@@ -140,12 +140,49 @@ export async function runMonitor(d: MonitorDeps): Promise<{ errors: string[] }> 
   for (const r of await db.recsByIds(missing)) known.set(r.id, r);
   for (const pos of userPos) {
     const rec = pos.rec_id ? known.get(pos.rec_id) : undefined;
-    if (!rec) continue;
     try {
       const open = isOpen(pos.market, now);
       const bar = open
-        ? await safeBar(pos.market, pos.symbol, new Date(pos.last_checked_at ?? rec.last_checked_at ?? pos.opened_at))
+        ? await safeBar(pos.market, pos.symbol, new Date(pos.last_checked_at ?? rec?.last_checked_at ?? pos.opened_at))
         : null;
+      if (!rec) {
+        // Posisi manual tanpa rekomendasi: tetap perbarui harga terakhir & pantau SL/TP manual bila ada.
+        const patch: Partial<Position> = {};
+        if (bar) {
+          Object.assign(patch, { last_price: bar.close, last_price_at: nowIso, last_checked_at: cursorAfter(bar, now) });
+        }
+        const hasManualLevels = pos.stop_current != null || pos.tp1_target != null;
+        if (hasManualLevels && pos.alert_status !== "sl" && pos.alert_status !== "tp2" && pos.alert_status !== "trailing") {
+          const slVal = pos.stop_current ?? 0;
+          const tp1Val = pos.tp1_target ?? Number.MAX_SAFE_INTEGER;
+          const tp2Val = pos.tp2_target ?? (pos.tp1_target ? pos.tp1_target * 1.1 : Number.MAX_SAFE_INTEGER);
+          const syntheticRec: Rec = {
+            id: pos.id, market: pos.market, symbol: pos.symbol, tier: (pos.tier ?? "L1"), style: "swing",
+            quote_ccy: pos.quote_ccy, fx_at_entry: pos.fx_at_entry, entry_low: pos.entry_price,
+            entry_high: pos.entry_price, sl: slVal, tp1: tp1Val, tp2: tp2Val, rr: 2,
+            atr: Math.max(pos.entry_price * 0.02, Math.abs(pos.entry_price - slVal) / 1.5),
+            trail_mult: 1.5, conviction: 7, status: (pos.alert_status ?? (pos.tp1_hit ? "tp1" : "aktif")) as Status,
+            expires_at: NEVER, high_since: pos.high_since ?? pos.entry_price, stop_current: slVal,
+            last_checked_at: pos.last_checked_at ?? null, created_at: pos.opened_at,
+            entry_price: pos.entry_price, fill_price: pos.entry_price, filled_at: pos.opened_at,
+            last_price: pos.last_price,
+          };
+          const res = step(recState(syntheticRec), bar, now);
+          patch.alert_status = res.rec.status;
+          patch.high_since = res.rec.high_since;
+          if (pos.stop_current != null) patch.stop_current = res.rec.stop_current;
+          if (res.events.some((e) => e.kind === "tp1")) patch.tp1_hit = true;
+          await db.updatePosition(pos.id, patch);
+          for (const ev of res.events) {
+            const msg = `📍 Posisimu (beli ${fmtPrice(pos.entry_price, pos.quote_ccy)}): ${describe(syntheticRec, ev, pos.entry_price)}`;
+            await db.insertEvent({ position_id: pos.id, kind: ev.kind, price: ev.price, at: nowIso, message: msg });
+            await trySend(msg);
+          }
+        } else if (Object.keys(patch).length) {
+          await db.updatePosition(pos.id, patch);
+        }
+        continue;
+      }
       const state: RecState = {
         ...recState(rec),
         expires_at: NEVER, // posisi nyata tidak kedaluwarsa: alert mengikuti posisi sampai dijual

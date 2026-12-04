@@ -168,6 +168,8 @@ def _run_intel(now: datetime, *, dry_run: bool) -> IntelRunResult:
     by_key = {a.key: a for lst in assets.values() for a in lst}
     open_keys = _safe(db.open_keys, set(), "Rekomendasi terbuka", f)
     held = _safe(db.user_position_keys, set(), "Posisi user", f)
+    watch = _safe(db.watchlist_keys, set(), "Daftar pantauan", f) if hasattr(db, "watchlist_keys") else set()
+    held = held | (watch or set())
     thesis_keys = _safe(db.thesis_keys, set(), "Daftar tesis", f)
     watched = open_keys | held
 
