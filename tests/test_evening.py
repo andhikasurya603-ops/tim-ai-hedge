@@ -47,6 +47,7 @@ def env(monkeypatch):
         return schema(paragraph=st["ai"])
 
     monkeypatch.setattr(evening, "ask_json", ask)
+    monkeypatch.setattr(evening.calendar_alert, "build", lambda now, reminded=None, failures=None: (None, []))
     return st
 
 
@@ -116,3 +117,30 @@ def test_parse_idx_day():
     assert round(d.close, 3) == 5413.136 and round(d.chg_pct, 2) == -0.39
     assert [(n, round(x, 6)) for n, x in d.sectors] == [("Keuangan", 1.0)]
     assert evening.parse_idx_day(data, date(2026, 12, 4)) is None  # data hari lain → libur
+
+
+def test_night_sends_calendar_reminder_once(env, monkeypatch):
+    store = {}
+    monkeypatch.setattr(db, "get_setting", lambda k: store.get(k))
+    monkeypatch.setattr(db, "set_setting", lambda k, v: store.__setitem__(k, v))
+    seen = []
+
+    def build(now, reminded=None, failures=None):
+        seen.append(set(reminded or ()))
+        if "k1" in (reminded or ()):
+            return None, []
+        return "⏰ <b>Pengingat kalender</b> · isi", ["k1"]
+
+    monkeypatch.setattr(evening.calendar_alert, "build", build)
+    text = evening.run_night(THU_NIGHT)
+    assert env["sent"] == [text, "⏰ <b>Pengingat kalender</b> · isi"]
+    assert set(store["calendar_reminded"]) == {"k1"}
+    evening.run_night(THU_NIGHT)
+    assert len(env["sent"]) == 3 and seen[-1] == {"k1"}  # tidak diulang
+
+
+def test_night_dry_run_includes_calendar(env, monkeypatch):
+    monkeypatch.setattr(evening.calendar_alert, "build", lambda now, reminded=None, failures=None: ("⏰ kal", ["k"]))
+    monkeypatch.setattr(db, "get_setting", lambda k: None)
+    text = evening.run_night(THU_NIGHT, dry_run=True)
+    assert text.endswith("⏰ kal") and env["sent"] == []

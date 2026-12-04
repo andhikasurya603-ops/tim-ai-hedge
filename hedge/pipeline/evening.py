@@ -19,6 +19,7 @@ from hedge import runlog
 from hedge.agents import budget
 from hedge.agents.llm import LLMUnavailable, ask_json
 from hedge.agents.thesis import top_intel
+from hedge.intel import calendar_alert
 from hedge.intel.rotation import IDX_INDEX_PATH, IDX_SECTORS
 from hedge.notify import telegram
 from hedge.report.format import esc, fmt_catalyst_line, fmt_day, fmt_intel_line, fmt_num, fmt_price, fmt_signed_pct
@@ -141,6 +142,30 @@ def _opening(kind: str, facts: dict) -> str | None:
         return None
 
 
+REMINDED_KEY = "calendar_reminded"
+REMINDED_KEEP = timedelta(days=7)
+
+
+def _reminded(now: datetime) -> dict:
+    out = {}
+    for k, v in (db.get_setting(REMINDED_KEY) or {}).items():
+        try:
+            if now - datetime.fromisoformat(v) < REMINDED_KEEP:
+                out[k] = v
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def _calendar(now: datetime, failures: list[str]) -> tuple[str | None, list[str], dict]:
+    """Pengingat kalender (pesan terpisah); satu panggilan AI anggaran "evening" untuk sentimen."""
+    reminded = _safe(lambda: _reminded(now), {}, "Daftar pengingat kalender", failures)
+    with budget.job("evening"):
+        text, keys = _safe(lambda: calendar_alert.build(now, reminded=set(reminded), failures=failures),
+                           (None, []), "Pengingat kalender", failures)
+    return text, keys, reminded
+
+
 def _finish(out: list[str], failures: list[str]) -> str:
     if failures:
         out += ["", "<b>Sumber yang gagal:</b>"] + [f"• {esc(f)}" for f in failures]
@@ -228,9 +253,20 @@ def run_night(now: datetime, *, dry_run: bool = False) -> str:
     out += ["<b>Intel US penting</b> (24 jam)"] + ([fmt_intel_line(it) for it in us_intel] or ["• tidak ada"])
     out += ["", "<b>Kabar crypto 12 jam terakhir</b>"] + ([fmt_intel_line(it) for it in cr_intel] or ["• tidak ada"])
     out += ["<b>Rekomendasi crypto terbuka</b>"] + ([_rec_line(r) for r in cr_recs] or ["• tidak ada"])
+    cal_text, cal_keys, reminded = _calendar(now, failures)
     text = _finish(out, failures)
-    if not dry_run:
-        telegram.send(text)
+    if dry_run:
+        return text + (f"\n\n{cal_text}" if cal_text else "")
+    telegram.send(text)
+    if cal_text:
+        try:
+            telegram.send(cal_text)
+        except Exception as e:  # noqa: BLE001 - briefing sudah terkirim; pengingat dicoba lagi besok
+            log.warning("Kirim pengingat kalender gagal: %s", type(e).__name__)
+            return text
+        stamp = now.isoformat()
+        _safe(lambda: db.set_setting(REMINDED_KEY, {**reminded, **{k: stamp for k in cal_keys}}), None,
+              "Simpan pengingat kalender", [])
     return text
 
 

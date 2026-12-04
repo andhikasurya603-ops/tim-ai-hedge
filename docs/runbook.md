@@ -339,7 +339,10 @@ Kolom: `date,market,kind,title,source_url`. `kind` salah satu `fomc`, `inflasi`,
 1. **FOMC**: salin tanggal hari kedua tiap rapat dari <https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm>, `market` = `US`, `kind` = `fomc`.
 2. **Inflasi AS (CPI)**: tanggal rilis dari <https://www.bls.gov/schedule/news_release/cpi.htm>, `market` = `US`, `kind` = `inflasi`.
 3. **Inflasi Indonesia**: tidak perlu diisi. BPS merilis di hari kerja pertama tiap bulan dan kode menambahkannya otomatis sebagai perkiraan. Kalau BPS memakai tanggal lain, tulis baris manual (`market` = `IDX`, `kind` = `inflasi`).
-4. Commit dan push. File saat ini baru berisi FOMC 2026; CPI AS dan FOMC 2027 sengaja belum diisi supaya tidak menebak tanggal.
+4. **BI-Rate (RDG Bank Indonesia)**: BI menetapkan jadwal RDG setahun penuh, biasanya diumumkan akhir Desember (cari siaran pers "Bank Indonesia Tetapkan Jadwal Rapat Dewan Gubernur Bulanan Tahun 2027" di <https://www.bi.go.id>). Tulis tanggal **hari kedua** tiap RDG (hari pengumuman), `market` = `IDX`, `kind` = `lainnya`, judul "Pengumuman BI-Rate (hasil RDG Bank Indonesia ...)".
+5. Commit dan push. File saat ini berisi FOMC 2026 dan BI-Rate Desember 2026; CPI AS, FOMC 2027, dan RDG BI 2027 sengaja belum diisi supaya tidak menebak tanggal.
+
+Makro dunia lain (data tenaga kerja, CPI, PDB, keputusan bank sentral AS/Eropa/Tiongkok/Jepang/Inggris) diambil otomatis dari kalender ForexFactory minggu berjalan (`nfs.faireconomy.media/ff_calendar_thisweek.json`, gratis tanpa kunci, hanya dampak tinggi). Kalender minggu depan tidak tersedia di sana, jadi acara Senin baru diingatkan Minggu malam.
 
 ## I. Tesis, kuota AI, dan aturan rumor
 
@@ -347,6 +350,9 @@ Kolom: `date,market,kind,title,source_url`. `kind` salah satu `fomc`, `inflasi`,
 - **Syarat gugur** dicek mesin tiap job intel. Level harga untuk syarat "harga tutup di bawah" diambil dari rekomendasi (atau dari stop loss posisimu bila tidak ada rekomendasi), bukan dari AI, dan memakai harga penutupan hari bursa terakhir yang sudah selesai. Tiap syarat memberi alert sekali selama kondisinya terpenuhi (tidak terulang walau tesis ditulis ulang), lalu siap memberi alert lagi setelah kondisinya pulih. Status ini ada di `settings.thesis_rule_state`.
 - **Kuota AI harian** (reset 00.00 WIB) ada di `settings.ai_budget`: `morning` 34, `morning_cio` 6 (cadangan khusus CIO), `cek` 60, `intel` 80, `evening` 10. Pemakaian hari ini di `settings.ai_used`. Ubah angka dengan SQL `update settings set value = '{...}' where key = 'ai_budget';`.
 - **Rumor** tidak pernah jadi satu-satunya alasan: pilihan CIO yang semua alasannya rumor dibuang otomatis.
+- **Alert sentimen naik** (📈, dari job intel, tanpa tombol persetujuan): aset yang kabar positifnya menumpuk 48 jam terakhir. Skor: fakta resmi tinggi 3 / sedang 2, berita dan on-chain tinggi 2 / sedang 1, rumor kredibel 0,5 (maks 1, tidak pernah cukup sendirian), kabar negatif mengurangi; syarat skor ≥ 3. Harga 5 hari naik dengan volume ≥ 1,2× menambah urutan. Maks 5 per hari, 2 per job, satu aset sekali per 3 hari, tidak dikirim 22.00–06.00 WIB; crypto hanya koin yang bisa dibeli di aplikasimu. Status di `settings.sentiment_alerts`. Ini bukan rekomendasi: pakai `/cek` untuk level.
+- **Pengingat kalender** (⏰, pesan terpisah setelah briefing malam 20.00 WIB): acara malam itu sampai lusa, tiap acara sekali (`settings.calendar_reminded`). Sentimen: dividen dan listing positif, unlock token negatif (kode); acara lain dinilai satu panggilan AI (anggaran `evening`) dari perkiraan vs angka sebelumnya dan berita; tanpa dasar "belum diketahui".
+- **Perintah ringan**: `/whale KODE` dan `/berita KODE` tanpa AI (gratis); `/whitepaper KODE` memakai analisis tokenomics tersimpan 30 hari; `/bandingkan A B` satu panggilan AI (anggaran `cek`); `/biaya` dibaca langsung oleh bot. Semua kecuali `/biaya` jalan lewat workflow `cek` (input `mode`).
 
 
 ## J. On-chain, listing, dan whale (Fase 3)

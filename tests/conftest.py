@@ -46,6 +46,14 @@ def _no_gate_derivatives(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_forexfactory(monkeypatch):
+    """Tes tidak mengunduh kalender ForexFactory sungguhan kecuali tes menggantinya."""
+    from hedge.intel import calendar_alert
+
+    monkeypatch.setattr(calendar_alert, "_ff_json", lambda: [])
+
+
+@pytest.fixture(autouse=True)
 def _no_etf_flows(monkeypatch):
     """Tes tidak membuka halaman Farside sungguhan kecuali tes menggantinya."""
     from hedge.data import etf_flows
