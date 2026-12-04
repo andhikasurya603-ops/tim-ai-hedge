@@ -161,6 +161,22 @@ Semua gratis, tanpa kartu. Tambahkan sebagai **GitHub Secrets** (A.4.3).
    Di Telegram: `/cek PEPE crypto` harus memuat seksi Kesehatan koin dan Whale; `/cek BBCA` memuat seksi Whale (arus asing).
    Laporan pagi berikutnya memuat seksi **🆕 Listing & Micin** (kalau ada listing baru 24 jam) dan **🐋 Whale**.
 7. Satu jam pasar buka: tabel `events` terisi kalau ada level tersentuh, `settings.monitor_heartbeat` selalu baru, log fungsi `monitor` bersih.
+8. **Fase 4** (lokal, kering; tidak mengirim Telegram dan tidak menulis DB):
+   ```
+   .venv\Scripts\python scripts\smoke.py --dry-run --phase 4
+   ```
+   Harus tercetak `backtest selesai dalam N detik` beserta hasil backtest 3 bulan (sampel 30 aset per pasar), lalu rapor mingguan versi kering.
+   Lalu di GitHub: *Actions → weekly → Run workflow*. Rapor mingguan masuk Telegram.
+   **Uji tombol** (sekali, setelah migrasi 0006 dan 0007 terpasang). Di Supabase → *SQL Editor*:
+   ```sql
+   insert into rule_proposals (params_diff, rationale)
+   values ('{"MIN_RR.default": 2.5}', 'Uji tombol') returning id;
+   ```
+   Kirim pesan uji dengan tombol (ganti `<ID>` dengan hasil di atas), dari folder proyek (butuh `TELEGRAM_BOT_TOKEN` dan `TELEGRAM_CHAT_ID` di environment):
+   ```
+   .venv\Scripts\python -c "from hedge.notify import telegram; telegram.send('Uji tombol usulan', reply_markup={'inline_keyboard': [[{'text': 'Setuju', 'callback_data': 'rp:<ID>:ok'}, {'text': 'Tolak', 'callback_data': 'rp:<ID>:no'}]]})"
+   ```
+   Tekan **Setuju**: bot membalas "✅ Usulan disetujui…". Tekan lagi: "Usulan ini sudah diproses atau kedaluwarsa." Cek `select version, created_by from rules order by version;` → versi bertambah satu dengan `created_by = andhika`. Kembalikan aturan seperti di bagian K kalau perubahan uji ini tidak diinginkan.
 
 ## C. Pemeriksaan rutin
 
@@ -312,3 +328,56 @@ Kolom: `date,market,kind,title,source_url`. `kind` salah satu `fomc`, `inflasi`,
   ```sql
   delete from settings where key like 'idx_flow_%' and key < 'idx_flow_' || to_char(now() - interval '60 days', 'YYYYMMDD');
   ```
+
+## K. Belajar dari hasil (Fase 4)
+
+### Membaca rapor mingguan (Minggu ±19.00 WIB)
+
+Rapor datang sebagai beberapa pesan berurutan:
+
+1. **Statistik**: per pasar · lapis · gaya, berapa rekomendasi yang selesai, persen menang, dan rata-rata R.
+   - R = untung/rugi dibagi jarak harga masuk ke SL. `+1R` berarti untung sebesar risiko awal, `-1R` berarti kena SL penuh.
+   - Separuh posisi dianggap dijual di TP1, sisanya di harga keluar terakhir.
+   - **Per agent**: persen menang dan rata-rata R saat agent itu *mendukung*, lalu persen menang saat agent itu *menolak*. Agent yang bagus: angka saat mendukung tinggi, angka saat menolak rendah.
+2. **Gambar kurva** portofolio simulasi 12 minggu (dari `equity_snapshots`). Belum muncul kalau datanya kurang dari 2 hari.
+3. **Disiplin jurnal**: posisi yang kamu beli tanpa rekomendasi, yang masih ditahan lebih dari 24 jam setelah alert SL, yang dijual sebelum TP1 tanpa alert, dan rata-rata selisih harga belimu dari zona masuk (+ = beli lebih mahal).
+4. **Auditor**: temuan minggu ini. Auditor baru mengusulkan perubahan kalau ada minimal 5 rekomendasi yang selesai.
+5. **Reputasi sumber rumor**: berapa rumor yang terbukti dan yang meleset minggu ini.
+6. Catatan "Backtest tidak mencakup penilaian AI." Backtest hanya menguji aturan angka (pemindai, SL, TP, RR), bukan pilihan AI.
+7. **Usulan perubahan aturan** (kalau ada), satu pesan per usulan dengan tombol **Setuju** / **Tolak**.
+   - Usulan hanya dikirim kalau backtest 18 bulan menunjukkan rata-rata R lebih baik dan max drawdown tidak lebih dari 1,2× aturan sekarang.
+   - Tombol berlaku 7 hari. Setelah itu usulan kedaluwarsa.
+   - Menekan Setuju membuat versi aturan baru. Rekomendasi yang masih terbuka tetap memakai aturan lamanya sampai selesai.
+
+Kalau ada bagian yang gagal, rapor menyebutnya di baris "⚠️ Bagian yang gagal". Kalau seluruh job gagal, Telegram mendapat pesan "Workflow weekly gagal" atau "Job weekly gagal".
+
+### Mengembalikan aturan ke versi sebelumnya
+
+Aturan tidak pernah diubah di tempat. Setiap versi tersimpan di tabel `rules`. Untuk kembali ke versi `N`, salin versi itu menjadi versi terbaru. Di Supabase → *SQL Editor*:
+
+```sql
+-- lihat daftar versi
+select version, created_at, created_by, note from rules order by version;
+
+-- jadikan isi versi 1 sebagai versi terbaru (ganti 1 dengan N)
+insert into rules (version, params, created_by, note)
+select (select max(version) from rules) + 1, params, 'andhika', 'Kembali ke versi ' || version
+from rules where version = 1;
+```
+
+Job berikutnya langsung memakai versi terbaru. Rekomendasi yang masih terbuka tidak terpengaruh.
+
+### Yang tidak bisa diubah Auditor
+
+- `RISK_PCT` (risiko per transaksi), porsi modal maksimum, dan batas eksposur micin hanya bisa diubah manual lewat `hedge/config.py`, lalu commit dan push.
+- Auditor hanya boleh menyentuh parameter di `hedge/rules.py` → `TUNABLE`, di dalam batasnya. Usulan di luar itu dibuang sebelum dikirim.
+
+### Pasang Fase 4 di produksi
+
+Urutan penting: **migrasi dulu, baru kode**. Kode Fase 4 membaca tabel `rules`.
+
+1. `npx supabase db push --remote` (memasang `0006_learning.sql` dan `0007_decide_proposal.sql`).
+2. Deploy ulang fungsi bot: `npx supabase functions deploy bot --no-verify-jwt`. Lalu fungsi monitor dengan cara yang sama.
+3. Pastikan webhook menerima tombol: `getWebhookInfo` harus menampilkan `allowed_updates` berisi `callback_query`. Kalau belum, jalankan ulang `setWebhook` di A.3 (dengan `secret_token` dan `allowed_updates = '["message","callback_query"]'`).
+4. Push kode ke `main`. Workflow `weekly` aktif otomatis.
+

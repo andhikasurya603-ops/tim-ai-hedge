@@ -4,6 +4,7 @@
   python scripts/smoke.py --dry-run --cek BBCA  # /cek satu aset, dicetak ke layar
   python scripts/smoke.py --dry-run --phase 2   # job intel + ringkasan sore + briefing malam (kering)
   python scripts/smoke.py --dry-run --phase 3   # pemantau listing + on-chain + cek kesehatan PEPE (kering)
+  python scripts/smoke.py --dry-run --phase 4   # backtest 3 bulan (sampel 30) + rapor mingguan (kering)
 """
 from __future__ import annotations
 
@@ -56,16 +57,38 @@ def smoke_phase3() -> None:
         print(line)
 
 
+def smoke_phase4() -> None:
+    """Backtest kecil dengan aturan terbaru dan rapor mingguan kering (tanpa Telegram, tanpa tulis DB)."""
+    import time
+
+    from hedge.backtest.engine import run_backtest
+    from hedge.backtest.report import format_backtest
+    from hedge.pipeline.weekly import run_weekly
+    from hedge.rules import load_rules
+
+    rules = load_rules()
+    t0 = time.monotonic()
+    res = run_backtest(rules, ["IDX", "US", "CRYPTO"], months=3, universe_sample=30)
+    print(f"== backtest selesai dalam {time.monotonic() - t0:.0f} detik ==")
+    print(format_backtest(res))
+    print("\n== rapor mingguan (kering) ==")
+    print(run_weekly(datetime.now(timezone.utc), dry_run=True))
+    print(f"\n[panggilan AI per provider: {dict(CALLS)}]")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true", required=True, help="wajib: tidak kirim, tidak tulis DB")
     ap.add_argument("--cek", metavar="SIMBOL")
     ap.add_argument("--market", default=None)
-    ap.add_argument("--phase", type=int, default=1, choices=(1, 2, 3))
+    ap.add_argument("--phase", type=int, default=1, choices=(1, 2, 3, 4))
     a = ap.parse_args()
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
+    if a.phase == 4 and not a.cek:
+        smoke_phase4()
+        return
     if a.phase == 3 and not a.cek:
         smoke_phase3()
         return
