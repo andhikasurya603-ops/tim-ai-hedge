@@ -441,3 +441,14 @@ Urutan penting: **migrasi dulu, baru kode**. Kode Fase 4 membaca tabel `rules`.
 3. Pastikan webhook menerima tombol: `getWebhookInfo` harus menampilkan `allowed_updates` berisi `callback_query`. Kalau belum, jalankan ulang `setWebhook` di A.3 (dengan `secret_token` dan `allowed_updates = '["message","callback_query"]'`).
 4. Push kode ke `main`. Workflow `weekly` aktif otomatis.
 
+## L. Fitur pemantauan manual, portofolio, sentimen, dan ergonomi Telegram
+
+- **Posisi manual (`/beli` dengan `sl`/`tp`, `/sl`, `/batal`):** `/beli BBCA 9.500 1lot sl 9.100 tp 10.300` menyimpan `stop_current`, `tp1_target`, dan `tp2_target` (migrasi `0009`). Monitor tetap memperbarui harga terakhir dan mengirim alert SL/TP walaupun tidak ada rekomendasi terbuka. Geser SL dengan `/sl KODE HARGA`, hapus posisi salah catat dengan `/batal [KODE]`.
+- **Daftar pantauan (`/pantau`):** `/pantau BBCA`, `/pantau hapus BBCA`, `/pantau` disimpan di `settings.watchlist` dan ikut masuk fokus `morning`, `intel`, `onchain`, hasil laporan keuangan, PDF keterbukaan, serta alert sentimen turun.
+- **Perintah AI tambahan:** `/portofolio` (eksposur, risiko terbuka, korelasi ≥ 0,70 + tinjauan AI) dan `/tanya <pertanyaan>` (berbasis data tersimpan, dengan pagar kode anti angka entry/TP/SL/porsi). Keduanya berjalan lewat workflow `cek` (anggaran `cek`).
+- **Penjelasan alert monitor:** saat kena SL/TP/trailing/BTC turun −5%/ARB, `monitor` memicu workflow `cek` mode `alert_explain` (cooldown 30 menit di `settings.explain_cooldown`) tanpa menyimpan kunci AI di Supabase.
+- **Menu perintah Telegram:** setelah deploy `bot`, jalankan `python scripts/set_bot_commands.py` sekali agar menu `/` di Telegram menampilkan semua perintah.
+- **Pagar risiko portofolio:** batas total risiko terbuka 8% modal (`MAX_TOTAL_RISK_PCT`), rem drawdown otomatis (ekuitas turun ≥ 10% dari puncak → ukuran risiko dipotong separuh), dan estimasi biaya transaksi pulang-pergi di backtest (`ROUNDTRIP_FEE_PCT`).
+- **Rapor akurasi sentimen:** setiap alert sentimen naik/turun dicatat di tabel `sentiment_alert_history`; `weekly` mengevaluasi return 1/3/5 hari dibanding indeks (IHSG/SPY/BTC) dan menampilkan saran penyetelan `MIN_SCORE`.
+
+
