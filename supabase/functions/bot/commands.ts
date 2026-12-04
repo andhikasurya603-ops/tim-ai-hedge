@@ -14,6 +14,7 @@ export type Command =
   | { cmd: "tugas"; mode: TaskMode; symbol: string; market: MarketArg | null }
   | { cmd: "biaya" }
   | { cmd: "posisi" }
+  | { cmd: "menu" }
   | { cmd: "bantuan" };
 
 /** Perintah ringan yang dijalankan workflow `cek` dengan input `mode`. */
@@ -38,10 +39,12 @@ export const USAGE: Record<string, string> = {
   bandingkan: "/bandingkan BBCA BBRI  ·  /bandingkan BTC ETH crypto",
   tanya: "/tanya kenapa BBCA turun minggu ini?",
   biaya: "/biaya",
+  menu: "/menu",
 };
 
 export const HELP = [
-  "Perintah:",
+  "Perintah (ketik /menu untuk lihat beserta perkiraan biaya tiap perintah):",
+  `• ${USAGE.menu}: daftar semua perintah + perkiraan biayanya`,
   `• ${USAGE.cek}: analisis lengkap satu aset`,
   `• ${USAGE.modal}: set modal untuk hitung porsi`,
   `• ${USAGE.beli}: catat pembelian nyata (+ opsional sl/tp manual)`,
@@ -122,6 +125,9 @@ export function parseCommand(text: string): Command | ParseError {
   }
 
   switch (head) {
+    case "/menu":
+    case "/daftar":
+      return { cmd: "menu" };
     case "/start":
     case "/help":
     case "/bantuan":

@@ -179,6 +179,48 @@ async function costText(db: BotDb, now: Date): Promise<string> {
   ].join("\n");
 }
 
+async function menuText(db: BotDb, now: Date): Promise<string> {
+  const wib = new Date(now.getTime() + 7 * 3600_000);
+  const month = `${wib.getUTCFullYear()}-${String(wib.getUTCMonth() + 1).padStart(2, "0")}`;
+  const spend = (await db.getSetting("deepseek_spend") ?? {}) as Row;
+  const cap = { target_rp: 75_000, maks_rp: 100_000, ...((await db.getSetting("deepseek_cap") ?? {}) as Row) };
+  const rp = spend.bulan === month ? Number(spend.rp ?? 0) : 0;
+  const peak = isPeak(now)
+    ? "jam sibuk DeepSeek (tarif penuh; lebih hemat di luar 08.00–11.00 & 13.00–17.00 WIB)"
+    : "di luar jam sibuk DeepSeek (tarif separuh)";
+  return [
+    "<b>📋 Daftar Perintah & Perkiraan Biaya</b>",
+    "",
+    "<b>🟢 Gratis (Rp0 · langsung dibalas bot)</b>",
+    "• <code>/menu</code> (atau <code>/daftar</code>) — tampilkan panduan & biaya ini",
+    "• <code>/posisi</code> — daftar posisi terbuka & untung/rugi",
+    "• <code>/modal 10jt</code> — atur modal untuk hitung porsi",
+    "• <code>/beli BBCA 9.500 1lot [sl 9.100 tp 10.300]</code> — catat beli (+ SL/TP manual)",
+    "• <code>/jual BBCA 9.600 [1lot]</code> — catat jual & hitung PnL",
+    "• <code>/sl BBCA 9.600</code> — ubah level stop loss posisi terbuka",
+    "• <code>/batal [BBCA]</code> — hapus posisi terakhir yang salah catat",
+    "• <code>/pantau [BBCA | hapus BBCA]</code> — kelola watchlist pribadi",
+    "• <code>/tesis BBCA</code> — baca tesis terakhir yang tersimpan",
+    "• <code>/biaya</code> — rincian pemakaian & batas DeepSeek bulan ini",
+    "",
+    "<b>🟡 Ringan — 1 panggilan AI (±Rp50–170 · ±1–3 menit)</b>",
+    "• <code>/whale BBCA</code> — jejak pemain besar + bacaan tim AI",
+    "• <code>/berita BBCA</code> — berita, keterbukaan, katalis + bacaan AI",
+    "• <code>/whitepaper SOL</code> — tokenomics & whitepaper crypto (cache 30 hari) + AI",
+    "• <code>/bandingkan BBCA BBRI</code> — bandingkan dua aset berdampingan",
+    "• <code>/portofolio</code> — tinjauan risiko, konsentrasi & korelasi posisi nyata",
+    "• <code>/tanya ...</code> — tanya bebas ke tim AI berbasis data tersimpan",
+    "",
+    "<b>🔵 Analisis Lengkap — ±5–6 panggilan AI (±Rp300–900 · ±2–5 menit)</b>",
+    "• <code>/cek BBCA</code> — rapat lengkap tim AI + zona masuk, TP, SL & porsi modal",
+    "",
+    `<b>💸 Status DeepSeek (${BULAN[wib.getUTCMonth()]} ${wib.getUTCFullYear()}):</b>`,
+    `Terpakai ${fmtIdr(rp)} · target ${fmtIdr(cap.target_rp)} · maks ${fmtIdr(cap.maks_rp)}`,
+    `Saat ini: ${peak}.`,
+    "<i>Tip: tambah kata pasar bila simbol sama (mis. <code>SOL crypto</code> / <code>NVDA us</code>).</i>",
+  ].join("\n");
+}
+
 export async function handleUpdate(update: Row, deps: BotDeps): Promise<void> {
   if (update?.callback_query) {
     await handleCallback(update.callback_query, deps);
@@ -195,6 +237,10 @@ export async function handleUpdate(update: Row, deps: BotDeps): Promise<void> {
   const db = deps.db;
 
   switch (parsed.cmd) {
+    case "menu":
+      await reply(await menuText(db, deps.now ? deps.now() : new Date()));
+      return;
+
     case "bantuan":
       await reply(esc(HELP));
       return;
