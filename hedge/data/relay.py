@@ -72,3 +72,42 @@ def get_json(url: str, params: dict | None = None, *, client: httpx.Client | Non
     finally:
         if own:
             client.close()
+
+
+def get_bytes(url: str, *, magic: bytes, client: httpx.Client | None = None, timeout: float = 30,
+              max_bytes: int = 10_000_000) -> bytes:
+    """Berkas biner (mis. PDF) dari `url`, lalu lewat relai. Isi harus diawali `magic` (halaman blokir HTML ditolak)."""
+    own = client is None
+    client = client or httpx.Client(follow_redirects=True)
+    target = httpx.URL(url)
+    errors: list[str] = []
+
+    def ok(r: httpx.Response) -> bytes | None:
+        return r.content[:max_bytes] if r.status_code == 200 and r.content.startswith(magic) else None
+
+    try:
+        try:
+            r = client.get(target, headers={"User-Agent": UA["User-Agent"]}, timeout=timeout)
+            data = ok(r)
+            if data is not None:
+                return data
+            errors.append(f"{target.host}: HTTP {r.status_code}")
+        except httpx.HTTPError as e:
+            errors.append(f"{target.host}: {type(e).__name__}")
+        if target.host not in RELAY_HOSTS:
+            raise Blocked("; ".join(errors) + "; host tidak ada di daftar relai")
+        for relay_url, secret in relays():
+            host = httpx.URL(relay_url).host
+            try:
+                data = ok(client.get(relay_url, params={"url": str(target)}, headers={"x-relay-secret": secret},
+                                     timeout=timeout + 10))
+                if data is not None:
+                    log.info("%s lewat relai", target.host)
+                    return data
+                errors.append(f"relai {host}: gagal")
+            except httpx.HTTPError as e:
+                errors.append(f"relai {host}: {type(e).__name__}")
+        raise Blocked("; ".join(errors) or "tidak ada jalur")
+    finally:
+        if own:
+            client.close()

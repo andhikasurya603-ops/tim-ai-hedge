@@ -46,6 +46,17 @@ def _no_gate_derivatives(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_ksei_pdf(monkeypatch):
+    """Tes tidak mengunduh PDF laporan kepemilikan dari BEI kecuali tes menggantinya."""
+    from hedge.intel import ksei
+
+    def offline(url):
+        raise RuntimeError("tes: tanpa jaringan")
+
+    monkeypatch.setattr(ksei, "_pdf_text", offline)
+
+
+@pytest.fixture(autouse=True)
 def _default_rules(monkeypatch):
     """Tes tidak membaca tabel `rules`: versi terbaru = versi 1 (default config.py), kecuali tes menggantinya."""
     monkeypatch.setattr(rules, "_fetch", lambda version: None)

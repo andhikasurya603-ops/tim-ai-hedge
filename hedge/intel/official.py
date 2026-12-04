@@ -289,6 +289,19 @@ def idx_disclosures(since: datetime, client: httpx.Client | None = None, now: da
     return []
 
 
+def _ksei(items: list[IntelItem]) -> None:
+    """Urai PDF laporan kepemilikan (KSEI). Gagal: item tetap berisi judul, job tidak ikut gagal."""
+    from hedge.intel import ksei
+
+    try:
+        failed = ksei.enrich(items)
+    except Exception as e:  # noqa: BLE001
+        log.warning("Urai laporan KSEI gagal: %s", type(e).__name__)
+        return
+    if failed:
+        log.info("Laporan KSEI tidak terbaca: %d", failed)
+
+
 def collect_idx(now: datetime, client: httpx.Client | None = None) -> list[IntelItem]:
     """Dipakai job intel: isi ulang sejak keberhasilan terakhir; gagal → [] + peringatan (maks 1×/6 jam)."""
     since = backfill_since("bei", now)
@@ -300,6 +313,7 @@ def collect_idx(now: datetime, client: httpx.Client | None = None) -> list[Intel
     except Exception as e:  # noqa: BLE001
         report_failure("bei", f"{type(e).__name__}: {e}", now)
         return []
+    _ksei(items)
     if truncated:  # kursor tidak dimajukan supaya celah tidak dianggap sudah terbaca
         report_failure("bei", f"hasil terpotong: lebih dari {IDX_PAGE * IDX_MAX_PAGES} pengumuman sejak "
                               f"{since.astimezone(WIB):%d-%m-%Y %H.%M} WIB, sebagian terlewat", now)

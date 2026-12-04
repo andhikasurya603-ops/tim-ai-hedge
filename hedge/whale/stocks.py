@@ -23,7 +23,7 @@ from hedge.intel import official
 from hedge.intel.importance import _form4_trade
 from hedge.onchain import labels
 from hedge.report.format import fmt_big as _short
-from hedge.report.format import BULAN, _trim, esc, fmt_link, fmt_num, fmt_signed_pct
+from hedge.report.format import BULAN, _trim, esc, fmt_idr, fmt_link, fmt_num, fmt_signed_pct
 from hedge.store import db
 
 log = logging.getLogger(__name__)
@@ -184,9 +184,39 @@ def idx_whale_view(symbol: str, *, now: datetime | None = None, save: bool = Tru
         log.info("Intel kepemilikan gagal: %s", type(e).__name__)
         own = []
     if own:
-        v.data["kepemilikan"] = [it.title for it in own[:3]]
-        v.lines.append("Perubahan kepemilikan &gt; 1%: " + "; ".join(fmt_link(it.title, it.source_url) for it in own[:3]))
+        v.data["kepemilikan"] = [_own_data(it) for it in own[:3]]
+        v.lines.append("Perubahan kepemilikan &gt; 1%: " + "; ".join(_own_text(it) for it in own[:3]))
     return v
+
+
+def _pct(x: float) -> str:
+    return _trim(fmt_num(x, 2)) + "%"
+
+
+def _own_data(it):
+    d = it.data or {}
+    if "setelah_pct" not in d:
+        return it.title
+    return {"judul": it.title, **{k: v for k, v in d.items() if k != "jenis" and v is not None}}
+
+
+def _own_text(it) -> str:
+    """Isi laporan KSEI kalau PDF sudah diurai, kalau belum cukup judul pengumuman."""
+    d = it.data or {}
+    if "setelah_pct" not in d:
+        return fmt_link(it.title, it.source_url)
+    who = esc(d.get("pemilik") or "pemegang saham")
+    if d.get("direksi_komisaris"):
+        who += f" ({esc(d.get('jabatan') or 'direksi/komisaris')})"
+    pct = (f"{_pct(d['sebelum_pct'])} → " if d.get("sebelum_pct") is not None else "") + _pct(d["setelah_pct"])
+    delta = d.get("perubahan_lembar")
+    detail = ""
+    if delta:
+        side = "beli" if delta > 0 else "jual"
+        avg = d.get(f"harga_rata_{side}")
+        detail = (f", {'tambah' if delta > 0 else 'kurangi'} {_short(abs(delta), prefix='')} lembar"
+                  + (f" (rata-rata {side} {fmt_idr(avg)})" if avg else ""))
+    return f"{who}: {pct}{detail} {fmt_link('[laporan]', it.source_url)}"
 
 
 # ---------- saham US ----------
