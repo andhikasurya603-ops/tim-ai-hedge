@@ -10,6 +10,7 @@ Proyek milik Andhika: tim AI yang menganalisis saham Indonesia, saham US, dan cr
    2. `docs/superpowers/plans/2026-12-03-fase-2-intel-tesis.md`
    3. `docs/superpowers/plans/2026-12-03-fase-3-onchain-listing.md`
    4. `docs/superpowers/plans/2026-12-03-fase-4-penyempurnaan.md`
+3. Status terkini, cara uji/deploy, dan backlog yang menunggu persetujuan: `docs/lanjutan.md`
 
 ## Cara kerja
 

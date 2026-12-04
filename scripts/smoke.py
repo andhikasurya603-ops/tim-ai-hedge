@@ -10,11 +10,27 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+
+def _load_env(path: Path = ROOT / ".env") -> None:
+    """Muat .env lokal (tanpa menimpa variabel yang sudah ada). Nilai kunci tidak pernah dicetak."""
+    if path.exists():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if "=" in line and not line.lstrip().startswith("#"):
+                k, v = line.split("=", 1)
+                os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+    if os.environ.get("SUPABASE_URL"):
+        os.environ.setdefault("IDX_RELAY_URLS", os.environ["SUPABASE_URL"].rstrip("/") + "/functions/v1/idx-relay")
+
+
+_load_env()
 
 from hedge.agents.llm import CALLS  # noqa: E402
 from hedge.pipeline.check import run_check  # noqa: E402
