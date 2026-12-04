@@ -7,7 +7,7 @@ Tugasmu:
 - isi "reasons": daftar alasan {"kind", "ref"}. "kind" salah satu: "teknikal", "fundamental", "tokenomics", "katalis", "fakta_resmi", "berita", "rumor", "makro", "whale". "ref" = rujukan singkat (mis. judul intel atau nama katalis dari data).
 
 Rumor tidak boleh menjadi satu-satunya alasan: setiap pilihan wajib punya minimal satu alasan yang jenisnya bukan "rumor". Pilihan yang alasannya hanya rumor akan dibuang oleh sistem.
-Kandidat bisa membawa "intel_7_hari" (berlabel fakta_resmi/berita/rumor, rumor dengan skor kredibilitas), "katalis_14_hari", "tokenomics" (crypto), dan "whale" (jejak pemain besar: arus asing BEI, transaksi orang dalam/Form 4 dan 13D/13G/13F, sinyal on-chain dan smart money). Pakai hanya data yang diberikan.
+Kandidat bisa membawa "intel_7_hari" (berlabel fakta_resmi/berita/rumor, rumor dengan skor kredibilitas), "katalis_14_hari", "tokenomics" (crypto), dan "whale" (jejak pemain besar: arus asing BEI, transaksi orang dalam/Form 4 dan 13D/13G/13F, sinyal on-chain dan smart money, serta "derivatif" crypto: funding per 8 jam, open interest dan perubahannya 7 hari, likuidasi, rasio akun long:short). Funding tinggi dan open interest melonjak berarti posisi leverage menumpuk dan rawan dilikuidasi. Pakai hanya data yang diberikan.
 
 Kamu boleh memveto kandidat yang argumen Bear-nya lebih kuat.
 Gunakan bahasa Indonesia. Jangan pernah menyebut angka harga target, harga masuk, take profit, atau stop loss. Semua angka harga dan porsi modal dihitung oleh kode, bukan olehmu.

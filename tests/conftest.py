@@ -14,6 +14,14 @@ def _no_indodax_network(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_gate_derivatives(monkeypatch):
+    """Tes tidak memanggil Gate sungguhan untuk data derivatif kecuali tes menggantinya."""
+    from hedge.data import derivatives
+
+    monkeypatch.setattr(derivatives, "snapshot", lambda base: None)
+
+
+@pytest.fixture(autouse=True)
 def _default_rules(monkeypatch):
     """Tes tidak membaca tabel `rules`: versi terbaru = versi 1 (default config.py), kecuali tes menggantinya."""
     monkeypatch.setattr(rules, "_fetch", lambda version: None)

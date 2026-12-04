@@ -18,6 +18,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
+from hedge.data import derivatives
 from hedge.intel import official
 from hedge.intel.importance import _form4_trade
 from hedge.onchain import labels
@@ -246,6 +247,15 @@ def crypto_whale_view(symbol: str, *, now: datetime | None = None) -> WhaleView:
     v.data["smart_money_beli_7h"] = len(smart)
     v.lines.append(f"Smart money: {len(smart)} dompet membeli dalam 7 hari" if smart
                    else "Smart money: belum ada pembelian tercatat dalam 7 hari")
+    try:
+        d = derivatives.snapshot(sym)
+    except Exception as e:  # noqa: BLE001 - Gate gagal: seksi lain tetap jalan
+        log.info("Derivatif Gate gagal: %s", type(e).__name__)
+        v.lines.append("Derivatif: data Gate gagal")
+    else:
+        if d is not None:
+            v.data["derivatif"] = derivatives.as_dict(d)
+            v.lines += derivatives.lines(d)
     return v
 
 
