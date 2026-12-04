@@ -35,11 +35,20 @@ def _client() -> httpx.Client:
     return httpx.Client(headers=UA, timeout=25, follow_redirects=True)
 
 
-def _tokocrypto() -> set[str]:
-    import ccxt
+TOKO_SYMBOLS = "https://www.tokocrypto.com/open/v1/common/symbols"
 
-    markets = ccxt.tokocrypto({"timeout": 20000}).load_markets()
-    return {m["base"].upper() for m in markets.values() if m.get("active", True) is not False}
+
+def toko_markets(client: httpx.Client | None = None) -> list[dict]:
+    """Daftar pasar Tokocrypto (langsung, atau lewat relai kalau IP runner diblokir 451)."""
+    from hedge.data import relay
+
+    data = relay.get_json(TOKO_SYMBOLS, client=client)
+    return list((data.get("data") or {}).get("list") or [])
+
+
+def _tokocrypto(client: httpx.Client | None = None) -> set[str]:
+    return {str(m["baseAsset"]).upper() for m in toko_markets(client)
+            if str(m.get("spotTradingEnable", 1)) == "1" and m.get("baseAsset")}
 
 
 def _pintu() -> set[str]:

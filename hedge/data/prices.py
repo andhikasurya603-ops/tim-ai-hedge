@@ -80,24 +80,31 @@ def _yf_batch(tickers: list[str], days: int) -> dict[str, pd.DataFrame]:
     return out
 
 
+def _http() -> httpx.Client:
+    return httpx.Client(follow_redirects=True)
+
+
 @lru_cache(maxsize=1)
 def _toko_idr_bases() -> frozenset[str]:
-    try:
-        import ccxt
+    from hedge.data.listings import toko_markets
 
-        markets = ccxt.tokocrypto({"timeout": 20000}).load_markets()
-        return frozenset(m.split("/")[0] for m in markets if m.endswith("/IDR"))
+    try:
+        with _http() as c:
+            markets = toko_markets(c)
+        return frozenset(str(m["baseAsset"]).upper() for m in markets
+                         if m.get("quoteAsset") == "IDR" and str(m.get("spotTradingEnable", 1)) == "1")
     except Exception as e:  # noqa: BLE001
         log.warning("Daftar pasar Tokocrypto gagal: %s", e)  # log-aman: daftar seluruh pasar
         return frozenset()
 
 
 def _toko_ohlcv(base: str, timeframe: str, n: int) -> pd.DataFrame | None:
-    """Klines Tokocrypto /IDR. None kalau kosong atau basi."""
-    r = httpx.get(TOKO_KLINES, params={"symbol": f"{base}IDR", "interval": timeframe, "limit": min(n, 1000),
-                                       "endTime": int(time.time() * 1000)}, timeout=20)
-    r.raise_for_status()
-    rows = r.json()
+    """Klines Tokocrypto /IDR (langsung, atau lewat relai). None kalau kosong atau basi."""
+    from hedge.data import relay
+
+    with _http() as c:
+        rows = relay.get_json(TOKO_KLINES, {"symbol": f"{base}IDR", "interval": timeframe, "limit": min(n, 1000),
+                                            "endTime": int(time.time() * 1000)}, client=c, timeout=20)
     if not isinstance(rows, list) or not rows:
         return None
     df = _from_ms_rows([[row[0], *map(float, row[1:6])] for row in rows])

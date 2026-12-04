@@ -22,6 +22,8 @@ jobs:
       GROQ_MODEL: ${{ vars.GROQ_MODEL }}
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      IDX_RELAY_URLS: ${{ secrets.IDX_RELAY_URLS }}
+      IDX_RELAY_SECRET: ${{ secrets.IDX_RELAY_SECRET }}
       ETHERSCAN_API_KEY: ${{ secrets.ETHERSCAN_API_KEY }}
       HELIUS_API_KEY: ${{ secrets.HELIUS_API_KEY }}
     steps:

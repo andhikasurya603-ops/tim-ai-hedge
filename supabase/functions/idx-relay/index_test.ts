@@ -31,3 +31,18 @@ Deno.test("relai meneruskan ke domain BEI", async () => {
   assertEquals(await r.text(), '{"a":1}');
   assertEquals(seen, ["https://www.idx.id/primary/ListedCompany/GetAnnouncement?pageSize=1"]);
 });
+
+Deno.test("relai juga meneruskan ke Tokocrypto (diblokir dari IP AS)", async () => {
+  const seen: [string, string | null][] = [];
+  const f = (async (u: string, init?: RequestInit) => (
+    seen.push([String(u), new Headers(init?.headers).get("Referer")]), new Response("[]", { status: 200 })
+  )) as unknown as typeof fetch;
+  for (const u of ["https://www.tokocrypto.com/open/v1/common/symbols",
+    "https://cloudme-toko.2meta.app/api/v1/klines?symbol=BTCIDR&interval=1d&limit=2"]) {
+    assertEquals((await handleRelay(req(u), "s", f)).status, 200, u);
+  }
+  assertEquals(seen.map((s) => s[0]), ["https://www.tokocrypto.com/open/v1/common/symbols",
+    "https://cloudme-toko.2meta.app/api/v1/klines?symbol=BTCIDR&interval=1d&limit=2"]);
+  assertEquals(seen.every((s) => s[1]?.startsWith("https://www.tokocrypto.com/")), true); // bukan Referer BEI
+  assertEquals((await handleRelay(req("https://tokocrypto.com.evil.com/a"), "s", f)).status, 400);
+});
