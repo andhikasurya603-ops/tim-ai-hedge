@@ -23,7 +23,7 @@ from hedge.intel import official
 from hedge.intel.importance import _form4_trade
 from hedge.onchain import labels
 from hedge.report.format import fmt_big as _short
-from hedge.report.format import fmt_link, fmt_num
+from hedge.report.format import BULAN, _trim, esc, fmt_link, fmt_num, fmt_signed_pct
 from hedge.store import db
 
 log = logging.getLogger(__name__)
@@ -195,6 +195,79 @@ def _form(it) -> str:
     return str((it.data or {}).get("form") or "").upper().removesuffix("/A")
 
 
+def _yf_holders(sym: str):
+    import yfinance as yf
+
+    t = yf.Ticker(sym)
+    return t.institutional_holders, t.major_holders
+
+
+def _institutions(sym: str) -> dict | None:
+    """Ringkasan pemegang institusi dari Yahoo (diolah dari laporan 13F). None kalau tidak ada data."""
+    ih, mh = _yf_holders(sym)
+    out: dict = {}
+    if mh is not None and not mh.empty and "Value" in mh.columns:
+        m = mh["Value"].to_dict()
+        if m.get("institutionsPercentHeld") is not None:
+            out["institusi_pct"] = round(float(m["institutionsPercentHeld"]) * 100, 2)
+        if m.get("institutionsCount") is not None:
+            out["jumlah_institusi"] = int(m["institutionsCount"])
+        if m.get("insidersPercentHeld") is not None:
+            out["orang_dalam_pct"] = round(float(m["insidersPercentHeld"]) * 100, 2)
+    if ih is not None and not ih.empty:
+        def row(r) -> dict:
+            return {"nama": str(r["Holder"]), "porsi_pct": round(float(r["pctHeld"]) * 100, 2),
+                    "ubah_pct": round(float(r["pctChange"]) * 100, 2)}
+
+        rows = [row(r) for _, r in ih.iterrows()]
+        out["terbesar"] = rows[:5]
+        up = max(rows, key=lambda x: x["ubah_pct"])
+        down = min(rows, key=lambda x: x["ubah_pct"])
+        if up["ubah_pct"] > 0:
+            out["tambah_terbesar"] = up
+        if down["ubah_pct"] < 0:
+            out["kurang_terbesar"] = down
+        out["per_tanggal"] = _pd_date(ih["Date Reported"].max())
+    return out or None
+
+
+def _pd_date(x) -> str | None:
+    try:
+        return x.date().isoformat()
+    except AttributeError:
+        return None
+
+
+def _institution_lines(d: dict) -> list[str]:
+    head = "Institusi (13F"
+    if d.get("per_tanggal"):
+        y, mo, dd = (int(p) for p in d["per_tanggal"].split("-"))
+        head += f", per {dd} {BULAN[mo]} {y}"
+    head += "): "
+    parts = []
+    if d.get("institusi_pct") is not None:
+        s = f"{_trim(fmt_num(d['institusi_pct'], 2))}% saham dipegang"
+        if d.get("jumlah_institusi"):
+            s += f" {fmt_num(d['jumlah_institusi'])} institusi"
+        parts.append(s)
+    if d.get("orang_dalam_pct") is not None:
+        parts.append(f"orang dalam {_trim(fmt_num(d['orang_dalam_pct'], 2))}%")
+    lines = [head + " · ".join(parts)] if parts else []
+    if d.get("terbesar"):
+        lines.append("Terbesar: " + ", ".join(f"{esc(r['nama'])} {_trim(fmt_num(r['porsi_pct'], 2))}%"
+                                              for r in d["terbesar"][:3]))
+    moves = []
+    if d.get("tambah_terbesar"):
+        r = d["tambah_terbesar"]
+        moves.append(f"Penambahan terbesar: {esc(r['nama'])} {fmt_signed_pct(r['ubah_pct'], 2)}")
+    if d.get("kurang_terbesar"):
+        r = d["kurang_terbesar"]
+        moves.append(f"Pengurangan terbesar: {esc(r['nama'])} {fmt_signed_pct(r['ubah_pct'], 2)}")
+    if moves:
+        lines.append(" · ".join(moves) + " (perubahan jumlah saham dibanding laporan sebelumnya)")
+    return lines
+
+
 def us_whale_view(symbol: str, *, now: datetime | None = None) -> WhaleView:
     sym = symbol.upper()
     v = WhaleView("US", sym)
@@ -220,11 +293,19 @@ def us_whale_view(symbol: str, *, now: datetime | None = None) -> WhaleView:
     if big:
         v.data["13d_13g"] = [it.title for it in big[:3]]
         v.lines.append("Pemegang besar (13D/13G): " + "; ".join(fmt_link(it.title, it.source_url) for it in big[:3]))
+    try:
+        inst = _institutions(sym)
+    except Exception as e:  # noqa: BLE001 - Yahoo gagal: seksi lain tetap jalan
+        log.info("Pemegang institusi gagal: %s", type(e).__name__)
+        inst = None
+    if inst:
+        v.data["institusi"] = inst
+        v.lines += _institution_lines(inst)
     f13 = [it for it in items if _form(it) == "13F-HR"]
     if f13:
         v.data["13f"] = [it.title for it in f13[:3]]
         v.lines.append("13F: " + "; ".join(fmt_link(it.title, it.source_url) for it in f13[:3]))
-    else:
+    elif not inst:
         v.lines.append("13F: tidak ada data 13F")
     return v
 

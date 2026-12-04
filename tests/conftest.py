@@ -30,6 +30,14 @@ def _no_defillama(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_yahoo_holders(monkeypatch):
+    """Tes tidak memanggil Yahoo untuk pemegang institusi kecuali tes menggantinya."""
+    from hedge.whale import stocks
+
+    monkeypatch.setattr(stocks, "_institutions", lambda sym: None)
+
+
+@pytest.fixture(autouse=True)
 def _no_gate_derivatives(monkeypatch):
     """Tes tidak memanggil Gate sungguhan untuk data derivatif kecuali tes menggantinya."""
     from hedge.data import derivatives
