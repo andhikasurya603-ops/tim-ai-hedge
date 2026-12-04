@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
-from hedge.data import derivatives
+from hedge.data import derivatives, etf_flows
 from hedge.intel import official
 from hedge.intel.importance import _form4_trade
 from hedge.onchain import labels
@@ -367,6 +367,15 @@ def crypto_whale_view(symbol: str, *, now: datetime | None = None) -> WhaleView:
         if d is not None:
             v.data["derivatif"] = derivatives.as_dict(d)
             v.lines += derivatives.lines(d)
+    try:
+        etf = etf_flows.snapshot(sym)
+    except Exception as e:  # noqa: BLE001 - Farside gagal/diblokir: seksi lain tetap jalan
+        log.info("ETF Farside gagal: %s", type(e).__name__)
+        v.lines.append("ETF spot: data Farside gagal")
+    else:
+        if etf is not None:
+            v.data["etf_spot_as"] = etf
+            v.lines += etf_flows.lines(sym, etf)
     return v
 
 

@@ -46,6 +46,14 @@ def _no_gate_derivatives(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_etf_flows(monkeypatch):
+    """Tes tidak membuka halaman Farside sungguhan kecuali tes menggantinya."""
+    from hedge.data import etf_flows
+
+    monkeypatch.setattr(etf_flows, "snapshot", lambda base, now=None: None)
+
+
+@pytest.fixture(autouse=True)
 def _no_ksei_pdf(monkeypatch):
     """Tes tidak mengunduh PDF laporan kepemilikan dari BEI kecuali tes menggantinya."""
     from hedge.intel import ksei
