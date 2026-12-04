@@ -471,10 +471,6 @@ def activity_since(since: datetime) -> list[dict]:
 FINISHED_STATUSES = ("tp2", "trailing", "sl", "kedaluwarsa")
 
 
-def _iso(v) -> str:
-    return v.isoformat() if isinstance(v, datetime) else str(v)
-
-
 def insert_opinions(rec_id: str, ops: list) -> None:
     rows = [{"rec_id": rec_id, "agent": o.agent, "stance": o.stance, "score": o.score, "notes": o.notes or None}
             for o in ops]
