@@ -59,3 +59,13 @@ def test_macro_fx_falls_back(monkeypatch):
     monkeypatch.setattr(macro, "_btc_dominance", lambda: None)
     monkeypatch.setattr(macro.prices, "_usd_idr_spot", lambda: 18400.0)
     assert macro.snapshot()["fx_to_idr"] == 18400.0
+
+
+def test_modules_using_helper_import_it():
+    """Uji asap 4 Desember: rotation.py memakai coingecko.BASE tanpa import (NameError)."""
+    import re
+
+    pat = re.compile(r"^from hedge\.data import .*\bcoingecko\b", re.M)
+    missing = [str(p.relative_to(ROOT)) for p in (ROOT / "hedge").rglob("*.py")
+               if "coingecko.BASE" in (t := p.read_text(encoding="utf-8")) and not pat.search(t)]
+    assert missing == []

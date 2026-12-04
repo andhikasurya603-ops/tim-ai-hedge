@@ -13,6 +13,8 @@ from zoneinfo import ZoneInfo
 import httpx
 import pandas as pd
 
+from hedge.data import coingecko
+
 log = logging.getLogger(__name__)
 
 WIB = ZoneInfo("Asia/Jakarta")

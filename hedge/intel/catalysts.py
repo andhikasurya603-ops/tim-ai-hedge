@@ -14,6 +14,7 @@ from typing import Any, Literal
 import httpx
 from pydantic import BaseModel
 
+from hedge.data import coingecko
 from hedge.intel.normalize import IntelItem
 
 log = logging.getLogger(__name__)
