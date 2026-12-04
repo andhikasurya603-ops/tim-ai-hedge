@@ -129,3 +129,21 @@ Deno.test("force_exit delist: aktif ditutup kedaluwarsa di harga terakhir, menun
   assertEquals(m.rec.status, "tidak_terisi");
   assertEquals(m.events.map((e) => e.kind), ["tidak_terisi"]);
 });
+
+// Paritas dengan hedge/risk/lifecycle.py: fixture yang sama dipakai pytest (tests/test_lifecycle_parity.py).
+import cases from "../../../tests/fixtures/lifecycle_cases.json" with { type: "json" };
+
+Deno.test("lifecycle cocok dengan lifecycle_cases.json", () => {
+  for (const c of cases) {
+    let r = c.rec as RecState;
+    const events: [string, number][] = [];
+    for (const s of c.steps) {
+      const out = step(r, s.bar, new Date(s.now));
+      r = out.rec;
+      events.push(...out.events.map((e) => [e.kind, e.price] as [string, number]));
+    }
+    const e = c.expected;
+    assertEquals(events, e.events, c.name);
+    assertEquals([r.status, r.stop_current, r.high_since, r.entry_price], [e.status, e.stop_current, e.high_since, e.entry_price], c.name);
+  }
+});

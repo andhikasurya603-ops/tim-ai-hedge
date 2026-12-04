@@ -1,0 +1,839 @@
+[
+ {
+  "name": "menunggu → aktif saat low menyentuh zona",
+  "rec": {
+   "status": "menunggu",
+   "entry_low": 95,
+   "entry_high": 100,
+   "sl": 90,
+   "tp1": 107.5,
+   "tp2": 125,
+   "atr": 5,
+   "trail_mult": 1.5,
+   "high_since": 100,
+   "stop_current": 90,
+   "expires_at": "2026-12-10T09:15:00.000Z",
+   "entry_price": null,
+   "fill_price": null,
+   "filled_at": null,
+   "last_price": null,
+   "force_exit_reason": null
+  },
+  "steps": [
+   {
+    "bar": {
+     "open": 103,
+     "high": 104,
+     "low": 99,
+     "close": 101
+    },
+    "now": "2026-12-03T03:00:00.000Z"
+   }
+  ],
+  "expected": {
+   "events": [
+    [
+     "aktif",
+     100
+    ]
+   ],
+   "status": "aktif",
+   "stop_current": 90,
+   "high_since": 100,
+   "entry_price": 100
+  }
+ },
+ {
+  "name": "menunggu: buka di bawah zona → aktif di open",
+  "rec": {
+   "status": "menunggu",
+   "entry_low": 95,
+   "entry_high": 100,
+   "sl": 90,
+   "tp1": 107.5,
+   "tp2": 125,
+   "atr": 5,
+   "trail_mult": 1.5,
+   "high_since": 100,
+   "stop_current": 90,
+   "expires_at": "2026-12-10T09:15:00.000Z",
+   "entry_price": null,
+   "fill_price": null,
+   "filled_at": null,
+   "last_price": null,
+   "force_exit_reason": null
+  },
+  "steps": [
+   {
+    "bar": {
+     "open": 98,
+     "high": 99,
+     "low": 97,
+     "close": 98
+    },
+    "now": "2026-12-03T03:00:00.000Z"
+   }
+  ],
+  "expected": {
+   "events": [
+    [
+     "aktif",
+     98
+    ]
+   ],
+   "status": "aktif",
+   "stop_current": 90,
+   "high_since": 98,
+   "entry_price": 98
+  }
+ },
+ {
+  "name": "menunggu tidak tersentuh tetap menunggu",
+  "rec": {
+   "status": "menunggu",
+   "entry_low": 95,
+   "entry_high": 100,
+   "sl": 90,
+   "tp1": 107.5,
+   "tp2": 125,
+   "atr": 5,
+   "trail_mult": 1.5,
+   "high_since": 100,
+   "stop_current": 90,
+   "expires_at": "2026-12-10T09:15:00.000Z",
+   "entry_price": null,
+   "fill_price": null,
+   "filled_at": null,
+   "last_price": null,
+   "force_exit_reason": null
+  },
+  "steps": [
+   {
+    "bar": {
+     "open": 103,
+     "high": 105,
+     "low": 101,
+     "close": 104
+    },
+    "now": "2026-12-03T03:00:00.000Z"
+   }
+  ],
+  "expected": {
+   "events": [],
+   "status": "menunggu",
+   "stop_current": 90,
+   "high_since": 100,
+   "entry_price": null
+  }
+ },
+ {
+  "name": "bar pengisian tidak menghitung TP",
+  "rec": {
+   "status": "menunggu",
+   "entry_low": 95,
+   "entry_high": 100,
+   "sl": 90,
+   "tp1": 107.5,
+   "tp2": 125,
+   "atr": 5,
+   "trail_mult": 1.5,
+   "high_since": 100,
+   "stop_current": 90,
+   "expires_at": "2026-12-10T09:15:00.000Z",
+   "entry_price": null,
+   "fill_price": null,
+   "filled_at": null,
+   "last_price": null,
+   "force_exit_reason": null
+  },
+  "steps": [
+   {
+    "bar": {
+     "open": 101,
+     "high": 130,
+     "low": 99,
+     "close": 120
+    },
+    "now": "2026-12-03T03:00:00.000Z"
+   }
+  ],
+  "expected": {
+   "events": [
+    [
+     "aktif",
+     100
+    ]
+   ],
+   "status": "aktif",
+   "stop_current": 90,
+   "high_since": 100,
+   "entry_price": 100
+  }
+ },
+ {
+  "name": "gap melewati SL: keluar di open",
+  "rec": {
+   "status": "aktif",
+   "entry_low": 95,
+   "entry_high": 100,
+   "sl": 90,
+   "tp1": 107.5,
+   "tp2": 125,
+   "atr": 5,
+   "trail_mult": 1.5,
+   "high_since": 100,
+   "stop_current": 90,
+   "expires_at": "2026-12-10T09:15:00.000Z",
+   "entry_price": 97.5,
+   "fill_price": 97.5,
+   "filled_at": "2026-12-03T03:00:00.000Z",
+   "last_price": null,
+   "force_exit_reason": null
+  },
+  "steps": [
+   {
+    "bar": {
+     "open": 85,
+     "high": 86,
+     "low": 80,
+     "close": 82
+    },
+    "now": "2026-12-03T04:00:00.000Z"
+   }
+  ],
+  "expected": {
+   "events": [
+    [
+     "sl",
+     85
+    ]
+   ],
+   "status": "sl",
+   "stop_current": 90,
+   "high_since": 100,
+   "entry_price": 97.5
+  }
+ },
+ {
+  "name": "TP1 dan SL di bar yang sama → sl",
+  "rec": {
+   "status": "aktif",
+   "entry_low": 95,
+   "entry_high": 100,
+   "sl": 90,
+   "tp1": 107.5,
+   "tp2": 125,
+   "atr": 5,
+   "trail_mult": 1.5,
+   "high_since": 100,
+   "stop_current": 90,
+   "expires_at": "2026-12-10T09:15:00.000Z",
+   "entry_price": 97.5,
+   "fill_price": 97.5,
+   "filled_at": "2026-12-03T03:00:00.000Z",
+   "last_price": null,
+   "force_exit_reason": null
+  },
+  "steps": [
+   {
+    "bar": {
+     "open": 97,
+     "high": 110,
+     "low": 89,
+     "close": 100
+    },
+    "now": "2026-12-03T04:00:00.000Z"
+   }
+  ],
+  "expected": {
+   "events": [
+    [
+     "sl",
+     90
+    ]
+   ],
+   "status": "sl",
+   "stop_current": 90,
+   "high_since": 100,
+   "entry_price": 97.5
+  }
+ },
+ {
+  "name": "gap di bawah SL pada bar pengisian",
+  "rec": {
+   "status": "menunggu",
+   "entry_low": 95,
+   "entry_high": 100,
+   "sl": 90,
+   "tp1": 107.5,
+   "tp2": 125,
+   "atr": 5,
+   "trail_mult": 1.5,
+   "high_since": 100,
+   "stop_current": 90,
+   "expires_at": "2026-12-10T09:15:00.000Z",
+   "entry_price": null,
+   "fill_price": null,
+   "filled_at": null,
+   "last_price": null,
+   "force_exit_reason": null
+  },
+  "steps": [
+   {
+    "bar": {
+     "open": 85,
+     "high": 86,
+     "low": 80,
+     "close": 82
+    },
+    "now": "2026-12-03T03:00:00.000Z"
+   }
+  ],
+  "expected": {
+   "events": [
+    [
+     "aktif",
+     85
+    ],
+    [
+     "sl",
+     85
+    ]
+   ],
+   "status": "sl",
+   "stop_current": 90,
+   "high_since": 85,
+   "entry_price": 85
+  }
+ },
+ {
+  "name": "TP1 lalu SL di harga modal",
+  "rec": {
+   "status": "aktif",
+   "entry_low": 95,
+   "entry_high": 100,
+   "sl": 90,
+   "tp1": 107.5,
+   "tp2": 125,
+   "atr": 5,
+   "trail_mult": 1.5,
+   "high_since": 100,
+   "stop_current": 90,
+   "expires_at": "2026-12-10T09:15:00.000Z",
+   "entry_price": 97.5,
+   "fill_price": 97.5,
+   "filled_at": "2026-12-03T03:00:00.000Z",
+   "last_price": null,
+   "force_exit_reason": null
+  },
+  "steps": [
+   {
+    "bar": {
+     "open": 100,
+     "high": 108,
+     "low": 99,
+     "close": 107
+    },
+    "now": "2026-12-03T04:00:00.000Z"
+   },
+   {
+    "bar": {
+     "open": 104,
+     "high": 105,
+     "low": 96,
+     "close": 97
+    },
+    "now": "2026-12-03T05:00:00.000Z"
+   }
+  ],
+  "expected": {
+   "events": [
+    [
+     "tp1",
+     107.5
+    ],
+    [
+     "trailing",
+     97.5
+    ]
+   ],
+   "status": "trailing",
+   "stop_current": 97.5,
+   "high_since": 108,
+   "entry_price": 97.5
+  }
+ },
+ {
+  "name": "TP1 dan TP2 di bar yang sama",
+  "rec": {
+   "status": "aktif",
+   "entry_low": 95,
+   "entry_high": 100,
+   "sl": 90,
+   "tp1": 107.5,
+   "tp2": 125,
+   "atr": 5,
+   "trail_mult": 1.5,
+   "high_since": 100,
+   "stop_current": 90,
+   "expires_at": "2026-12-10T09:15:00.000Z",
+   "entry_price": 97.5,
+   "fill_price": 97.5,
+   "filled_at": "2026-12-03T03:00:00.000Z",
+   "last_price": null,
+   "force_exit_reason": null
+  },
+  "steps": [
+   {
+    "bar": {
+     "open": 100,
+     "high": 126,
+     "low": 99,
+     "close": 124
+    },
+    "now": "2026-12-03T04:00:00.000Z"
+   }
+  ],
+  "expected": {
+   "events": [
+    [
+     "tp1",
+     107.5
+    ],
+    [
+     "tp2",
+     125
+    ]
+   ],
+   "status": "tp2",
+   "stop_current": 97.5,
+   "high_since": 100,
+   "entry_price": 97.5
+  }
+ },
+ {
+  "name": "trailing naik mengikuti high dan tidak pernah turun",
+  "rec": {
+   "status": "aktif",
+   "entry_low": 95,
+   "entry_high": 100,
+   "sl": 90,
+   "tp1": 107.5,
+   "tp2": 125,
+   "atr": 5,
+   "trail_mult": 1.5,
+   "high_since": 100,
+   "stop_current": 90,
+   "expires_at": "2026-12-10T09:15:00.000Z",
+   "entry_price": 97.5,
+   "fill_price": 97.5,
+   "filled_at": "2026-12-03T03:00:00.000Z",
+   "last_price": null,
+   "force_exit_reason": null
+  },
+  "steps": [
+   {
+    "bar": {
+     "open": 100,
+     "high": 108,
+     "low": 99,
+     "close": 107
+    },
+    "now": "2026-12-03T04:00:00.000Z"
+   },
+   {
+    "bar": {
+     "open": 108,
+     "high": 115,
+     "low": 107,
+     "close": 114
+    },
+    "now": "2026-12-03T05:00:00.000Z"
+   },
+   {
+    "bar": {
+     "open": 114,
+     "high": 116,
+     "low": 110,
+     "close": 111
+    },
+    "now": "2026-12-03T06:00:00.000Z"
+   },
+   {
+    "bar": {
+     "open": 111,
+     "high": 112,
+     "low": 109,
+     "close": 110
+    },
+    "now": "2026-12-03T07:00:00.000Z"
+   }
+  ],
+  "expected": {
+   "events": [
+    [
+     "tp1",
+     107.5
+    ]
+   ],
+   "status": "tp1",
+   "stop_current": 108.5,
+   "high_since": 116,
+   "entry_price": 97.5
+  }
+ },
+ {
+  "name": "trailing stop tersentuh",
+  "rec": {
+   "status": "aktif",
+   "entry_low": 95,
+   "entry_high": 100,
+   "sl": 90,
+   "tp1": 107.5,
+   "tp2": 125,
+   "atr": 5,
+   "trail_mult": 1.5,
+   "high_since": 100,
+   "stop_current": 90,
+   "expires_at": "2026-12-10T09:15:00.000Z",
+   "entry_price": 97.5,
+   "fill_price": 97.5,
+   "filled_at": "2026-12-03T03:00:00.000Z",
+   "last_price": null,
+   "force_exit_reason": null
+  },
+  "steps": [
+   {
+    "bar": {
+     "open": 100,
+     "high": 108,
+     "low": 99,
+     "close": 107
+    },
+    "now": "2026-12-03T04:00:00.000Z"
+   },
+   {
+    "bar": {
+     "open": 108,
+     "high": 115,
+     "low": 107,
+     "close": 114
+    },
+    "now": "2026-12-03T05:00:00.000Z"
+   },
+   {
+    "bar": {
+     "open": 113,
+     "high": 114,
+     "low": 100,
+     "close": 101
+    },
+    "now": "2026-12-03T06:00:00.000Z"
+   }
+  ],
+  "expected": {
+   "events": [
+    [
+     "tp1",
+     107.5
+    ],
+    [
+     "trailing",
+     107.5
+    ]
+   ],
+   "status": "trailing",
+   "stop_current": 107.5,
+   "high_since": 115,
+   "entry_price": 97.5
+  }
+ },
+ {
+  "name": "kedaluwarsa tanpa aktif → tidak_terisi",
+  "rec": {
+   "status": "menunggu",
+   "entry_low": 95,
+   "entry_high": 100,
+   "sl": 90,
+   "tp1": 107.5,
+   "tp2": 125,
+   "atr": 5,
+   "trail_mult": 1.5,
+   "high_since": 100,
+   "stop_current": 90,
+   "expires_at": "2026-12-10T09:15:00.000Z",
+   "entry_price": null,
+   "fill_price": null,
+   "filled_at": null,
+   "last_price": null,
+   "force_exit_reason": null
+  },
+  "steps": [
+   {
+    "bar": {
+     "open": 103,
+     "high": 104,
+     "low": 101,
+     "close": 102
+    },
+    "now": "2026-12-10T10:00:00.000Z"
+   }
+  ],
+  "expected": {
+   "events": [
+    [
+     "tidak_terisi",
+     102
+    ]
+   ],
+   "status": "tidak_terisi",
+   "stop_current": 90,
+   "high_since": 100,
+   "entry_price": null
+  }
+ },
+ {
+  "name": "kedaluwarsa saat aktif → kedaluwarsa di close",
+  "rec": {
+   "status": "aktif",
+   "entry_low": 95,
+   "entry_high": 100,
+   "sl": 90,
+   "tp1": 107.5,
+   "tp2": 125,
+   "atr": 5,
+   "trail_mult": 1.5,
+   "high_since": 100,
+   "stop_current": 90,
+   "expires_at": "2026-12-10T09:15:00.000Z",
+   "entry_price": 97.5,
+   "fill_price": 97.5,
+   "filled_at": "2026-12-03T03:00:00.000Z",
+   "last_price": null,
+   "force_exit_reason": null
+  },
+  "steps": [
+   {
+    "bar": {
+     "open": 101,
+     "high": 103,
+     "low": 99,
+     "close": 102
+    },
+    "now": "2026-12-10T10:00:00.000Z"
+   }
+  ],
+  "expected": {
+   "events": [
+    [
+     "kedaluwarsa",
+     102
+    ]
+   ],
+   "status": "kedaluwarsa",
+   "stop_current": 90,
+   "high_since": 100,
+   "entry_price": 97.5
+  }
+ },
+ {
+  "name": "kedaluwarsa yang memotong bar: TP sesudah batas waktu tidak dihitung",
+  "rec": {
+   "status": "aktif",
+   "entry_low": 95,
+   "entry_high": 100,
+   "sl": 90,
+   "tp1": 107.5,
+   "tp2": 125,
+   "atr": 5,
+   "trail_mult": 1.5,
+   "high_since": 100,
+   "stop_current": 90,
+   "expires_at": "2026-12-10T09:15:00.000Z",
+   "entry_price": 97.5,
+   "fill_price": 97.5,
+   "filled_at": "2026-12-03T03:00:00.000Z",
+   "last_price": null,
+   "force_exit_reason": null
+  },
+  "steps": [
+   {
+    "bar": {
+     "open": 101,
+     "high": 110,
+     "low": 99,
+     "close": 108
+    },
+    "now": "2026-12-10T10:00:00.000Z"
+   }
+  ],
+  "expected": {
+   "events": [
+    [
+     "kedaluwarsa",
+     108
+    ]
+   ],
+   "status": "kedaluwarsa",
+   "stop_current": 90,
+   "high_since": 100,
+   "entry_price": 97.5
+  }
+ },
+ {
+  "name": "kedaluwarsa tanpa bar memakai harga terakhir",
+  "rec": {
+   "status": "aktif",
+   "entry_low": 95,
+   "entry_high": 100,
+   "sl": 90,
+   "tp1": 107.5,
+   "tp2": 125,
+   "atr": 5,
+   "trail_mult": 1.5,
+   "high_since": 100,
+   "stop_current": 90,
+   "expires_at": "2026-12-10T09:15:00.000Z",
+   "entry_price": 97.5,
+   "fill_price": 97.5,
+   "filled_at": "2026-12-03T03:00:00.000Z",
+   "last_price": 99,
+   "force_exit_reason": null
+  },
+  "steps": [
+   {
+    "bar": null,
+    "now": "2026-12-10T10:00:00.000Z"
+   }
+  ],
+  "expected": {
+   "events": [
+    [
+     "kedaluwarsa",
+     99
+    ]
+   ],
+   "status": "kedaluwarsa",
+   "stop_current": 90,
+   "high_since": 100,
+   "entry_price": 97.5
+  }
+ },
+ {
+  "name": "status final tidak berubah lagi",
+  "rec": {
+   "status": "sl",
+   "entry_low": 95,
+   "entry_high": 100,
+   "sl": 90,
+   "tp1": 107.5,
+   "tp2": 125,
+   "atr": 5,
+   "trail_mult": 1.5,
+   "high_since": 100,
+   "stop_current": 90,
+   "expires_at": "2026-12-10T09:15:00.000Z",
+   "entry_price": 97.5,
+   "fill_price": 97.5,
+   "filled_at": "2026-12-03T03:00:00.000Z",
+   "last_price": null,
+   "force_exit_reason": null
+  },
+  "steps": [
+   {
+    "bar": {
+     "open": 80,
+     "high": 130,
+     "low": 70,
+     "close": 100
+    },
+    "now": "2026-12-03T04:00:00.000Z"
+   }
+  ],
+  "expected": {
+   "events": [],
+   "status": "sl",
+   "stop_current": 90,
+   "high_since": 100,
+   "entry_price": 97.5
+  }
+ },
+ {
+  "name": "force_exit delist: aktif ditutup di harga terakhir",
+  "rec": {
+   "status": "aktif",
+   "entry_low": 95,
+   "entry_high": 100,
+   "sl": 90,
+   "tp1": 107.5,
+   "tp2": 125,
+   "atr": 5,
+   "trail_mult": 1.5,
+   "high_since": 100,
+   "stop_current": 90,
+   "expires_at": "2026-12-10T09:15:00.000Z",
+   "entry_price": 97.5,
+   "fill_price": 97.5,
+   "filled_at": "2026-12-03T03:00:00.000Z",
+   "last_price": 96,
+   "force_exit_reason": "delist"
+  },
+  "steps": [
+   {
+    "bar": null,
+    "now": "2026-12-03T04:00:00.000Z"
+   }
+  ],
+  "expected": {
+   "events": [
+    [
+     "kedaluwarsa",
+     96
+    ]
+   ],
+   "status": "kedaluwarsa",
+   "stop_current": 90,
+   "high_since": 100,
+   "entry_price": 97.5
+  }
+ },
+ {
+  "name": "force_exit delist: menunggu jadi tidak_terisi",
+  "rec": {
+   "status": "menunggu",
+   "entry_low": 95,
+   "entry_high": 100,
+   "sl": 90,
+   "tp1": 107.5,
+   "tp2": 125,
+   "atr": 5,
+   "trail_mult": 1.5,
+   "high_since": 100,
+   "stop_current": 90,
+   "expires_at": "2026-12-10T09:15:00.000Z",
+   "entry_price": null,
+   "fill_price": null,
+   "filled_at": null,
+   "last_price": 101,
+   "force_exit_reason": "delist"
+  },
+  "steps": [
+   {
+    "bar": null,
+    "now": "2026-12-03T04:00:00.000Z"
+   }
+  ],
+  "expected": {
+   "events": [
+    [
+     "tidak_terisi",
+     101
+    ]
+   ],
+   "status": "tidak_terisi",
+   "stop_current": 90,
+   "high_since": 100,
+   "entry_price": null
+  }
+ }
+]
