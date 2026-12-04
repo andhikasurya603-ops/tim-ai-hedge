@@ -32,6 +32,12 @@ MIN_CLOSED = 5
 WEEK = timedelta(days=7)
 PROPOSAL_TTL = timedelta(days=7)
 MARKETS = ["IDX", "US", "CRYPTO"]
+# Gaya harian butuh candle per jam; di candle harian TP tidak mungkin tercapai, jadi tidak ikut backtest.
+EXCLUDED_STYLES = frozenset({"harian"})
+# Parameter yang tidak tersentuh backtest (cek kesehatan, anomali on-chain, kredibilitas rumor, SL harian):
+# usulannya tidak akan pernah lolos gerbang, jadi tidak dikirim sebagai tombol — hanya dicatat sebagai temuan.
+UNTESTABLE_PREFIXES = ("HEALTH.", "ANOMALY.", "CREDIBILITY_WEIGHTS.", "SL_ATR_MULT.harian")
+BACKTESTABLE = tuple(k for k in rules_mod.TUNABLE if not k.startswith(UNTESTABLE_PREFIXES))
 
 
 @dataclass(frozen=True)
@@ -66,7 +72,7 @@ _FRAMES: dict = {}
 
 def _backtest(r: rules_mod.Rules) -> BacktestResult:
     """Backtest standar (18 bulan, sampel 150) dengan data yang dipakai bersama dalam satu proses."""
-    return run_backtest(r, MARKETS, frames_memo=_FRAMES)
+    return run_backtest(r, MARKETS, frames_memo=_FRAMES, exclude_styles=EXCLUDED_STYLES)
 
 
 def _merged(r: rules_mod.Rules) -> dict:
@@ -124,7 +130,8 @@ def audit_week(now: datetime, *, current_result: BacktestResult | None = None) -
         "disiplin": vars(disc),
         "backtest_aturan_sekarang": current_result.summary(),
         "aturan_sekarang": params,
-        "batas_parameter": {k: [float(lo), float(hi)] for k, (lo, hi) in rules_mod.TUNABLE.items()},
+        "batas_parameter": {k: [float(lo), float(hi)] for k, (lo, hi) in rules_mod.TUNABLE.items()
+                            if k in BACKTESTABLE},
     }
     try:
         with budget.job("evening"):
@@ -134,14 +141,22 @@ def audit_week(now: datetime, *, current_result: BacktestResult | None = None) -
         return AuditResult(["Auditor AI tidak tersedia minggu ini; tidak ada usulan aturan."],
                            rules_version=current.version)
     proposals = []
+    findings = list(out.findings)
     for p in out.proposals:
         try:
             rules_mod.apply_diff(params, {p.param: p.proposed})
         except ValueError as e:
             log.info("Usulan Auditor ditolak: %s", e)
             continue
-        proposals.append(RuleProposal(p.param, _current_value(params, p.param), p.proposed, p.rationale))
-    return AuditResult(list(out.findings), proposals, rules_version=current.version, backtest=current_result)
+        cur = _current_value(params, p.param)
+        if abs(float(cur) - float(p.proposed)) <= 1e-12:
+            continue  # sama dengan aturan sekarang
+        if p.param not in BACKTESTABLE:
+            findings.append(f"Usulan {p.param}: {_num(cur)} → {_num(p.proposed)} tidak bisa diuji backtest, "
+                            f"jadi tidak dikirim sebagai tombol. Alasan Auditor: {p.rationale}")
+            continue
+        proposals.append(RuleProposal(p.param, cur, p.proposed, p.rationale))
+    return AuditResult(findings, proposals, rules_version=current.version, backtest=current_result)
 
 
 def _keyboard(pid: str) -> dict:
@@ -155,7 +170,7 @@ def _num(x: float) -> str:
 
 def _message(p: RuleProposal, diff: dict[str, float], comparison) -> str:
     lines = ["🛠 <b>Usulan perubahan aturan dari Auditor</b>",
-             f"{esc(p.param)}: {_num(p.current)} → {_num(p.proposed)}"]
+             f"{esc(p.param)}: {_num(p.current)} → {_num(diff.get(p.param, p.proposed))}"]
     extra = [k for k in diff if k != p.param]
     if extra:
         lines.append("Ikut dinormalkan: " + ", ".join(f"{esc(k)} = {_num(diff[k])}" for k in extra))
@@ -186,7 +201,7 @@ def submit_proposals(result: AuditResult, *, now: datetime,
             log.info("Usulan %s tidak lolos backtest: %s", p.param, comparison.details["alasan_tolak"])
             continue
         diff = _diff(params, new_params)
-        pid = db.insert_proposal(diff, p.rationale or p.param, comparison.details)
+        pid = db.insert_proposal(diff, p.rationale or p.param, comparison.details, base_version=current.version)
         telegram.send(_message(p, diff, comparison), reply_markup=_keyboard(pid))
         ids.append(pid)
     return ids

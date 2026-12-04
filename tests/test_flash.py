@@ -128,3 +128,15 @@ def test_flash_writes_agent_opinions(env):
     (rec_id, ops), = db.opinions
     assert rec_id == "rec1"
     assert {(o.agent, o.stance) for o in ops} == {("teknikal", "dukung"), ("bull", "dukung"), ("bear", "tolak")}
+
+
+def test_flash_min_rr_message_uses_indonesian_decimal(env, monkeypatch):
+    from hedge import rules
+
+    db, sent, _ = env
+    monkeypatch.setattr(flash, "compute_levels_intraday", lambda *a, **k: None)
+    monkeypatch.setattr(rules, "_fetch", lambda v: {"version": 2, "params": {
+        **rules.default_params(), "MIN_RR": {"default": 2.5, "MICIN": 3.5}}})
+    rules.clear_cache()
+    flash.run_flash("CRYPTO", "NEWC", "listing baru di Pintu", now=NOW)
+    assert db.recs == [] and "1:3,5" in sent[-1]

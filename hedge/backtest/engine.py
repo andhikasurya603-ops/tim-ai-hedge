@@ -67,13 +67,14 @@ class BacktestResult:
     decisions: list[dict] = field(default_factory=list)
     rule_version: int | None = None
     months: int = 0
+    excluded_styles: list[str] = field(default_factory=list)
 
     def summary(self) -> dict:
         """Ringkasan untuk disimpan (`rule_proposals.backtest`): tanpa daftar transaksi dan keputusan."""
         return {"rule_version": self.rule_version, "months": self.months, "n_trades": self.n_trades,
                 "win_rate": round(self.win_rate, 4), "avg_r": round(self.avg_r, 4),
                 "max_drawdown": round(self.max_drawdown, 4), "by_market": self.by_market, "by_tier": self.by_tier,
-                "by_style": self.by_style, "coverage": self.coverage}
+                "by_style": self.by_style, "coverage": self.coverage, "gaya_dikecualikan": self.excluded_styles}
 
 
 @dataclass
@@ -196,7 +197,8 @@ class _Open:
 def run_backtest(rules: Rules, markets: list[Market], months: int = 18, universe_sample: int = 150, seed: int = 7,
                  *, assets: dict[str, list[Asset]] | None = None, fetch: Fetch | None = None,
                  cache_dir: Path | str | None = None, frames_memo: dict | None = None,
-                 start_capital: float = SIM_START_CAPITAL) -> BacktestResult:
+                 start_capital: float = SIM_START_CAPITAL,
+                 exclude_styles: frozenset[str] = frozenset()) -> BacktestResult:
     """Simulasi harian `months` bulan terakhir. `assets`/`fetch` bisa diganti (tes); default dari DB dan adapter harga."""
     if fetch is None:
         from hedge.data.prices import fetch_daily as fetch
@@ -226,7 +228,8 @@ def run_backtest(rules: Rules, markets: list[Market], months: int = 18, universe
                        "tanpa_data": sorted(missing), "min_candle": MIN_CANDLES[m]}
 
     all_days = sorted({d for items in by_market.values() for _, df in items for d in df.index})
-    res = BacktestResult(coverage=coverage, rule_version=rules.version, months=months)
+    res = BacktestResult(coverage=coverage, rule_version=rules.version, months=months,
+                         excluded_styles=sorted(exclude_styles))
     if not all_days:
         res.equity_curve = [("", float(start_capital))]
         return res
@@ -282,6 +285,8 @@ def run_backtest(rules: Rules, markets: list[Market], months: int = 18, universe
         # 2. pilihan baru dari close hari ini (terisi paling cepat candle berikutnya)
         keys = {(o.pick["market"], o.pick["symbol"]) for o in open_}
         for p in day_picks(by_market, day, rules, keys):
+            if p["style"] in exclude_styles:
+                continue  # mis. harian: butuh candle per jam, di candle harian TP tidak mungkin tercapai
             res.decisions.append(p)
             el, eh, sl, tp1, tp2, a = p["levels"]
             fx = USD_IDR if p["market"] == "US" else 1.0
@@ -326,7 +331,8 @@ def compare_results(current: BacktestResult, proposed: BacktestResult) -> Compar
                      "max_drawdown": round(current.max_drawdown, 4)},
         "usulan": {"n": proposed.n_trades, "avg_r": round(proposed.avg_r, 4), "win_rate": round(proposed.win_rate, 4),
                    "max_drawdown": round(proposed.max_drawdown, 4)},
-        "alasan_tolak": reasons})
+        "alasan_tolak": reasons,
+        "gaya_dikecualikan": sorted(set(current.excluded_styles) | set(proposed.excluded_styles))})
 
 
 def compare(current: Rules, proposed: Rules, *, markets: list[Market] | None = None, **kw) -> Comparison:

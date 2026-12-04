@@ -17,7 +17,7 @@ from hedge.data import listings, prices
 from hedge.intel.normalize import IntelItem
 from hedge.models import Asset, Pick
 from hedge.notify import telegram
-from hedge.report.format import esc, format_pick
+from hedge.report.format import esc, fmt_min_rr, format_pick
 from hedge.risk import health
 from hedge.risk.levels import INTRADAY_MIN_CANDLES, compute_levels, compute_levels_intraday
 from hedge.risk.sizing import apply_micin_cap, size_position
@@ -94,8 +94,8 @@ def run_flash(market: str, symbol: str, reason: str, *, dry_run: bool = False,
                                          "Belum bisa direkomendasikan.", dry_run)
         levels, timeframe = compute_levels_intraday(df, market, asset.tier), "1 jam"
     if levels is None:
-        return _info(symbol, reason, f"level harga tidak memenuhi rasio untung:rugi minimal 1:"
-                                     f"{load_rules().min_rr(asset.tier):.0f}. Tidak direkomendasikan.", dry_run)
+        return _info(symbol, reason, f"level harga tidak memenuhi rasio untung:rugi minimal "
+                                     f"{fmt_min_rr(load_rules().min_rr(asset.tier))}. Tidak direkomendasikan.", dry_run)
 
     try:
         with budget.job("intel"):

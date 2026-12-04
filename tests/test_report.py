@@ -169,3 +169,11 @@ def test_send_photo_raises_on_error(monkeypatch):
     c = httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(400, json={"ok": False})))
     with pytest.raises(RuntimeError):
         telegram.send_photo(b"x", "c", client=c)
+
+
+def test_min_rr_text_follows_rules():
+    from hedge.report.format import min_rr_text
+    from hedge.rules import Rules, default_params
+
+    assert min_rr_text(Rules(1, default_params())) == "1:2, micin 1:3"
+    assert min_rr_text(Rules(2, {**default_params(), "MIN_RR": {"default": 2.5, "MICIN": 3.0}})) == "1:2,5, micin 1:3"

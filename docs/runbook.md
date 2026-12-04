@@ -167,16 +167,16 @@ Semua gratis, tanpa kartu. Tambahkan sebagai **GitHub Secrets** (A.4.3).
    ```
    Harus tercetak `backtest selesai dalam N detik` beserta hasil backtest 3 bulan (sampel 30 aset per pasar), lalu rapor mingguan versi kering.
    Lalu di GitHub: *Actions → weekly → Run workflow*. Rapor mingguan masuk Telegram.
-   **Uji tombol** (sekali, setelah migrasi 0006 dan 0007 terpasang). Di Supabase → *SQL Editor*:
+   **Uji tombol** (sekali, setelah migrasi 0006–0008 terpasang). Nilai uji sama dengan aturan sekarang, jadi versi baru isinya tidak berubah. Di Supabase → *SQL Editor*:
    ```sql
-   insert into rule_proposals (params_diff, rationale)
-   values ('{"MIN_RR.default": 2.5}', 'Uji tombol') returning id;
+   insert into rule_proposals (params_diff, rationale, base_version)
+   values ('{"MIN_RR.default": 2.0}', 'Uji tombol', (select max(version) from rules)) returning id;
    ```
    Kirim pesan uji dengan tombol (ganti `<ID>` dengan hasil di atas), dari folder proyek (butuh `TELEGRAM_BOT_TOKEN` dan `TELEGRAM_CHAT_ID` di environment):
    ```
    .venv\Scripts\python -c "from hedge.notify import telegram; telegram.send('Uji tombol usulan', reply_markup={'inline_keyboard': [[{'text': 'Setuju', 'callback_data': 'rp:<ID>:ok'}, {'text': 'Tolak', 'callback_data': 'rp:<ID>:no'}]]})"
    ```
-   Tekan **Setuju**: bot membalas "✅ Usulan disetujui…". Tekan lagi: "Usulan ini sudah diproses atau kedaluwarsa." Cek `select version, created_by from rules order by version;` → versi bertambah satu dengan `created_by = andhika`. Kembalikan aturan seperti di bagian K kalau perubahan uji ini tidak diinginkan.
+   Tekan **Setuju**: bot membalas "✅ Usulan disetujui…". Tekan lagi: "Usulan ini sudah diproses atau kedaluwarsa." Cek `select version, created_by from rules order by version;` → versi bertambah satu dengan `created_by = andhika` (isinya sama dengan versi sebelumnya).
 
 ## C. Pemeriksaan rutin
 
@@ -348,6 +348,9 @@ Rapor datang sebagai beberapa pesan berurutan:
 7. **Usulan perubahan aturan** (kalau ada), satu pesan per usulan dengan tombol **Setuju** / **Tolak**.
    - Usulan hanya dikirim kalau backtest 18 bulan menunjukkan rata-rata R lebih baik dan max drawdown tidak lebih dari 1,2× aturan sekarang.
    - Tombol berlaku 7 hari. Setelah itu usulan kedaluwarsa.
+   - Kalau aturan sudah berubah sejak usulan dibuat (mis. usulan lain sudah kamu setujui), usulan itu dibatalkan otomatis. Tiap usulan di-backtest dari aturan tertentu, jadi tidak boleh ditumpuk di atas aturan lain.
+   - Backtest hanya menguji gaya swing. Gaya harian butuh data per jam, jadi tidak ikut.
+   - Usulan untuk parameter yang tidak bisa di-backtest (cek kesehatan koin, anomali on-chain, bobot kredibilitas rumor, SL harian) hanya muncul sebagai temuan tanpa tombol. Kalau setuju, ubah lewat SQL seperti contoh "Mengembalikan aturan" (salin versi terbaru lalu ubah nilainya).
    - Menekan Setuju membuat versi aturan baru. Rekomendasi yang masih terbuka tetap memakai aturan lamanya sampai selesai.
 
 Kalau ada bagian yang gagal, rapor menyebutnya di baris "⚠️ Bagian yang gagal". Kalau seluruh job gagal, Telegram mendapat pesan "Workflow weekly gagal" atau "Job weekly gagal".
@@ -377,7 +380,7 @@ Job berikutnya langsung memakai versi terbaru. Rekomendasi yang masih terbuka ti
 
 Urutan penting: **migrasi dulu, baru kode**. Kode Fase 4 membaca tabel `rules`.
 
-1. `npx supabase db push --remote` (memasang `0006_learning.sql` dan `0007_decide_proposal.sql`).
+1. `npx supabase db push --remote` (memasang `0006_learning.sql`, `0007_decide_proposal.sql`, dan `0008_proposal_base_version.sql`).
 2. Deploy ulang fungsi bot: `npx supabase functions deploy bot --no-verify-jwt`. Lalu fungsi monitor dengan cara yang sama.
 3. Pastikan webhook menerima tombol: `getWebhookInfo` harus menampilkan `allowed_updates` berisi `callback_query`. Kalau belum, jalankan ulang `setWebhook` di A.3 (dengan `secret_token` dan `allowed_updates = '["message","callback_query"]'`).
 4. Push kode ke `main`. Workflow `weekly` aktif otomatis.

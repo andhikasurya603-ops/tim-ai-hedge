@@ -5,6 +5,11 @@ from hedge.backtest.engine import BacktestResult, Comparison
 from hedge.report.format import esc, fmt_num, fmt_pct
 
 LIMITATION = "Backtest tidak mencakup penilaian AI."
+STYLE_NOTE = {"harian": "Gaya harian tidak ikut backtest (butuh data per jam)."}
+
+
+def _style_notes(styles: list[str]) -> list[str]:
+    return [STYLE_NOTE.get(s, f"Gaya {s} tidak ikut backtest.") for s in styles]
 MARKET_NAME = {"IDX": "Saham Indonesia", "US": "Saham US", "CRYPTO": "Crypto"}
 
 
@@ -31,6 +36,7 @@ def format_backtest(res: BacktestResult) -> str:
         if c.get("kurang_data") or c.get("tanpa_data"):
             lines.append(f"Cakupan {esc(MARKET_NAME.get(m, m))}: {c['cukup_data']} dari {c['sampel']} aset punya "
                          f"≥ {c['min_candle']} candle")
+    lines += _style_notes(res.excluded_styles)
     lines.append(LIMITATION)
     return "\n".join(lines)
 
@@ -43,5 +49,6 @@ def format_comparison(c: Comparison) -> str:
              f"max drawdown {fmt_pct(prop['max_drawdown'])}"]
     if not c.better:
         lines.append("Tidak lolos: " + "; ".join(c.details["alasan_tolak"]))
+    lines += _style_notes(c.details.get("gaya_dikecualikan", []))
     lines.append(LIMITATION)
     return "\n".join(lines)

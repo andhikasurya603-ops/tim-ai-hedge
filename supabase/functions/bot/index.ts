@@ -31,6 +31,8 @@ export interface BotDeps {
 
 const PROPOSAL_DATA = /^rp:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):(ok|no)$/;
 export const ALREADY_DONE = "Usulan ini sudah diproses atau kedaluwarsa.";
+export const RULES_CHANGED =
+  "Aturan sudah berubah sejak usulan ini dibuat, jadi usulan ini dibatalkan. Tunggu usulan baru dari Auditor.";
 
 /** Tombol Setuju/Tolak usulan aturan (Fase 4). Hanya pemilik; perubahan diterapkan sekali oleh decide_proposal. */
 async function handleCallback(cq: Row, deps: BotDeps): Promise<void> {
@@ -47,6 +49,8 @@ async function handleCallback(cq: Row, deps: BotDeps): Promise<void> {
       ? "✅ Usulan disetujui. Aturan versi baru berlaku untuk rekomendasi berikutnya; rekomendasi yang masih terbuka tetap memakai aturannya sendiri."
       : res === "ditolak"
       ? "❌ Usulan ditolak. Aturan tidak berubah."
+      : res === "aturan_berubah"
+      ? RULES_CHANGED
       : ALREADY_DONE;
     await deps.send(deps.chatId, answer);
   } finally {

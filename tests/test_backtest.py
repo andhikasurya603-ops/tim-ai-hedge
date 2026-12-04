@@ -91,3 +91,14 @@ def test_realized_r_uses_half_at_tp1():
     """R terealisasi = 0,5 × R di TP1 + 0,5 × R di harga keluar sisa (aturan atribusi Fase 4)."""
     assert engine.realized_r(entry=100, sl=90, tp1_hit=True, tp1=110, exit_price=100) == pytest.approx(0.5)
     assert engine.realized_r(entry=100, sl=90, tp1_hit=False, tp1=110, exit_price=90) == pytest.approx(-1.0)
+
+
+def test_harian_can_be_excluded_from_backtest():
+    """Gaya harian butuh candle per jam: di candle harian TP mustahil, jadi Auditor tidak boleh menilainya."""
+    full = run()
+    assert any(t.style == "harian" for t in full.trades)  # data sintetis memang memicu breakout
+    res = run(exclude_styles=frozenset({"harian"}))
+    assert res.trades and all(t.style != "harian" for t in res.trades)
+    assert all(d["style"] != "harian" for d in res.decisions)
+    assert res.excluded_styles == ["harian"]
+    assert "Gaya harian tidak ikut backtest" in format_backtest(res)

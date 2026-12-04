@@ -18,10 +18,11 @@ from hedge.data import listings, prices, universe
 from hedge.data.universe import IDX_MANUAL, IDX_VENUES, classify_tier
 from hedge.models import Asset
 from hedge.notify import telegram
-from hedge.report.format import (MARKET_NAME, STYLE_NAME, TIER_NAME, esc, fmt_catalyst_line, fmt_idr,
+from hedge.report.format import (MARKET_NAME, STYLE_NAME, TIER_NAME, esc, fmt_catalyst_line, fmt_idr, min_rr_text,
                                  fmt_intel_line, fmt_price, fmt_rr, fmt_units)
 from hedge.risk.levels import compute_levels
 from hedge.risk.sizing import size_position
+from hedge.rules import load_rules
 from hedge.store import db
 from hedge.whale import stocks
 
@@ -347,7 +348,7 @@ def build_check(symbol: str, market: str | None = None, *, save_thesis: bool = T
         lines += _levels_lines(asset, levels, conviction or 5, snap.get("fx_to_idr"))
     else:
         lines += ["", "Tidak ada level beli: rasio untung:rugi di bawah syarat minimum "
-                      "(1:2, micin 1:3) untuk gaya ini."]
+                      f"({min_rr_text(load_rules())}) untuk gaya ini."]
     lines.append(_sources_line(asset, fund=bool(fund), tok=bool(tok), intel=bool(intel)))
     return "\n".join(lines)
 

@@ -75,3 +75,10 @@ Deno.test("tombol dari pengguna lain atau data aneh tidak memproses apa pun", as
   assertEquals([x.db.calls, x.db.versions, x.sent.length], [0, 1, 0]);
   assertEquals(x.answered.length, 2); // tetap dijawab supaya tombol tidak berputar terus
 });
+
+Deno.test("usulan yang dibuat dari aturan lama dibalas aturan sudah berubah", async () => {
+  const x = mk();
+  x.db.decideProposal = () => Promise.resolve("aturan_berubah");
+  await handleUpdate(press(`rp:${ID}:ok`), x.deps);
+  assertEquals(x.sent, ["Aturan sudah berubah sejak usulan ini dibuat, jadi usulan ini dibatalkan. Tunggu usulan baru dari Auditor."]);
+});

@@ -560,10 +560,11 @@ def mark_rumor_scored(intel_id: str, verdict: str) -> None:
     client().table("intel_items").update({"data": {**data, "reputasi": verdict}}).eq("id", intel_id).execute()
 
 
-def insert_proposal(params_diff: dict, rationale: str, backtest: dict) -> str:
-    """Simpan usulan aturan berstatus `menunggu`; kembalikan id-nya."""
+def insert_proposal(params_diff: dict, rationale: str, backtest: dict, base_version: int | None = None) -> str:
+    """Simpan usulan aturan berstatus `menunggu` (dihitung dari aturan `base_version`); kembalikan id-nya."""
     return client().table("rule_proposals").insert(
-        {"params_diff": params_diff, "rationale": rationale, "backtest": backtest}).execute().data[0]["id"]
+        {"params_diff": params_diff, "rationale": rationale, "backtest": backtest,
+         "base_version": base_version}).execute().data[0]["id"]
 
 
 def expire_proposals(before: datetime) -> int:

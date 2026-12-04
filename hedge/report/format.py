@@ -75,6 +75,16 @@ def fmt_rr(rr: float) -> str:
     return f"1:{fmt_num(rr, 1)}"
 
 
+def fmt_min_rr(x: float) -> str:
+    """Rasio minimal tanpa nol berlebih: 2 → "1:2", 2,5 → "1:2,5"."""
+    return f"1:{_trim(fmt_num(x, 2))}"
+
+
+def min_rr_text(rules) -> str:
+    """Syarat rasio untung:rugi minimal dari aturan berlaku, mis. "1:2,5, micin 1:3"."""
+    return f"{fmt_min_rr(rules.min_rr('L1'))}, micin {fmt_min_rr(rules.min_rr('MICIN'))}"
+
+
 def fmt_pct(x: float) -> str:
     return f"{_trim(fmt_num(x * 100, 2))}%"
 

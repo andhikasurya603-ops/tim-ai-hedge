@@ -34,8 +34,9 @@ class FakeDb:
         from hedge.audit.attribution import Opinion
         return {i: [Opinion("teknikal", "dukung", 8, "tren naik")] for i in ids}
 
-    def insert_proposal(self, params_diff, rationale, backtest):
-        self.inserted.append({"params_diff": params_diff, "rationale": rationale, "backtest": backtest})
+    def insert_proposal(self, params_diff, rationale, backtest, base_version=None):
+        self.inserted.append({"params_diff": params_diff, "rationale": rationale, "backtest": backtest,
+                              "base_version": base_version})
         return f"00000000-0000-4000-8000-00000000000{len(self.inserted)}"
 
     def expire_proposals(self, before):
@@ -145,3 +146,49 @@ def test_ai_input_has_losses_and_backtest(env):
     assert d["backtest_aturan_sekarang"]["avg_r"] == 0.3
     assert d["batas_parameter"]["SL_ATR_MULT.swing"] == [1.0, 3.0]
     assert "RISK_PCT" not in d["batas_parameter"]
+
+
+def test_untestable_params_not_proposed(env):
+    """Parameter yang tidak tersentuh backtest tidak bisa lolos gerbang: jadi temuan, bukan usulan bertombol."""
+    setup, _ = env
+    setup(ai_out={"findings": [], "proposals": [
+        {"param": "HEALTH.top10_max", "proposed": 0.4, "rationale": "a"},
+        {"param": "ANOMALY.repeat_buys", "proposed": 4, "rationale": "b"},
+        {"param": "CREDIBILITY_WEIGHTS.source_rep", "proposed": 0.5, "rationale": "c"},
+        {"param": "SL_ATR_MULT.harian", "proposed": 1.2, "rationale": "d"},
+        {"param": "SL_ATR_MULT.swing", "proposed": 1.5, "rationale": "sama dengan sekarang"},  # tanpa perubahan
+        {"param": "SL_ATR_MULT.swing", "proposed": 2.0, "rationale": "e"},
+    ]})
+    res = auditor.audit_week(NOW, current_result=BacktestResult(n_trades=10, avg_r=0.3, max_drawdown=0.1))
+    assert [p.param for p in res.proposals] == ["SL_ATR_MULT.swing"]
+    text = " ".join(res.findings)
+    assert "HEALTH.top10_max" in text and "tidak bisa diuji backtest" in text
+
+
+def test_ai_sees_only_backtestable_bounds(env):
+    import json
+
+    setup, calls = env
+    setup()
+    auditor.audit_week(NOW, current_result=BacktestResult(n_trades=10, avg_r=0.3, max_drawdown=0.1))
+    bounds = json.loads(calls["payload"])["batas_parameter"]
+    assert "SL_ATR_MULT.swing" in bounds and "SL_ATR_MULT.harian" not in bounds and "HEALTH.top10_max" not in bounds
+
+
+def test_backtest_excludes_harian(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(auditor, "run_backtest", lambda r, m, **kw: seen.update(kw) or BacktestResult())
+    auditor._backtest(rules.load_rules())
+    assert seen["exclude_styles"] == frozenset({"harian"})
+
+
+def test_proposal_records_base_version_and_normalized_value(env, monkeypatch):
+    setup, calls = env
+    fake = setup(ai_out={"findings": [], "proposals": [
+        {"param": "SCANNER_WEIGHTS.trend", "proposed": 0.55, "rationale": "tren"}]})
+    current = BacktestResult(n_trades=40, avg_r=0.30, max_drawdown=0.10)
+    monkeypatch.setattr(auditor, "_backtest", lambda r: BacktestResult(n_trades=40, avg_r=0.5, max_drawdown=0.1))
+    auditor.submit_proposals(auditor.audit_week(NOW, current_result=current), now=NOW, current_result=current)
+    assert fake.inserted[0]["base_version"] == 1
+    text = calls["sent"][0][0]
+    assert "0,25 → 0,42" in text and "0,55" not in text

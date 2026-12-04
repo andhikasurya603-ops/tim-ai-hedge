@@ -164,3 +164,24 @@ def test_equity_since(conn):
         assert [r["sim_equity"] for r in db.equity_since(date(2026, 9, 15))] == [3, 2]
     finally:
         conn.execute("truncate equity_snapshots")
+
+
+def test_decide_proposal_rejects_when_rules_changed(conn):
+    """Usulan dibuat dari versi 1; kalau versi terbaru sudah 2, usulan itu basi dan tidak diterapkan."""
+    import json
+
+    from hedge.store import db
+
+    conn.execute("delete from rules where version > 1; truncate rule_proposals")
+    try:
+        pa = db.insert_proposal({"SL_ATR_MULT.swing": 2.0}, "a", {}, base_version=1)
+        pb = db.insert_proposal({"MIN_RR.default": 2.5}, "b", {}, base_version=1)
+        rpc = lambda pid: db.client().rpc("decide_proposal", {"p_id": pid, "p_ok": True}).execute().data  # noqa: E731
+        assert rpc(pa) == "disetujui"
+        assert rpc(pb) == "aturan_berubah"
+        rows = conn.execute("select version, params from rules order by version").fetchall()
+        assert [r[0] for r in rows] == [1, 2] and rows[1][1]["SL_ATR_MULT"]["swing"] == 2.0
+        assert conn.execute("select status from rule_proposals where id = %s", (pb,)).fetchone()[0] == "kedaluwarsa"
+        assert json.dumps(rows[1][1])
+    finally:
+        conn.execute("truncate rule_proposals; delete from rules where version > 1")
