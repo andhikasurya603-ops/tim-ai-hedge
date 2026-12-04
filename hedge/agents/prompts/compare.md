@@ -9,3 +9,4 @@ Isi:
 
 Jangan menulis harga masuk, target, stop loss, atau porsi modal: angka itu dihitung kode lewat /cek.
 Rumor tidak boleh menjadi satu-satunya alasan.
+Akhiran "_5h", "_20h", dan sejenisnya pada nama data berarti 5 atau 20 hari perdagangan, bukan jam. Di jawaban tulis "5 hari", jangan "5h".

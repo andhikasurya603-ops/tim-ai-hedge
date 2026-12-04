@@ -175,7 +175,7 @@ def _compare(symbols: str, market: str | None) -> str:
     for label, xs in ((f"Kelebihan {a.symbol}", res.kelebihan_a), (f"Kelebihan {b.symbol}", res.kelebihan_b),
                       (f"Risiko {a.symbol}", res.risiko_a), (f"Risiko {b.symbol}", res.risiko_b)):
         if xs:
-            lines.append(f"• {esc(label)}: {esc('; '.join(xs))}")
+            lines.append(f"• {esc(label)}: {esc('; '.join(x.strip().rstrip('.;') for x in xs))}")
     lines += ["", f"Untuk zona masuk, TP, SL, dan porsi modal: <code>/cek {esc(a.symbol)}</code> atau "
                   f"<code>/cek {esc(b.symbol)}</code>."]
     return "\n".join(lines)

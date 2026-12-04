@@ -79,7 +79,7 @@ def test_compare_two_assets(ai, monkeypatch):
 
     def fake(payload):
         seen.update(payload)
-        return tasks.Comparison(pilihan="A", alasan="Tren lebih rapi", kelebihan_a=["laba stabil"],
+        return tasks.Comparison(pilihan="A", alasan="Tren lebih rapi", kelebihan_a=["laba stabil.", "ROE tinggi"],
                                 kelebihan_b=["murah"], risiko_a=["valuasi"], risiko_b=["utang"])
 
     monkeypatch.setattr(tasks, "_ask_compare", fake)
@@ -87,6 +87,7 @@ def test_compare_two_assets(ai, monkeypatch):
     assert text.startswith("<b>⚖️ /bandingkan BBCA vs BBRI</b>")
     assert "Pilihan tim: <b>BBCA</b>" in text and "Tren lebih rapi" in text
     assert "RSI" in text and "/cek BBCA" in text
+    assert "• Kelebihan BBCA: laba stabil; ROE tinggi" in text
     assert [a["symbol"] for a in seen["aset"]] == ["BBCA", "BBRI"]
 
 

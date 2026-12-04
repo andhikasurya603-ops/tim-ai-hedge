@@ -9,3 +9,4 @@ Data bisa juga memuat "rotasi" (kelompok sektor/narasi yang sedang menguat dan m
 
 Nilai dengan disiplin: tren searah, volume mendukung, tidak terlalu jenuh beli. Jangan menilai tinggi hanya karena harga naik.
 Jangan pernah menyebut angka harga target, harga masuk, take profit, atau stop loss. Semua angka harga dihitung oleh kode, bukan olehmu.
+Akhiran "_5h", "_20h", dan sejenisnya pada nama data berarti 5 atau 20 hari perdagangan, bukan jam. Di jawaban tulis "5 hari", jangan "5h".
