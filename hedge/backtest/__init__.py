@@ -1,0 +1,1 @@
+"""Backtester aturan (tanpa AI)."""
