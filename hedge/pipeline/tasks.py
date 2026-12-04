@@ -1,9 +1,12 @@
 """Perintah ringan dari bot (lewat workflow `cek`, input `mode`):
 
-- /whale KODE: seksi whale saja, tanpa AI.
-- /berita KODE: berita, keterbukaan informasi, rumor, dan katalis 30 hari, tanpa AI.
-- /whitepaper KODE: tokenomics & whitepaper crypto (analisis AI disimpan 30 hari, jadi sering tanpa biaya).
+- /whale KODE: jejak pemain besar (kode) + bacaan tim AI (satu panggilan).
+- /berita KODE: berita, keterbukaan informasi, rumor, dan katalis 30 hari (kode) + bacaan tim AI.
+- /whitepaper KODE: tokenomics & whitepaper crypto (penilaian tokenomics disimpan 30 hari) + kesimpulan tim AI.
 - /bandingkan A B: dua aset berdampingan; angka dari kode, penilaian dari satu panggilan AI.
+
+Bacaan tim AI tidak pernah memuat harga masuk, TP, SL, atau porsi modal (itu hitungan kode lewat /cek).
+Rumor tidak pernah jadi satu-satunya dasar: berita yang isinya hanya rumor dipaksa "belum jelas" oleh kode.
 
 Jalankan: python -m hedge.pipeline.check --mode whale|berita|whitepaper|bandingkan --symbol KODE[,KODE2]
 """
@@ -29,7 +32,22 @@ from hedge.whale import stocks
 log = logging.getLogger(__name__)
 
 MODES = ("whale", "berita", "whitepaper", "bandingkan")
-FREE_NOTE = "<i>Data dihitung kode, tanpa AI (tanpa biaya).</i>"
+AI_NOTE = "<i>Angka dihitung kode; bacaan oleh tim AI (DeepSeek/Gemini/Groq), bukan rekomendasi beli.</i>"
+READ_PROMPT = {"whale": "read_whale", "berita": "read_news", "whitepaper": "read_project"}
+READ_LABEL = {
+    "whale": ("Arah pemain besar", {"positif": "🟢 akumulasi", "negatif": "🔴 distribusi"}),
+    "berita": ("Sentimen berita", {"positif": "🟢 positif", "negatif": "🔴 negatif"}),
+    "whitepaper": ("Kesehatan proyek", {"positif": "🟢 sehat", "negatif": "🔴 lemah"}),
+}
+READ_COMMON = {"campuran": "🟡 campuran", "belum_jelas": "⚪ belum jelas"}
+
+
+class Reading(BaseModel):
+    """Bacaan tim AI untuk /whale, /berita, /whitepaper."""
+    sinyal: Literal["positif", "negatif", "campuran", "belum_jelas"]
+    ringkasan: str
+    poin: list[str] = Field(default_factory=list)
+    pantau: list[str] = Field(default_factory=list)
 
 
 class Comparison(BaseModel):
@@ -45,22 +63,71 @@ def _header(icon: str, cmd: str, asset) -> str:
     return f"<b>{icon} /{cmd} {esc(asset.symbol)}</b> · {MARKET_NAME[asset.market]}"
 
 
+def _ask_read(mode: str, payload: dict) -> Reading:
+    return ask_json(roles.load_prompt(READ_PROMPT[mode]), json.dumps(payload, ensure_ascii=False, default=str),
+                    Reading)
+
+
+def _clean(x: str) -> str:
+    return x.strip().rstrip(".;")
+
+
+def _reading(mode: str, payload: dict, *, rumor_only: bool = False) -> list[str]:
+    """Seksi 'Bacaan tim AI'. AI mati/kuota habis: data kode tetap tampil, seksi ini diganti pemberitahuan."""
+    try:
+        res = _ask_read(mode, payload)
+    except budget.BudgetExhausted:
+        return ["", check.QUOTA_TEXT]
+    except LLMUnavailable as e:
+        return ["", f"Analisis AI tidak tersedia saat ini: {esc(e)}"]
+    sinyal = "belum_jelas" if rumor_only else res.sinyal
+    label, names = READ_LABEL[mode]
+    out = ["", f"<b>🧠 Bacaan tim AI</b> · {label}: {({**names, **READ_COMMON})[sinyal]}", esc(res.ringkasan)]
+    if rumor_only:
+        out.append("• Isinya hanya rumor: belum cukup jadi dasar keputusan")
+    out += [f"• {esc(_clean(p))}" for p in res.poin[:3] if p.strip()]
+    pantau = [_clean(p) for p in res.pantau[:2] if p.strip()]
+    if pantau:
+        out.append(f"• Pantau: {esc('; '.join(pantau))}")
+    return out
+
+
+def _indicators(asset, df) -> dict | None:
+    if df is None:
+        return None
+    try:
+        return roles.indicator_summary(asset, df)
+    except Exception as e:  # noqa: BLE001 - riwayat harga pendek: bacaan tetap jalan tanpa indikator
+        log.info("Indikator gagal: %s", type(e).__name__)
+        return None
+
+
+def _base(asset, df) -> dict:
+    out = {"simbol": asset.symbol, "pasar": asset.market}
+    ind = _indicators(asset, df)
+    if ind:
+        out["indikator"] = ind
+    return out
+
+
 def _whale(symbol: str, market: str | None) -> str:
     r = check.resolve(symbol, market, f"/whale {symbol}")
     if isinstance(r, str):
         return r
-    asset, _ = r
+    asset, df = r
     view = stocks.whale_view(asset.market, asset.symbol)
-    body = stocks.whale_lines(view)
-    body = body[1:] if view is not None else ["• data tidak tersedia saat ini"]
-    return "\n".join([_header("🐋", "whale", asset), *body, "", FREE_NOTE])
+    if view is None:
+        return "\n".join([_header("🐋", "whale", asset), "• data tidak tersedia saat ini"])
+    lines = [_header("🐋", "whale", asset), *stocks.whale_lines(view)[1:]]
+    lines += _reading("whale", {**_base(asset, df), "whale": view.data})
+    return "\n".join([*lines, "", AI_NOTE])
 
 
 def _news(symbol: str, market: str | None) -> str:
     r = check.resolve(symbol, market, f"/berita {symbol}")
     if isinstance(r, str):
         return r
-    asset, _ = r
+    asset, df = r
     now = datetime.now(timezone.utc)
     intel = check._safe_list(lambda: db.intel_for(asset.market, asset.symbol, days=7), "Intel")
     intel = symbol_news.merge(intel, check._safe_list(
@@ -68,7 +135,13 @@ def _news(symbol: str, market: str | None) -> str:
     today = now.date()
     cats = check._safe_list(lambda: db.catalysts_between(today, today + timedelta(days=30),
                                                          keys={(asset.market, asset.symbol)}), "Katalis")
-    return "\n".join([_header("📰", "berita", asset), *check._intel_sections(intel, cats)[1:], "", FREE_NOTE])
+    lines = [_header("📰", "berita", asset), *check._intel_sections(intel, cats)[1:]]
+    if not intel and not cats:
+        return "\n".join(lines)
+    rumor_only = not cats and all(getattr(i, "kind", "") == "rumor" for i in intel)
+    lines += _reading("berita", {**_base(asset, df), "intel_7_hari": thesis.intel_brief(intel, 15),
+                                 "katalis_30_hari": thesis.catalyst_brief(cats)}, rumor_only=rumor_only)
+    return "\n".join([*lines, "", AI_NOTE])
 
 
 def _supply_lines(d: dict) -> list[str]:
@@ -94,7 +167,7 @@ def _whitepaper(symbol: str, market: str | None) -> str:
     r = check.resolve(symbol, market, f"/whitepaper {symbol}")
     if isinstance(r, str):
         return r
-    asset, _ = r
+    asset, df = r
     if asset.market != "CRYPTO":
         return (f"/whitepaper khusus crypto. Untuk {esc(asset.symbol)} pakai "
                 f"<code>/cek {esc(asset.symbol)}</code> atau <code>/berita {esc(asset.symbol)}</code>.")
@@ -108,7 +181,19 @@ def _whitepaper(symbol: str, market: str | None) -> str:
     lines = [head, *_supply_lines(tok.data), "", *check._tokenomics_lines(tok)]
     if tok.whitepaper_url:
         lines.append(f"• Dokumen: {fmt_link('whitepaper/dokumen resmi', tok.whitepaper_url)}")
-    lines += ["", "<i>Sumber: CoinGecko, DefiLlama, whitepaper resmi; penilaian AI disimpan 30 hari.</i>"]
+    payload = {**_base(asset, df), "tokenomics": tok.model_dump(exclude={"data", "whitepaper_url", "defillama"}),
+               "data_suplai": tok.data, "data_defillama": tok.defillama}
+    view = stocks.whale_view(asset.market, asset.symbol)
+    if view is not None and view.data:
+        payload["whale"] = view.data
+    today = datetime.now(timezone.utc).date()
+    cats = check._safe_list(lambda: db.catalysts_between(today, today + timedelta(days=30),
+                                                         keys={(asset.market, asset.symbol)}), "Katalis")
+    if cats:
+        payload["katalis_30_hari"] = thesis.catalyst_brief(cats)
+    lines += _reading("whitepaper", payload)
+    lines += ["", "<i>Sumber: CoinGecko, DefiLlama, whitepaper resmi; penilaian tokenomics disimpan 30 hari, "
+                  "kesimpulan tim AI dibuat tiap permintaan. Bukan rekomendasi beli.</i>"]
     return "\n".join(lines)
 
 

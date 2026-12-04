@@ -23,17 +23,58 @@ def _assets(monkeypatch):
     monkeypatch.setattr(check, "lookup", lookup)
 
 
+@pytest.fixture(autouse=True)
+def reads(monkeypatch):
+    """Bacaan tim AI palsu: catat (mode, payload), balas sesuai st["reply"]."""
+    st = {"calls": [], "reply": tasks.Reading(sinyal="positif", ringkasan="Ringkasan tim", poin=["Poin satu."],
+                                               pantau=["Pantau ini"])}
+
+    def fake(mode, payload):
+        st["calls"].append((mode, payload))
+        if isinstance(st["reply"], Exception):
+            raise st["reply"]
+        return st["reply"]
+
+    monkeypatch.setattr(tasks, "_ask_read", fake)
+    return st
+
+
 def test_whale_task_lists_whale_lines_without_ai(ai, monkeypatch):
     monkeypatch.setattr(stocks, "whale_view", lambda market, symbol, *, now=None, save=True: stocks.WhaleView(
         market, symbol, lines=["Asing net beli: 5 hari +Rp12 M"], data={"asing_net_5h": 12e9}))
     text = tasks.build_task("whale", "BBCA", "IDX")
     assert text.startswith("<b>🐋 /whale BBCA</b>")
     assert "• Asing net beli: 5 hari +Rp12 M" in text
-    assert "tanpa AI" in text
+    assert "tanpa AI" not in text
 
 
-def test_whale_task_when_no_data(ai):
+def test_whale_task_has_ai_reading(ai, reads, monkeypatch):
+    monkeypatch.setattr(stocks, "whale_view", lambda market, symbol, *, now=None, save=True: stocks.WhaleView(
+        market, symbol, lines=["Asing net beli: 5 hari +Rp12 M"], data={"asing_net_5h": 12e9}))
+    text = tasks.build_task("whale", "BBCA", "IDX")
+    assert "<b>🧠 Bacaan tim AI</b> · Arah pemain besar: 🟢 akumulasi" in text
+    assert "Ringkasan tim" in text and "• Poin satu" in text and "• Pantau: Pantau ini" in text
+    mode, payload = reads["calls"][0]
+    assert mode == "whale" and payload["whale"] == {"asing_net_5h": 12e9} and "indikator" in payload
+    assert "bacaan oleh tim AI" in text
+
+
+def test_whale_task_when_no_data(ai, reads):
     assert "data tidak tersedia" in tasks.build_task("whale", "BBCA", "IDX")
+    assert reads["calls"] == []
+
+
+def test_ai_down_keeps_data(ai, reads, monkeypatch):
+    from hedge.agents.llm import LLMUnavailable
+
+    monkeypatch.setattr(stocks, "whale_view", lambda market, symbol, *, now=None, save=True: stocks.WhaleView(
+        market, symbol, lines=["Asing net beli: 5 hari +Rp12 M"], data={"asing_net_5h": 12e9}))
+    reads["reply"] = LLMUnavailable("mati")
+    text = tasks.build_task("whale", "BBCA", "IDX")
+    assert "Asing net beli" in text and "Analisis AI tidak tersedia" in text
+    from hedge.agents import budget
+    reads["reply"] = budget.BudgetExhausted("cek")
+    assert check.QUOTA_TEXT in tasks.build_task("whale", "BBCA", "IDX")
 
 
 def test_news_task_has_news_and_catalysts(ai, monkeypatch):
@@ -45,13 +86,35 @@ def test_news_task_has_news_and_catalysts(ai, monkeypatch):
     text = tasks.build_task("berita", "BBCA", "IDX")
     assert text.startswith("<b>📰 /berita BBCA</b>")
     assert "Jadwal pembagian dividen" in text and "Cum date BBCA" in text
+    assert "Sentimen berita: 🟢 positif" in text
+
+
+def test_news_ai_gets_items_and_skips_when_empty(ai, reads, monkeypatch):
+    monkeypatch.setattr(tasks.symbol_news, "fetch", lambda asset, since: [])
+    tasks.build_task("berita", "BBCA", "IDX")
+    assert reads["calls"] == []
+    it = IntelItem(kind="berita", source="kontan", source_url="https://kontan.co.id/a",
+                   title="Laba BBCA naik", importance="sedang", direction="positif")
+    monkeypatch.setattr(db, "intel_for", lambda m, s, days=7: [it])
+    tasks.build_task("berita", "BBCA", "IDX")
+    mode, payload = reads["calls"][0]
+    assert mode == "berita" and payload["intel_7_hari"][0]["judul"] == "Laba BBCA naik"
+
+
+def test_news_rumor_only_never_positive(ai, reads, monkeypatch):
+    monkeypatch.setattr(tasks.symbol_news, "fetch", lambda asset, since: [])
+    it = IntelItem(kind="rumor", source="reddit", source_url="https://reddit.com/x", title="Katanya BBCA diakuisisi",
+                   importance="sedang", direction="positif", credibility=0.4)
+    monkeypatch.setattr(db, "intel_for", lambda m, s, days=7: [it])
+    text = tasks.build_task("berita", "BBCA", "IDX")
+    assert "Sentimen berita: ⚪ belum jelas" in text and "hanya rumor" in text
 
 
 def test_whitepaper_only_for_crypto(ai):
     assert "khusus crypto" in tasks.build_task("whitepaper", "BBCA", "IDX")
 
 
-def test_whitepaper_shows_supply_numbers_from_code(ai, monkeypatch):
+def test_whitepaper_shows_supply_numbers_from_code(ai, reads, monkeypatch):
     view = tokenomics.TokenomicsView(
         utility="Gas jaringan", supply_notes="Inflasi rendah", score=7, whitepaper_used=True,
         whitepaper_url="https://solana.com/whitepaper.pdf",
@@ -62,6 +125,10 @@ def test_whitepaper_shows_supply_numbers_from_code(ai, monkeypatch):
     assert "Suplai beredar: 500 jt dari total 600 jt (83,3%)" in text
     assert "Kapitalisasi US$75 M · FDV US$90 M (FDV/kapitalisasi 1,2×)" in text
     assert "Gas jaringan" in text and "solana.com/whitepaper.pdf" in text
+    assert "Kesehatan proyek: 🟢 sehat" in text
+    mode, payload = reads["calls"][0]
+    assert mode == "whitepaper" and payload["tokenomics"]["utility"] == "Gas jaringan"
+    assert payload["data_suplai"]["circulating"] == 500e6
 
 
 def test_whitepaper_ai_down_still_shows_message(ai, monkeypatch):

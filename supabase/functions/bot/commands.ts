@@ -40,9 +40,9 @@ export const HELP = [
   `• ${USAGE.jual}: catat penjualan`,
   `• ${USAGE.posisi}: daftar posisi terbuka`,
   `• ${USAGE.tesis}: tesis terbaru satu aset`,
-  `• ${USAGE.whale}: jejak pemain besar saja (tanpa AI, gratis)`,
-  `• ${USAGE.berita}: berita, keterbukaan informasi, katalis (tanpa AI, gratis)`,
-  `• ${USAGE.whitepaper}: tokenomics & whitepaper crypto`,
+  `• ${USAGE.whale}: jejak pemain besar + bacaan tim AI`,
+  `• ${USAGE.berita}: berita, keterbukaan informasi, katalis + bacaan tim AI`,
+  `• ${USAGE.whitepaper}: tokenomics & whitepaper crypto + kesimpulan tim AI`,
   `• ${USAGE.bandingkan}: dua aset berdampingan`,
   `• ${USAGE.biaya}: biaya DeepSeek bulan ini`,
 ].join("\n");

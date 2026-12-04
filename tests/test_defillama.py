@@ -84,7 +84,7 @@ def test_tokenomics_view_carries_fresh_defillama(monkeypatch):
     payloads = []
     monkeypatch.setattr(tk, "coingecko_id", lambda s: "aave")
     monkeypatch.setattr(tk, "coin_data", lambda cid: {"name": "Aave", "links": {}})
-    monkeypatch.setattr(tk, "whitepaper_text", lambda url: ("", False))
+    monkeypatch.setattr(tk, "whitepaper_text", lambda url: ("isi whitepaper " * 5, True))
     monkeypatch.setattr(tk, "cache_get", lambda s: cache.get(s))
     monkeypatch.setattr(tk, "cache_put", lambda s, v: cache.__setitem__(s, (v.model_dump(mode="json"), now)))
     monkeypatch.setattr(tk, "ask_json", lambda s, u, schema, client=None: (payloads.append(u), schema())[1])

@@ -24,6 +24,7 @@ WP_LIMIT = 20_000
 WP_MAX_BYTES = 15_000_000
 WP_MAX_PAGES = 80
 CACHE_DAYS = 30
+RETRY_DAYS = 1
 SECTION = re.compile(r"tokenomics?|token economics|allocation|alokasi|vesting|distribution|distribusi|emission|"
                      r"emisi|token supply|unlock", re.I)
 PAPER_LINK = re.compile(r"white\s*-?paper|lite\s*-?paper", re.I)
@@ -261,7 +262,9 @@ def tokenomics_view(symbol: str, *, job: str, now: datetime | None = None) -> To
     except Exception as e:  # noqa: BLE001
         log.info("Cache tokenomics gagal: %s", type(e).__name__)
         cached = None
-    if cached and now - cached[1] < timedelta(days=CACHE_DAYS):
+    # whitepaper gagal dibaca: coba lagi besoknya, jangan tunggu 30 hari
+    fresh = timedelta(days=CACHE_DAYS if cached and cached[0].get("whitepaper_used") else RETRY_DAYS)
+    if cached and now - cached[1] < fresh:
         view = TokenomicsView(**cached[0])
         view.defillama = _llama(coingecko_id(symbol))
         return view

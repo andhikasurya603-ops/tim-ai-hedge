@@ -79,7 +79,7 @@ def test_broken_pdf_returns_not_used(monkeypatch):
 
 
 def test_cache_used_within_30_days(env, monkeypatch):
-    monkeypatch.setattr(tk, "whitepaper_text", lambda url: ("", False))
+    monkeypatch.setattr(tk, "whitepaper_text", lambda url: ("isi whitepaper " * 5, True))
     first = tk.tokenomics_view("APT", job="cek", now=NOW)
     assert len(env["ai"]) == 1
     view_json = first.model_dump(mode="json")
@@ -172,3 +172,14 @@ def test_whitepaper_text_fetches_raw_github(monkeypatch):
     monkeypatch.setattr(tk, "_client", lambda: httpx.Client(transport=httpx.MockTransport(h)))
     tk.whitepaper_text("https://github.com/MystenLabs/sui/blob/main/doc/sui.md")
     assert asked == ["https://raw.githubusercontent.com/MystenLabs/sui/main/doc/sui.md"]
+
+
+def test_cache_without_whitepaper_retried_after_a_day(env, monkeypatch):
+    monkeypatch.setattr(tk, "whitepaper_text", lambda url: ("", False))
+    view_json = tk.tokenomics_view("APT", job="cek", now=NOW).model_dump(mode="json")
+    env["cache"]["APT"] = (view_json, NOW - timedelta(hours=12))
+    tk.tokenomics_view("APT", job="cek", now=NOW)
+    assert len(env["ai"]) == 1
+    env["cache"]["APT"] = (view_json, NOW - timedelta(days=2))
+    tk.tokenomics_view("APT", job="cek", now=NOW)
+    assert len(env["ai"]) == 2
