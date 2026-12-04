@@ -229,7 +229,7 @@ def coingecko_listed(symbols: set[str]) -> tuple[dict[str, str], dict[str, float
     if not rows:
         with httpx.Client(timeout=30) as c:
             for page in (1, 2, 3, 4):
-                r = c.get("https://api.coingecko.com/api/v3/coins/markets",
+                r = c.get(f"{coingecko.BASE}/coins/markets", headers=coingecko.headers(),
                           params={"vs_currency": "usd", "order": "market_cap_desc", "per_page": 250, "page": page})
                 if r.status_code != 200:
                     break

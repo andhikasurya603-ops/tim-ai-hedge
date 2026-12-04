@@ -10,7 +10,7 @@ from pathlib import Path
 import httpx
 
 from hedge import config
-from hedge.data import listings
+from hedge.data import coingecko, listings
 from hedge.data.listings import CryptoListings, norm_us
 from hedge.models import Asset
 
@@ -168,7 +168,7 @@ def _coingecko_mcaps(pages: int = 8) -> dict[str, float]:
     with httpx.Client(timeout=30, headers=listings.UA) as c:
         for page in range(1, pages + 1):
             for attempt in range(3):
-                r = c.get("https://api.coingecko.com/api/v3/coins/markets",
+                r = c.get(f"{coingecko.BASE}/coins/markets", headers=coingecko.headers(),
                           params={"vs_currency": "usd", "order": "market_cap_desc", "per_page": 250, "page": page})
                 if r.status_code == 429:
                     time.sleep(20 * (attempt + 1))

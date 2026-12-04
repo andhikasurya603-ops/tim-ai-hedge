@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from hedge.agents import budget
 from hedge.agents.llm import ask_json
 from hedge.agents.roles import load_prompt
+from hedge.data import coingecko
 
 log = logging.getLogger(__name__)
 
@@ -54,7 +55,7 @@ def coingecko_id(symbol: str) -> str | None:
 
 def coin_data(cid: str) -> dict:
     with _client() as c:
-        r = c.get(f"https://api.coingecko.com/api/v3/coins/{cid}",
+        r = c.get(f"{coingecko.BASE}/coins/{cid}", headers=coingecko.headers(),
                   params={"localization": "false", "tickers": "false", "market_data": "true",
                           "community_data": "false", "developer_data": "false"})
         r.raise_for_status()

@@ -255,10 +255,34 @@ def _usd_idr_series(days: int) -> pd.Series:
     return s
 
 
+FX_SPOT_SOURCES = (
+    ("https://open.er-api.com/v6/latest/USD", None),
+    ("https://api.frankfurter.app/latest", {"from": "USD", "to": "IDR"}),
+)
+
+
+def _usd_idr_spot() -> float:
+    """Kurs USD/IDR terakhir dari sumber cadangan gratis (open.er-api, lalu Frankfurter)."""
+    errors = []
+    for url, params in FX_SPOT_SOURCES:
+        try:
+            rate = float(relay.get_json(url, params)["rates"]["IDR"])
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"{url}: {e}")
+            continue
+        if rate > 0:
+            return rate
+    raise RuntimeError("kurs USD/IDR cadangan gagal: " + "; ".join(errors))
+
+
 def _usd_idr_last() -> float:
-    s = _usd_idr_series(10)
+    try:
+        s = _usd_idr_series(10)
+    except RuntimeError as e:
+        log.warning("Kurs Yahoo gagal (%s); memakai kurs cadangan", type(e).__name__)
+        return _usd_idr_spot()
     if s.empty:
-        raise RuntimeError("kurs USD/IDR tidak tersedia")
+        return _usd_idr_spot()
     return float(s.iloc[-1])
 
 
