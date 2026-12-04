@@ -13,6 +13,8 @@ from zoneinfo import ZoneInfo
 import httpx
 import pandas as pd
 
+from hedge.data import coingecko
+
 log = logging.getLogger(__name__)
 
 WIB = ZoneInfo("Asia/Jakarta")
@@ -155,7 +157,7 @@ def crypto_narratives(now: datetime, get=None, set_=None) -> list[Row]:
     get = get or db.get_setting
     set_ = set_ or db.set_setting
     with httpx.Client(timeout=30) as c:
-        r = c.get("https://api.coingecko.com/api/v3/coins/categories", params={"order": "market_cap_desc"})
+        r = c.get(f"{coingecko.BASE}/coins/categories", headers=coingecko.headers(), params={"order": "market_cap_desc"})
         r.raise_for_status()
         cats = r.json()[:CRYPTO_TOP]
     today = now.astimezone(WIB).date().isoformat()

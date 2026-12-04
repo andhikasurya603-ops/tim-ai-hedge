@@ -46,6 +46,10 @@ def fake(monkeypatch):
     monkeypatch.setattr(scanner, "shortlist", lambda assets, frames, open_keys: [(a, 0.9) for a in assets
                                                                                    if a.key in frames])
     monkeypatch.setattr(macro, "snapshot", lambda: {"fx_to_idr": 16000.0})
+    from hedge.analysis import crypto_mood
+    f.mood = crypto_mood.CryptoMood(fng=30, fng_label="takut", fng_week_ago=50, funding_pct=None,
+                                    stable_usd=None, stable_chg_7d_pct=None, failures=["Funding rate BTC (Gate)"])
+    monkeypatch.setattr(crypto_mood, "snapshot", lambda: f.mood)
     monkeypatch.setattr(roles, "macro_view", lambda snap: roles.MacroView(stance="normal", notes="ok"))
     f.conviction = {"BBCA": 8, "NVDA": 4}
 
@@ -216,3 +220,28 @@ def test_budget_exhausted_reported_and_job_is_morning(fake, monkeypatch):
 def test_thesis_updated_for_each_pick_with_morning_budget(fake):
     morning.run_morning(NOW)
     assert fake.theses == [("IDX", "BBCA", "morning")]
+
+
+def test_crypto_mood_goes_to_macro_ai_and_report(fake, monkeypatch):
+    seen = {}
+
+    def mv(snap):
+        seen.update(snap)
+        return roles.MacroView(stance="normal", notes="ok")
+
+    monkeypatch.setattr(roles, "macro_view", mv)
+    text = morning.run_morning(NOW)
+    assert seen["suasana_crypto"]["fear_greed"] == 30
+    assert "Fear &amp; Greed: 30 (takut), seminggu lalu 50" in text
+    assert "Funding rate BTC (Gate): gagal" in text
+
+
+def test_crypto_mood_crash_does_not_stop_report(fake, monkeypatch):
+    from hedge.analysis import crypto_mood
+
+    def boom():
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(crypto_mood, "snapshot", boom)
+    text = morning.run_morning(NOW)
+    assert "BBCA" in text and "Suasana pasar crypto: gagal" in text

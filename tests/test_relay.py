@@ -78,3 +78,19 @@ def test_idr_bases_and_klines_via_relay(relay_env, monkeypatch):
     assert df is not None and float(df["close"].iloc[-1]) == 1.5
     kl = [r for r in seen if r.url.host == "r1.supabase.co" and "klines" in r.url.params["url"]]
     assert httpx.URL(kl[0].url.params["url"]).params["symbol"] == "BTCIDR"
+
+
+def test_relay_host_lists_match_python():
+    """Host yang boleh direlai sama di Python, fungsi Supabase, dan Worker Cloudflare."""
+    import re
+    from pathlib import Path
+
+    from hedge.data import relay
+
+    root = Path(__file__).resolve().parents[1]
+    ts = (root / "supabase/functions/idx-relay/index.ts").read_text(encoding="utf-8")
+    ts_hosts = set(re.findall(r'^\s*"([a-z0-9.-]+)":', ts.split("const REFERER")[1].split("};")[0], re.M))
+    worker = (root / "relay/cloudflare-worker.js").read_text(encoding="utf-8")
+    w_hosts = set(re.findall(r'^\s*"([a-z0-9.-]+)":', worker.split("const REFERER")[1].split("};")[0], re.M))
+    assert ts_hosts == set(relay.RELAY_HOSTS)
+    assert w_hosts == set(relay.RELAY_HOSTS)

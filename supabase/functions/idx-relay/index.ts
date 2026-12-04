@@ -10,6 +10,8 @@ const REFERER: Record<string, string> = {
   "idx.id": IDX_REFERER,
   "www.tokocrypto.com": TOKO_REFERER,
   "cloudme-toko.2meta.app": TOKO_REFERER,
+  "indodax.com": "https://indodax.com/market/BTCIDR",
+  "data-api.binance.vision": "https://www.binance.com/",
 };
 const BROWSER = {
   "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36",
@@ -25,7 +27,7 @@ export function allowedTarget(raw: string | null): URL | null {
   } catch {
     return null;
   }
-  if (u.protocol !== "https:" || u.username || u.password || u.port || !(u.hostname in REFERER)) return null;
+  if (u.protocol !== "https:" || u.username || u.password || u.port || !Object.hasOwn(REFERER, u.hostname)) return null;
   return u;
 }
 

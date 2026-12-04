@@ -57,6 +57,20 @@ def test_sources_yaml_valid():
     assert {s.market for s in srcs if s.market} >= {"IDX", "US", "CRYPTO"}
 
 
+NEW_FREE_FEEDS = {"gnews_ihsg", "gnews_kripto", "detik_finance", "kontan_investasi", "liputan6_bisnis",
+                  "okezone_ekonomi", "blockchainmedia_id", "theblock",
+                  "bitcoinmagazine", "seekingalpha_currents", "nasdaq_stocks"}
+
+
+def test_new_free_feeds_listed():
+    """Feed gratis yang lolos uji 4 Desember 2026 (docs/riset-sumber-data.md)."""
+    by_id = {s.id: s for s in load_sources()}
+    assert NEW_FREE_FEEDS <= set(by_id)
+    for sid in NEW_FREE_FEEDS:
+        s = by_id[sid]
+        assert s.type == "rss" and s.url.startswith("https://") and s.market and s.default_kind == "berita"
+
+
 def test_rss_item_normalized():
     src = Source(id="cnbcid", type="rss", url="https://www.cnbcindonesia.com/market/rss", market="IDX",
                  default_kind="berita", prior=0.7)
