@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 from hedge import config, runlog
 from hedge.agents import budget, roles, thesis
 from hedge.agents.llm import LLMUnavailable
-from hedge.analysis import macro, scanner
+from hedge.analysis import crypto_mood, macro, scanner
 from hedge.audit import attribution
 from hedge.data import prices, universe
 from hedge.intel import catalysts, rotation
@@ -272,6 +272,12 @@ def run_morning(now: datetime, *, dry_run: bool = False) -> str:
     # 3. tim AI
     snap = _safe(macro.snapshot, {}, "Data makro", failures)
     fx_usd = snap.get("fx_to_idr")
+    mood = _safe(crypto_mood.snapshot, None, "Suasana pasar crypto", failures)
+    if mood is not None:
+        failures += [f"{name}: gagal" for name in mood.failures]
+        mood_ai = crypto_mood.as_dict(mood)
+        if mood_ai:
+            macro_ctx["suasana_crypto"] = mood_ai
     ai_ok = True
     stance = "normal"
     mv = None
@@ -348,7 +354,7 @@ def run_morning(now: datetime, *, dry_run: bool = False) -> str:
     report_cats = _cat_rows(cats, today, CATALYST_REPORT_DAYS, pick_keys | set(open_keys) | set(user_keys))
     micin = [p.asset.symbol for p, _ in picks_by_market.get("CRYPTO", []) if p.asset.tier == "MICIN"]
     text = format_morning(stance, picks_by_market, failures, sim_eq, ai_ok, notes,
-                          catalysts=report_cats[:CATALYST_REPORT_MAX], rotation=rot,
+                          catalysts=report_cats[:CATALYST_REPORT_MAX], rotation=rot, crypto_mood=mood,
                           listings=_safe(lambda: _listing_section(now, micin), [], "Listing baru", failures),
                           whale=_safe(lambda: _whale_section(now, dry_run), [], "Whale", failures))
     if not dry_run:

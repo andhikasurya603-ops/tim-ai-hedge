@@ -139,6 +139,34 @@ def fmt_big(x: float, prefix: str = "Rp", signed: bool = False) -> str:
     return f"{sign}{prefix}{fmt_num(v, 0)}"
 
 
+FUNDING_HOT_PCT = 0.03  # funding normal ±0,01% per 8 jam
+
+
+def format_crypto_mood(m) -> list[str]:
+    """Baris seksi suasana pasar crypto; kosong kalau tidak ada angka sama sekali."""
+    if m is None:
+        return []
+    out = []
+    if m.fng is not None:
+        line = f"• Fear &amp; Greed: {m.fng} ({esc(m.fng_label or '-')})"
+        if m.fng_week_ago is not None:
+            line += f", seminggu lalu {m.fng_week_ago}"
+        out.append(line + " · sumber: alternative.me")
+    if m.funding_pct is not None:
+        line = f"• Funding BTC (Gate): {fmt_signed_pct(m.funding_pct, 4)} per 8 jam"
+        if m.funding_pct >= FUNDING_HOT_PCT:
+            line += " — pasar mulai terlalu panas"
+        elif m.funding_pct < 0:
+            line += " — lebih banyak posisi short"
+        out.append(line)
+    if m.stable_usd is not None:
+        line = f"• Pasokan stablecoin: {fmt_big(m.stable_usd, prefix='US$')}"
+        if m.stable_chg_7d_pct is not None:
+            line += f", {fmt_signed_pct(m.stable_chg_7d_pct, 1)} dalam 7 hari"
+        out.append(line + " (DefiLlama)")
+    return out
+
+
 def format_listing_micin(listings: list[dict], health: dict[str, dict], micin: list[str]) -> list[str]:
     """Seksi Listing & Micin: listing baru 24 jam (status kesehatan dari coin_health) dan micin terpilih hari ini."""
     lines = []
@@ -206,7 +234,8 @@ def format_pick(pick: Pick, sizing: Sizing) -> str:
 
 def format_morning(stance: str, picks_by_market: dict, failures: list[str], sim_equity: float,
                    ai_ok: bool, notes: list[str] | None = None, catalysts: list[dict] | None = None,
-                   rotation=None, listings: list[str] | None = None, whale: list[str] | None = None) -> str:
+                   rotation=None, listings: list[str] | None = None, whale: list[str] | None = None,
+                   crypto_mood=None) -> str:
     out = ["<b>☀️ Laporan Pagi Tim AI</b>", f"Sikap makro: {STANCE_NAME.get(stance, esc(stance))}"]
     if not ai_ok:
         out += ["", "Analisis AI tidak tersedia hari ini, jadi tidak ada rekomendasi."]
@@ -226,6 +255,9 @@ def format_morning(stance: str, picks_by_market: dict, failures: list[str], sim_
     rot_lines = format_rotation(rotation) if rotation is not None else []
     if rot_lines:
         out += ["", "<b>🔄 Rotasi</b> (kinerja relatif 5 hari)"] + rot_lines
+    mood_lines = format_crypto_mood(crypto_mood)
+    if mood_lines:
+        out += ["", "<b>🌡️ Suasana pasar crypto</b>"] + mood_lines
     if listings:
         out += ["", "<b>🆕 Listing &amp; Micin</b> (24 jam terakhir)"] + listings
     if whale:
