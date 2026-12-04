@@ -23,6 +23,7 @@ log = logging.getLogger(__name__)
 
 WIB = ZoneInfo("Asia/Jakarta")
 STATE_KEY = "sentiment_alerts"
+STATE_DOWN_KEY = "sentiment_alerts_down"
 MAX_PER_DAY = 5
 MAX_PER_RUN = 2
 COOLDOWN = timedelta(days=3)
@@ -133,7 +134,7 @@ def _state(raw, today: str, now: datetime) -> dict:
 
 
 def run(now: datetime, items, by_key: dict, *, get, set_, send, fetch, dry_run: bool = False,
-        failures: list[str] | None = None) -> list[str]:
+        failures: list[str] | None = None, record=None, explain=None) -> list[str]:
     """Kirim alert sentimen naik yang lolos batas; kembalikan teks yang dikirim (dry run: dicetak saja)."""
     local = now.astimezone(WIB)
     if local.hour >= QUIET_FROM or local.hour < QUIET_TO:
@@ -147,16 +148,28 @@ def run(now: datetime, items, by_key: dict, *, get, set_, send, fetch, dry_run: 
     scored = []
     for c in cands[:PRICE_CHECKS]:
         asset = by_key[c.key]
+        last_close = None
         try:
-            ok, line = price_line(fetch(asset, days=60))
+            df = fetch(asset, days=60)
+            ok, line = price_line(df)
+            if df is not None and not df.empty:
+                last_close = float(df["close"].iloc[-1])
         except Exception as e:  # noqa: BLE001 - harga gagal: alert tetap tanpa baris harga
             log.info("Harga untuk alert sentimen gagal: %s", type(e).__name__)
             ok, line = False, None
-        scored.append((c.score + (1 if ok else 0), c, line))
+        scored.append((c.score + (1 if ok else 0), c, line, last_close))
     scored.sort(key=lambda x: -x[0])
     out = []
-    for _, c, line in scored[:room]:
+    for _, c, line, last_close in scored[:room]:
+        ai_note = None
+        if explain is not None:
+            try:
+                ai_note = explain(by_key[c.key], c)
+            except Exception as e:  # noqa: BLE001
+                log.info("Penjelasan AI alert sentimen gagal: %s", type(e).__name__)
         text = format_alert(by_key[c.key], c, line)
+        if ai_note:
+            text = text + f"\n💡 <i>Catatan tim AI: {esc(ai_note)}</i>"
         if dry_run:
             print(text)
             out.append(text)
@@ -175,7 +188,121 @@ def run(now: datetime, items, by_key: dict, *, get, set_, send, fetch, dry_run: 
             continue
         st["n"] += 1
         st["last"][f"{c.key[0]}|{c.key[1]}"] = now.isoformat()
+        if record is not None:
+            try:
+                record(market=c.key[0], symbol=c.key[1], direction="naik", score=c.score,
+                       price_at_alert=last_close, alerted_at=now)
+            except Exception as e:  # noqa: BLE001
+                log.info("Simpan riwayat alert sentimen gagal: %s", type(e).__name__)
         out.append(text)
     if out and not dry_run:
         set_(STATE_KEY, st)
+    return out
+
+
+# ---------- Alert sentimen turun (Backlog #8, khusus aset pantauan/posisi/rekomendasi/tesis) ----------
+
+def candidates_down(items, by_key: dict, tracked_keys: set[tuple[str, str]],
+                    now: datetime | None = None) -> list[Candidate]:
+    """Cerminan candidates() berarah negatif, dibatasi hanya pada aset di `tracked_keys`."""
+    if not tracked_keys:
+        return []
+    per: dict[tuple[str, str], dict[str, tuple[float, int, object]]] = {}
+    for it in items:
+        if it.direction not in ("positif", "negatif"):
+            continue
+        if now is not None and (_when(it) is None or now - _when(it) > WINDOW):
+            continue
+        w = _weight(it)
+        if w <= 0:
+            continue
+        sign = 1 if it.direction == "negatif" else -1
+        for key in it.assets:
+            k = tuple(key)
+            if k not in tracked_keys or k not in by_key:
+                continue
+            story = f"{it.story_id or it.hash}|{sign}"
+            cur = per.setdefault(k, {}).get(story)
+            if cur is None or w > cur[0]:
+                per[k][story] = (w, sign, it)
+    out = []
+    for key, stories in per.items():
+        neg = sorted((v for v in stories.values() if v[1] > 0), key=lambda v: -v[0])
+        pos = [v for v in stories.values() if v[1] < 0]
+        rumor = min(RUMOR_CAP, sum(w for w, _, i in neg if i.kind == "rumor"))
+        solid = sum(w for w, _, i in neg if i.kind != "rumor")
+        score = solid + rumor - sum(w for w, _, i in pos if i.kind != "rumor")
+        if solid > 0 and score >= MIN_SCORE:
+            out.append(Candidate(key, score, [i for _, _, i in neg], len(pos)))
+    return sorted(out, key=lambda c: -c.score)
+
+
+def format_alert_down(asset, cand: Candidate, price: str | None) -> str:
+    lines = [f"📉 <b>Sentimen turun: {esc(asset.symbol)}</b> · {MARKET_NAME[asset.market]}"
+             + (f" · {esc(asset.name)}" if asset.name else ""), "Kabar negatif 48 jam terakhir:"]
+    for it in cand.reasons[:REASONS_MAX]:
+        line = fmt_intel_line(it)
+        if it.summary and it.summary.strip() != it.title.strip():
+            line += f": {esc(it.summary)}"
+        lines.append(line)
+    if price:
+        lines.append(f"• {price}")
+    if cand.negatives:
+        lines.append(f"ℹ️ Ada juga {cand.negatives} kabar positif dalam 48 jam terakhir.")
+    lines.append(f"<i>Aset ini ada di posisi/rekomendasi/pantauanmu. Tinjau ulang: /cek {esc(asset.symbol)}</i>")
+    return "\n".join(lines)
+
+
+def run_down(now: datetime, items, by_key: dict, tracked_keys: set[tuple[str, str]], *,
+             get, set_, send, fetch, dry_run: bool = False, failures: list[str] | None = None,
+             record=None) -> list[str]:
+    """Kirim alert sentimen turun untuk aset yang dipegang/dipantau; jam tenang dilewati hanya bila skor < 5."""
+    local = now.astimezone(WIB)
+    quiet = local.hour >= QUIET_FROM or local.hour < QUIET_TO
+    today = local.date().isoformat()
+    st = _state(get(STATE_DOWN_KEY), today, now)
+    room = min(MAX_PER_RUN, MAX_PER_DAY - st["n"])
+    if room <= 0:
+        return []
+    cands = [c for c in candidates_down(items, by_key, tracked_keys, now=now)
+             if f"{c.key[0]}|{c.key[1]}" not in st["last"] and (not quiet or c.score >= 5.0)]
+    out = []
+    for c in cands[:room]:
+        asset = by_key[c.key]
+        line, last_close = None, None
+        try:
+            df = fetch(asset, days=60)
+            _, line = price_line(df)
+            if df is not None and not df.empty:
+                last_close = float(df["close"].iloc[-1])
+        except Exception as e:  # noqa: BLE001
+            log.info("Harga untuk alert sentimen turun gagal: %s", type(e).__name__)
+        text = format_alert_down(asset, c, line)
+        if dry_run:
+            print(text)
+            out.append(text)
+            continue
+        try:
+            from hedge.notify.telegram import action_buttons
+
+            try:
+                send(text, reply_markup=action_buttons(c.key[0], c.key[1]))
+            except TypeError:
+                send(text)
+        except Exception as e:  # noqa: BLE001
+            log.warning("Kirim alert sentimen turun gagal: %s", type(e).__name__)
+            if failures is not None:
+                failures.append(f"Kirim alert sentimen turun: {type(e).__name__}")
+            continue
+        st["n"] += 1
+        st["last"][f"{c.key[0]}|{c.key[1]}"] = now.isoformat()
+        if record is not None:
+            try:
+                record(market=c.key[0], symbol=c.key[1], direction="turun", score=c.score,
+                       price_at_alert=last_close, alerted_at=now)
+            except Exception as e:  # noqa: BLE001
+                log.info("Simpan riwayat alert sentimen turun gagal: %s", type(e).__name__)
+        out.append(text)
+    if out and not dry_run:
+        set_(STATE_DOWN_KEY, st)
     return out

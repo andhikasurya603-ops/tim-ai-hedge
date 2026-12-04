@@ -48,6 +48,32 @@ def watchlist_keys() -> set[tuple[str, str]]:
     return out
 
 
+# ---------- riwayat alert sentimen (Backlog #8/#9) ----------
+
+def record_sentiment_alert(*, market: str, symbol: str, direction: str, score: float,
+                           price_at_alert: float | None, alerted_at: datetime) -> None:
+    client().table("sentiment_alert_history").insert({
+        "market": market, "symbol": symbol, "direction": direction, "score": score,
+        "price_at_alert": price_at_alert, "alerted_at": alerted_at.isoformat(),
+    }).execute()
+
+
+def unevaluated_sentiment_alerts(before: datetime) -> list[dict]:
+    return (client().table("sentiment_alert_history").select("*")
+            .eq("evaluated", False).lte("alerted_at", before.isoformat())
+            .order("alerted_at").limit(200).execute().data)
+
+
+def update_sentiment_alert_eval(alert_id: str, patch: dict) -> None:
+    client().table("sentiment_alert_history").update(patch).eq("id", alert_id).execute()
+
+
+def recent_evaluated_sentiment_alerts(since: datetime) -> list[dict]:
+    return (client().table("sentiment_alert_history").select("*")
+            .eq("evaluated", True).gte("alerted_at", since.isoformat())
+            .order("alerted_at", desc=True).limit(500).execute().data)
+
+
 # ---------- assets ----------
 
 def save_assets(assets: list[Asset]) -> None:

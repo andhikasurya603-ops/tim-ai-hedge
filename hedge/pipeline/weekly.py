@@ -15,7 +15,7 @@ import logging
 from datetime import date, datetime, timedelta, timezone
 
 from hedge import runlog
-from hedge.audit import attribution, auditor, discipline, reputation
+from hedge.audit import attribution, auditor, discipline, reputation, sentiment_accuracy
 from hedge.audit.auditor import AuditResult
 from hedge.backtest.report import LIMITATION
 from hedge.notify import telegram
@@ -89,7 +89,8 @@ def format_discipline(d: discipline.Discipline | None) -> list[str]:
     return lines
 
 
-def format_rest(d, audit: AuditResult, rep: dict | None, failures: list[str], *, dry_run: bool) -> str:
+def format_rest(d, audit: AuditResult, rep: dict | None, failures: list[str], *, dry_run: bool,
+                sent_rep: sentiment_accuracy.SentimentReport | None = None) -> str:
     lines = format_discipline(d) + ["", "<b>Auditor</b>"]
     lines += [f"• {esc(f)}" for f in audit.findings] or ["• Tidak ada temuan."]
     if audit.proposals:
@@ -100,6 +101,7 @@ def format_rest(d, audit: AuditResult, rep: dict | None, failures: list[str], *,
         lines.append("Mode kering: reputasi tidak diperbarui.")
     elif rep is not None:
         lines.append(f"{rep.get('hit', 0)} terbukti, {rep.get('miss', 0)} meleset.")
+    lines += sentiment_accuracy.format_report(sent_rep)
     if failures:
         lines += ["", "⚠️ Bagian yang gagal: " + "; ".join(failures)]
     lines += ["", LIMITATION]
@@ -144,8 +146,10 @@ def run_weekly(now: datetime, *, dry_run: bool = False) -> str:
                   failures)
     rep = None if dry_run else _safe(lambda: reputation.update_reputation(since, now=now), None, "Reputasi sumber",
                                      failures)
+    sent_rep = _safe(lambda: sentiment_accuracy.evaluate(now, dry_run=dry_run), None, "Akurasi alert sentimen",
+                     failures) if hasattr(db, "recent_evaluated_sentiment_alerts") else None
     head = format_stats(perf, agents, now)
-    rest = format_rest(disc, audit, rep, failures, dry_run=dry_run)
+    rest = format_rest(disc, audit, rep, failures, dry_run=dry_run, sent_rep=sent_rep)
     if dry_run:
         return head + ("\n\n[kurva PNG]\n\n" if png else "\n\n") + rest
     telegram.send(head)

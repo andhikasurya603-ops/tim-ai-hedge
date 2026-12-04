@@ -295,12 +295,25 @@ def _run_intel(now: datetime, *, dry_run: bool) -> IntelRunResult:
                         touched.setdefault(key, []).append(it)
         _safe(lambda: _thesis_work(touched, now), None, "Tesis", f)
 
-    # 8. alert "sentimen naik" otomatis (maks 5/hari, rumor tidak pernah cukup sendirian)
+    # 8. alert "sentimen naik" & "sentimen turun" otomatis (rumor tidak pernah cukup sendirian)
     pool = list({i.hash: i for i in list(recent) + list(new)}.values())
+    rec_fn = getattr(db, "record_sentiment_alert", None)
     sent_up = _safe(lambda: sentiment_alert.run(now, pool, by_key, get=db.get_setting, set_=db.set_setting,
                                                 send=telegram.send, fetch=prices.fetch_daily, dry_run=dry_run,
-                                                failures=f), [], "Alert sentimen", f)
-    res.sentiment_alerts = len(sent_up or [])
+                                                failures=f, record=rec_fn), [], "Alert sentimen", f)
+    emergency_keys: set[tuple[str, str]] = set()
+    for _, keys, _, _ in pending:
+        for k in keys:
+            parts = k.split("|", 2)
+            if len(parts) == 3:
+                emergency_keys.add((parts[1], parts[2]))
+    tracked_down = (open_keys | held | thesis_keys) - emergency_keys
+    pool_down = [it for it in pool if not any(f"{it.story_id}|{m}|{s}" in alerted_keys for m, s in it.assets)]
+    sent_down = _safe(lambda: sentiment_alert.run_down(now, pool_down, by_key, tracked_down, get=db.get_setting,
+                                                       set_=db.set_setting, send=telegram.send,
+                                                       fetch=prices.fetch_daily, dry_run=dry_run,
+                                                       failures=f, record=rec_fn), [], "Alert sentimen turun", f)
+    res.sentiment_alerts = len(sent_up or []) + len(sent_down or [])
 
     if dry_run:
         for m in messages:
