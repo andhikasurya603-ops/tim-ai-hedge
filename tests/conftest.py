@@ -6,6 +6,14 @@ from hedge import rules
 
 
 @pytest.fixture(autouse=True)
+def _no_indodax_network(monkeypatch):
+    """Tes tidak memanggil Indodax sungguhan: daftar pasangan IDR kosong kecuali tes menggantinya."""
+    from hedge.data import prices
+
+    monkeypatch.setattr(prices, "_indodax_bases", lambda: frozenset(), raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _default_rules(monkeypatch):
     """Tes tidak membaca tabel `rules`: versi terbaru = versi 1 (default config.py), kecuali tes menggantinya."""
     monkeypatch.setattr(rules, "_fetch", lambda version: None)

@@ -99,14 +99,14 @@ def test_crypto_stale_tokocrypto_falls_back_to_global(monkeypatch):
     assert df["close"].iloc[-1] == pytest.approx(48000.0)
 
 
-def test_crypto_days_capped_365(monkeypatch):
+def test_crypto_days_capped_800(monkeypatch):
     seen = []
     monkeypatch.setattr(prices, "_toko_idr_bases", lambda: set())
     monkeypatch.setattr(prices, "_global_ohlcv", lambda base, tf, n: (seen.append(n), make_df([3.0] * 70))[1])
     monkeypatch.setattr(prices, "_usd_idr_series", lambda days: pd.Series(dtype=float))
     monkeypatch.setattr(prices, "_usd_idr_last", lambda: 16000.0)
-    prices.fetch_daily(coin("ETH"), days=800)
-    assert seen == [365]
+    prices.fetch_daily(coin("ETH"), days=2000)
+    assert seen == [800]  # backtest butuh ≥ 365 candle; batas 365 membuat koin tepat di batas gugur
 
 
 def test_fetch_hourly_short_returns_none(monkeypatch):

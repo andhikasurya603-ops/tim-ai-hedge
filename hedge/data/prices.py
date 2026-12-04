@@ -1,9 +1,11 @@
 """Adapter data harga OHLCV.
 
 Saham IDX/US: Yahoo Finance (yfinance). Crypto selalu dalam IDR:
-  1. Tokocrypto pasangan /IDR kalau ada dan datanya segar.
-  2. Kalau tidak, pasangan /USDT dari exchange global lewat ccxt (Gate → KuCoin → OKX),
+  1. Indodax pasangan /IDR kalau ada, segar, dan cukup likuid (hanya sumber harga, bukan tempat beli).
+  2. Tokocrypto pasangan /IDR kalau ada dan datanya segar.
+  3. Kalau tidak, pasangan /USDT dari exchange global (Binance market data → Gate → KuCoin → OKX lewat ccxt),
      dikali kurs USD/IDR (yfinance IDR=X).
+Indodax dan Binance dicoba langsung dulu, lalu lewat relai Supabase kalau IP runner GitHub diblokir.
 Kegagalan tidak pernah raise: kembalikan None dan catat warning.
 """
 from __future__ import annotations
@@ -16,6 +18,7 @@ from functools import lru_cache
 import httpx
 import pandas as pd
 
+from hedge.data import relay
 from hedge.models import Asset
 
 log = logging.getLogger(__name__)
@@ -24,17 +27,22 @@ COLS = ["open", "high", "low", "close", "volume"]
 MIN_ROWS = 60
 MIN_HOURLY_ROWS = 24
 STOCK_MAX_DAYS = 800
-CRYPTO_MAX_DAYS = 365
+CRYPTO_MAX_DAYS = 800  # backtest butuh ≥ 365 candle; batas 365 membuat koin tepat di batas gugur
 STALE_AFTER = timedelta(days=3)
 GLOBAL_EXCHANGES = ("gate", "kucoin", "okx")
 TOKO_KLINES = "https://cloudme-toko.2meta.app/api/v1/klines"
+INDODAX_PAIRS = "https://indodax.com/api/pairs"
+INDODAX_HISTORY = "https://indodax.com/tradingview/history_v2"
+INDODAX_MIN_TURNOVER_IDR = 100_000_000  # median nilai transaksi harian; di bawah ini harga Indodax kurang wakil
+BINANCE_API = "https://data-api.binance.vision/api/v3"
 YF_BATCH = 200
 
 _last_source: dict[tuple[str, str], str] = {}
 
 SRC_YAHOO = "Yahoo Finance (delay ±15 mnt)"
 SRC_TOKO = "Tokocrypto"
-SRC_GLOBAL = "Harga global (Gate/KuCoin/OKX) × kurs USD/IDR"
+SRC_INDODAX = "Indodax (IDR)"
+SRC_GLOBAL = "Harga global (Binance/Gate/KuCoin/OKX) × kurs USD/IDR"
 
 
 def yf_ticker(asset: Asset) -> str:
@@ -114,6 +122,77 @@ def _toko_ohlcv(base: str, timeframe: str, n: int) -> pd.DataFrame | None:
     return df
 
 
+def _now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def _load_indodax_bases() -> frozenset[str]:
+    pairs = relay.get_json(INDODAX_PAIRS, timeout=20)
+    return frozenset(str(p["traded_currency"]).upper() for p in pairs
+                     if p.get("base_currency") == "idr" and not p.get("is_market_suspended"))
+
+
+@lru_cache(maxsize=1)
+def _indodax_bases() -> frozenset[str]:
+    try:
+        return _load_indodax_bases()
+    except Exception as e:  # noqa: BLE001
+        log.warning("Daftar pasangan Indodax gagal: %s", type(e).__name__)
+        return frozenset()
+
+
+def _indodax_ohlcv(base: str, timeframe: str, n: int) -> pd.DataFrame | None:
+    """Candle Indodax /IDR. None kalau kosong, basi, atau pasarnya terlalu tipis."""
+    step = 86_400 if timeframe == "1d" else 3_600
+    now = _now_ms() // 1000
+    rows = relay.get_json(INDODAX_HISTORY, {"symbol": f"{base}IDR", "tf": "1D" if timeframe == "1d" else "60",
+                                            "from": now - (n + 2) * step, "to": now}, timeout=20)
+    if not isinstance(rows, list) or not rows:
+        return None
+    df = _from_ms_rows([[int(r["Time"]) * 1000, r["Open"], r["High"], r["Low"], r["Close"], r["Volume"]]
+                        for r in rows])
+    df = df[~df.index.duplicated(keep="last")].tail(n)
+    if datetime.now(timezone.utc) - df.index[-1].to_pydatetime().replace(tzinfo=timezone.utc) > STALE_AFTER:
+        return None
+    per_day = 1 if timeframe == "1d" else 24
+    if float((df["close"] * df["volume"]).median()) * per_day < INDODAX_MIN_TURNOVER_IDR:
+        return None
+    return df
+
+
+@lru_cache(maxsize=1)
+def _binance_symbols() -> frozenset[str]:
+    try:
+        rows = relay.get_json(f"{BINANCE_API}/ticker/price", timeout=30)
+        return frozenset(r["symbol"] for r in rows if str(r.get("symbol", "")).endswith("USDT"))
+    except Exception as e:  # noqa: BLE001
+        log.warning("Daftar pasangan Binance gagal: %s", type(e).__name__)
+        return frozenset()
+
+
+def _binance_ohlcv(base: str, timeframe: str, n: int) -> pd.DataFrame | None:
+    symbol = f"{base}USDT"
+    if symbol not in _binance_symbols():
+        return None
+    ms = 86_400_000 if timeframe == "1d" else 3_600_000
+    end = _now_ms()
+    since = end - n * ms
+    rows: list = []
+    while since < end:
+        batch = relay.get_json(f"{BINANCE_API}/klines", {"symbol": symbol, "interval": timeframe,
+                                                         "startTime": since, "limit": 1000}, timeout=30)
+        if not batch:
+            break
+        rows.extend(batch)
+        if len(batch) < 1000:
+            break
+        since = int(batch[-1][0]) + ms
+    if not rows:
+        return None
+    df = _from_ms_rows([[int(r[0]), *r[1:6]] for r in rows])
+    return df[~df.index.duplicated(keep="last")].tail(n)
+
+
 @lru_cache(maxsize=8)
 def _exchange(eid: str):
     """Instance ccxt dengan pasar sudah dimuat (sekali per proses). None kalau tidak bisa diakses."""
@@ -129,6 +208,12 @@ def _exchange(eid: str):
 
 
 def _global_ohlcv(base: str, timeframe: str, n: int) -> pd.DataFrame | None:
+    try:
+        df = _binance_ohlcv(base, timeframe, n)
+        if df is not None and not df.empty:
+            return df
+    except Exception as e:  # noqa: BLE001 - Binance gagal/diblokir: lanjut ke exchange lain
+        log.info("Binance: satu pasangan /USDT gagal: %s", type(e).__name__)
     ms = 86_400_000 if timeframe == "1d" else 3_600_000
     pair = f"{base}/USDT"
     for eid in GLOBAL_EXCHANGES:
@@ -226,6 +311,15 @@ def _to_idr(df: pd.DataFrame, days: int, daily: bool) -> pd.DataFrame:
 
 def _crypto(asset: Asset, timeframe: str, n: int) -> pd.DataFrame | None:
     base = asset.symbol.upper()
+    if base in _indodax_bases():
+        try:
+            df = _indodax_ohlcv(base, timeframe, n)
+        except Exception as e:  # noqa: BLE001 - Indodax gagal: lanjut ke sumber berikutnya
+            log.info("Satu koin Indodax gagal (%s), pakai sumber berikutnya", type(e).__name__)
+            df = None
+        if df is not None and not df.empty:
+            _last_source[asset.key] = SRC_INDODAX
+            return df
     if base in _toko_idr_bases():
         try:
             df = _toko_ohlcv(base, timeframe, n)
@@ -303,4 +397,7 @@ def price_source(asset: Asset) -> str:
         return SRC_YAHOO
     if asset.key in _last_source:
         return _last_source[asset.key]
-    return SRC_TOKO if asset.symbol.upper() in _toko_idr_bases() else SRC_GLOBAL
+    base = asset.symbol.upper()
+    if base in _indodax_bases():
+        return SRC_INDODAX
+    return SRC_TOKO if base in _toko_idr_bases() else SRC_GLOBAL

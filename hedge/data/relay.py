@@ -1,6 +1,6 @@
 """GET JSON langsung, lalu lewat relai Supabase (`idx-relay`) kalau IP runner GitHub diblokir.
 
-Dipakai untuk Tokocrypto (HTTP 451 dari IP AS). Daftar host harus sama dengan daftar putih di
+Dipakai untuk Tokocrypto (HTTP 451 dari IP AS), Indodax, dan Binance market data (Binance memblokir IP AS). Daftar host harus sama dengan daftar putih di
 `supabase/functions/idx-relay/index.ts`. Relai dibaca dari `IDX_RELAY_URLS` (dipisah koma) dan `IDX_RELAY_SECRET`.
 """
 from __future__ import annotations
@@ -14,7 +14,8 @@ import httpx
 log = logging.getLogger(__name__)
 
 RELAY_HOSTS = frozenset({"www.idx.co.id", "idx.co.id", "www.idx.id", "idx.id",
-                         "www.tokocrypto.com", "cloudme-toko.2meta.app"})
+                         "www.tokocrypto.com", "cloudme-toko.2meta.app",
+                         "indodax.com", "data-api.binance.vision"})
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
                     "Chrome/130 Safari/537.36", "Accept": "application/json, text/plain, */*"}
 
