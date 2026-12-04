@@ -72,7 +72,13 @@ Aturan proyek tetap berlaku: biaya Rp0, tanpa kartu. Sumber yang butuh kunci gra
 | RSS baru | 11 feed terpasang. Tempo Bisnis dan Blockworks tidak: feed berhenti diperbarui. |
 | DexScreener boost | Terpasang sebagai peringatan untuk micin dan listing baru. |
 | GeckoTerminal | Tidak dipasang. Rekomendasi crypto hanya untuk koin di Tokocrypto, FLOQ, Triv, atau Pintu; pool DEX yang belum listing di sana tidak bisa direkomendasikan. |
-| DefiLlama TVL dan fee per protokol | Belum. Kandidat berikutnya untuk agent Tokenomics. |
+| DefiLlama TVL dan fee per protokol | Terpasang di agent Tokenomics dan `/cek` (selalu diambil segar walau analisis AI dari cache). |
+| Derivatif per koin (Gate) | Terpasang di seksi Whale crypto: funding, open interest, likuidasi, rasio long:short. |
+| Google News RSS per kode aset | Terpasang untuk rapat pagi (maks 40 aset) dan `/cek`. |
+| Pemegang institusi saham US (Yahoo/yfinance) | Terpasang di seksi Whale saham US. |
+| Whitepaper dari beranda resmi | Terpasang: dicari kalau CoinGecko tidak punya link whitepaper. |
+| Laporan kepemilikan KSEI (PDF via `www.idx.id`) | Terpasang di job intel (maks 25 PDF per jalan) dan seksi Whale IDX. |
+| Arus ETF spot AS (Farside) untuk BTC/ETH/SOL | Terpasang di seksi Whale crypto. Exchange netflow on-chain tidak dipasang: semua penyedia berbayar atau butuh akun. |
 
 ## 5. Urutan yang disarankan (saat riset)
 
