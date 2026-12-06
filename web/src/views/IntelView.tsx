@@ -11,6 +11,7 @@ interface Props {
 export function IntelView({ data, onInspectSymbol, onPromoteRec }: Props) {
   const [marketFilter, setMarketFilter] = useState<"SEMUA" | Market>("SEMUA");
   const [sentFilter, setSentFilter] = useState<"semua" | "positif" | "netral" | "negatif">("semua");
+  const [scopeFilter, setScopeFilter] = useState<"semua" | "aset" | "makro">("semua");
 
   const checks = useMemo(
     () => data.check_history.filter((c) => (marketFilter === "SEMUA" ? true : c.market === marketFilter)),
@@ -34,8 +35,15 @@ export function IntelView({ data, onInspectSymbol, onPromoteRec }: Props) {
         .filter((i) => {
           const s = (i.sentiment ?? i.direction ?? "netral").toLowerCase();
           return sentFilter === "semua" ? true : s === sentFilter;
+        })
+        .filter((i) => {
+          if (scopeFilter === "semua") return true;
+          const hasAssets = Boolean((i.assets && i.assets.length > 0) || i.symbol);
+          const sc = i.ai_analysis?.scope;
+          if (scopeFilter === "aset") return sc === "aset_spesifik" || (sc == null && hasAssets);
+          return sc !== "aset_spesifik" && !hasAssets;
         }),
-    [data.intel_items, marketFilter, sentFilter],
+    [data.intel_items, marketFilter, sentFilter, scopeFilter],
   );
 
   const catalysts = useMemo(
@@ -58,6 +66,17 @@ export function IntelView({ data, onInspectSymbol, onPromoteRec }: Props) {
             {(["semua", "positif", "netral", "negatif"] as const).map((s) => (
               <button key={s} type="button" className="chip" aria-pressed={sentFilter === s} onClick={() => setSentFilter(s)}>
                 Sentimen: {s}
+              </button>
+            ))}
+          </div>
+          <div className="filter-row" role="group" aria-label="Filter cakupan dampak">
+            {([
+              { id: "semua", label: "Semua Cakupan" },
+              { id: "aset", label: "Khusus Koin/Saham" },
+              { id: "makro", label: "Makro / Pasar Luas" },
+            ] as const).map((c) => (
+              <button key={c.id} type="button" className="chip" aria-pressed={scopeFilter === c.id} onClick={() => setScopeFilter(c.id)}>
+                {c.label}
               </button>
             ))}
           </div>

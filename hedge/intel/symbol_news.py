@@ -31,9 +31,15 @@ WORD = {"IDX": "saham", "US": "stock", "CRYPTO": "crypto"}
 
 
 def query_url(asset: Asset) -> str:
+    from hedge.intel.normalize import MARKET_ALIASES
+
     term = asset.symbol
-    if asset.market == "CRYPTO" and asset.name:
-        term = asset.name
+    if asset.market == "CRYPTO":
+        aliases = MARKET_ALIASES.get("CRYPTO", {}).get(asset.symbol.upper())
+        if asset.name and asset.name.strip().upper() != asset.symbol.upper():
+            term = asset.name
+        elif aliases:
+            term = aliases[0].title()
     elif asset.market == "US" and len(asset.symbol) <= 2 and asset.name:
         term = asset.name  # ticker 1–2 huruf terlalu ambigu
     params = {"q": f'"{term}" {WORD[asset.market]} when:7d', **LOCALE[asset.market]}

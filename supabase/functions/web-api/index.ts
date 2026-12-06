@@ -667,11 +667,12 @@ function createSupabaseWebDb(url: string, key: string): WebDb {
     listPositions: (n) => selectRecent("positions", "opened_at", n),
     listEvents: (n) => selectRecent("events", "at", n),
     async listIntel(n) {
+      const fetchLimit = Math.min(Math.max(n * 3, n), 180);
       const { data, error } = await sb
         .from("intel_items")
         .select("*")
         .order("fetched_at", { ascending: false })
-        .limit(n);
+        .limit(fetchLimit);
       if (error) {
         if (error.message?.includes("does not exist") || error.code === "42P01") return [];
         throw new Error(`intel_items: ${error.message}`);
@@ -693,7 +694,7 @@ function createSupabaseWebDb(url: string, key: string): WebDb {
           }
         }
       }
-      return rows.map((r) => {
+      const enriched = rows.map((r) => {
         const assets = assetMap.get(String(r.id ?? "")) ?? [];
         const rawData = (r.data && typeof r.data === "object" ? r.data : null) as Record<string, unknown> | null;
         const ai = (rawData?.ai_analysis && typeof rawData.ai_analysis === "object" ? rawData.ai_analysis : null) as Record<string, unknown> | null;
@@ -708,6 +709,26 @@ function createSupabaseWebDb(url: string, key: string): WebDb {
           published_at: r.published_at ?? r.fetched_at,
         };
       });
+      // Kurangi banjir duplikat on-chain per simbol dan singkirkan berita umum non-pasar bila sudah ada berita relevan
+      const onchainCount = new Map<string, number>();
+      const relevant: typeof enriched = [];
+      const fallbackNonMarket: typeof enriched = [];
+      for (const item of enriched) {
+        const row = item as Record<string, unknown>;
+        if (row.kind === "onchain") {
+          const k = `${String(row.symbol ?? "")}|${String(row.title ?? "")}`;
+          const cnt = onchainCount.get(k) ?? 0;
+          if (cnt >= 2) continue;
+          onchainCount.set(k, cnt + 1);
+        }
+        const ai = row.ai_analysis as Record<string, unknown> | null;
+        if (ai?.scope === "tidak_berdampak") {
+          fallbackNonMarket.push(item);
+        } else {
+          relevant.push(item);
+        }
+      }
+      return [...relevant, ...fallbackNonMarket].slice(0, n);
     },
     listTheses: (n) => selectRecent("theses", "updated_at", n),
     listThesisHistory: (n) => selectRecent("thesis_history", "at", n),

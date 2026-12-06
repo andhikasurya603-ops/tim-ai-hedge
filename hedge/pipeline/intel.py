@@ -263,6 +263,21 @@ def _run_intel(now: datetime, *, dry_run: bool) -> IntelRunResult:
         items += _safe(lambda: official.sec_13f(MANAGERS_13F, since), [], "SEC 13F", f)
     items += _safe(lambda: official.exchange_announcements(since, now=now), [], "Pengumuman exchange", f)
     items += _safe(lambda: news.fetch_news(since, warnings=warnings), [], "Berita", f)
+    # Tarik berita per aset untuk aset yang sedang dipegang/dipantau agar berita koin/saham spesifik tidak tenggelam
+    focus_assets = [by_key[k] for k in sorted(watched) if k in by_key][:12]
+    if focus_assets:
+        from hedge.intel import symbol_news
+
+        def _fetch_focus() -> list[IntelItem]:
+            out: list[IntelItem] = []
+            for a in focus_assets:
+                try:
+                    out += symbol_news.fetch(a, since)
+                except Exception as e:  # noqa: BLE001
+                    log.debug("Berita fokus %s gagal: %s", a.symbol, type(e).__name__)
+            return out
+
+        items += _safe(_fetch_focus, [], "Berita per aset pantauan", f)
     for w in warnings:
         log.info("%s", w)
 
