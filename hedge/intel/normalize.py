@@ -153,10 +153,17 @@ def _when(i: IntelItem) -> datetime:
 
 
 def _seq_similar(a: str, b: str, ratio: float) -> bool:
-    from difflib import SequenceMatcher
+    try:
+        from rapidfuzz import fuzz
 
-    sm = SequenceMatcher(None, a, b, autojunk=False)
-    return sm.real_quick_ratio() >= ratio and sm.quick_ratio() >= ratio and sm.ratio() >= ratio
+        if fuzz.ratio(a, b) >= ratio * 100.0:
+            return True
+        return len(a) >= 12 and len(b) >= 12 and fuzz.token_sort_ratio(a, b) >= max(82.0, ratio * 100.0)
+    except ImportError:
+        from difflib import SequenceMatcher
+
+        sm = SequenceMatcher(None, a, b, autojunk=False)
+        return sm.real_quick_ratio() >= ratio and sm.quick_ratio() >= ratio and sm.ratio() >= ratio
 
 
 def _similar(ta: str, tb: str, wa: set[str] | None = None, wb: set[str] | None = None,

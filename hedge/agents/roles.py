@@ -408,6 +408,10 @@ def indicator_summary(asset: Asset, df: pd.DataFrame, *, benchmark: pd.DataFrame
         bc = benchmark["close"].dropna()
         if len(bc) > 20 and float(bc.iloc[-21]) > 0 and float(close.iloc[-21]) > 0:
             rel_idx = round(((c / float(close.iloc[-21]) - 1) - (float(bc.iloc[-1]) / float(bc.iloc[-21]) - 1)) * 100, 2)
+    from hedge.analysis.indicators import clenow_momentum, smc_signals, squeeze_on, supertrend_bull, volume_profile
+
+    vp = volume_profile(df, lookback=60, bins=30)
+    smc_s = smc_signals(df)
     return {
         "symbol": asset.symbol,
         "nama": asset.name,
@@ -428,6 +432,15 @@ def indicator_summary(asset: Asset, df: pd.DataFrame, *, benchmark: pd.DataFrame
             "dari_dasar_pct": round((c / lo52 - 1) * 100, 1) if lo52 > 0 else 0.0,
         },
         "relatif_indeks_20h_pct": rel_idx,
+        "squeeze_ttm": squeeze_on(df),
+        "supertrend_naik": supertrend_bull(df),
+        "di_atas_poc": bool(vp.get("poc") is not None and c >= float(vp["poc"])),
+        "clenow_momentum": round(clenow_momentum(close), 3),
+        "struktur_smc": {
+            "dekat_ob_bull": smc_s["near_bull_ob"],
+            "dekat_fvg_bull": smc_s["near_bull_fvg"],
+            "bos_bull": smc_s["bos_bull"],
+        },
     }
 
 

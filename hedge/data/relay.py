@@ -10,8 +10,24 @@ import os
 from typing import Any
 
 import httpx
+from tenacity import Retrying, retry_if_exception_type, stop_after_attempt, wait_exponential
 
 log = logging.getLogger(__name__)
+
+_TRANSIENT_HTTP = (httpx.TimeoutException, httpx.ConnectError, httpx.RemoteProtocolError)
+
+
+def _get_with_retry(client: httpx.Client, url: Any, *, headers: dict, params: dict | None = None,
+                    timeout: float = 30) -> httpx.Response:
+    for attempt in Retrying(
+        stop=stop_after_attempt(2),
+        wait=wait_exponential(multiplier=0.2, min=0.1, max=1.0),
+        retry=retry_if_exception_type(_TRANSIENT_HTTP),
+        reraise=True,
+    ):
+        with attempt:
+            return client.get(url, params=params, headers=headers, timeout=timeout)
+    raise RuntimeError("unreachable")  # pragma: no cover
 
 RELAY_HOSTS = frozenset({"www.idx.co.id", "idx.co.id", "www.idx.id", "idx.id",
                          "www.tokocrypto.com", "cloudme-toko.2meta.app",
@@ -48,7 +64,7 @@ def get_json(url: str, params: dict | None = None, *, client: httpx.Client | Non
     errors: list[str] = []
     try:
         try:
-            r = client.get(target, headers=UA, timeout=timeout)
+            r = _get_with_retry(client, target, headers=UA, timeout=timeout)
             data = _json(r)
             if data is not None:
                 return data
@@ -60,8 +76,8 @@ def get_json(url: str, params: dict | None = None, *, client: httpx.Client | Non
         for relay_url, secret in relays():
             host = httpx.URL(relay_url).host
             try:
-                data = _json(client.get(relay_url, params={"url": str(target)}, headers={"x-relay-secret": secret},
-                                        timeout=timeout + 10))
+                data = _json(_get_with_retry(client, relay_url, params={"url": str(target)},
+                                            headers={"x-relay-secret": secret}, timeout=timeout + 10))
                 if data is not None:
                     log.info("%s lewat relai", target.host)
                     return data
@@ -87,7 +103,7 @@ def get_bytes(url: str, *, magic: bytes, client: httpx.Client | None = None, tim
 
     try:
         try:
-            r = client.get(target, headers={"User-Agent": UA["User-Agent"]}, timeout=timeout)
+            r = _get_with_retry(client, target, headers={"User-Agent": UA["User-Agent"]}, timeout=timeout)
             data = ok(r)
             if data is not None:
                 return data
@@ -99,8 +115,8 @@ def get_bytes(url: str, *, magic: bytes, client: httpx.Client | None = None, tim
         for relay_url, secret in relays():
             host = httpx.URL(relay_url).host
             try:
-                data = ok(client.get(relay_url, params={"url": str(target)}, headers={"x-relay-secret": secret},
-                                     timeout=timeout + 10))
+                data = ok(_get_with_retry(client, relay_url, params={"url": str(target)},
+                                          headers={"x-relay-secret": secret}, timeout=timeout + 10))
                 if data is not None:
                     log.info("%s lewat relai", target.host)
                     return data

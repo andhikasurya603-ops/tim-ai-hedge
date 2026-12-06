@@ -46,6 +46,36 @@ class TrackRecord:
     first_day: date | None = None
     sim_return: float | None = None
     bench: dict[str, float] = field(default_factory=dict)  # pasar → return indeks pada periode yang sama
+    quant_metrics: dict[str, float] = field(default_factory=dict)
+
+
+def equity_risk_metrics(snaps: list[dict]) -> dict[str, float]:
+    """Sharpe, Sortino, Calmar, dan Tail Ratio dari kurva ekuitas harian (`empyrical-reloaded`)."""
+    pts = [float(s["sim_equity"]) for s in snaps if s.get("sim_equity") is not None]
+    if len(pts) < 5:
+        return {}
+    rets = pd.Series(pts).pct_change().dropna()
+    if len(rets) < 4 or float(rets.std()) <= 1e-12:
+        return {}
+    try:
+        import empyrical as emp
+
+        out: dict[str, float] = {}
+        for key, fn in (("sharpe", emp.sharpe_ratio), ("sortino", emp.sortino_ratio), ("calmar", emp.calmar_ratio)):
+            v = fn(rets)
+            if v is not None and not pd.isna(v) and abs(float(v)) < 1e6:
+                out[key] = round(float(v), 2)
+        try:
+            import quantstats as qs
+
+            tr = qs.stats.tail_ratio(rets)
+            if tr is not None and not pd.isna(tr) and abs(float(tr)) < 1e6:
+                out["tail_ratio"] = round(float(tr), 2)
+        except Exception:  # noqa: BLE001
+            pass
+        return out
+    except Exception:  # noqa: BLE001
+        return {}
 
 
 def stat(rs: list[float]) -> Stat | None:
@@ -137,7 +167,9 @@ def load(now: datetime | None = None, *, with_benchmark: bool = True) -> TrackRe
     recs = db.finished_recs(START)
     tr = build(recs, db.rec_events([r["id"] for r in recs]))
     if with_benchmark:
-        add_benchmark(tr, db.equity_since(START.date()))
+        snaps = db.equity_since(START.date())
+        add_benchmark(tr, snaps)
+        tr.quant_metrics = equity_risk_metrics(snaps)
     return tr
 
 
@@ -208,4 +240,11 @@ def format_record(tr: TrackRecord) -> list[str]:
                            for m, n in (("IDX", "IHSG"), ("US", "S&P 500"), ("CRYPTO", "BTC")) if m in tr.bench)
         lines.append(f"<b>⚖️ Pembanding</b> sejak {fmt_day(tr.first_day)} {tr.first_day.year}: portofolio simulasi "
                      f"{fmt_signed_pct(tr.sim_return * 100, 1)}" + (f" vs {bench}" if bench else ""))
+    if tr.quant_metrics:
+        qm = tr.quant_metrics
+        parts = [f"{lbl} {fmt_num(qm[k], 2)}"
+                 for k, lbl in (("sharpe", "Sharpe"), ("sortino", "Sortino"), ("calmar", "Calmar"), ("tail_ratio", "Tail"))
+                 if k in qm]
+        if parts:
+            lines.append("• Metrik risiko simulasi: " + " · ".join(parts))
     return lines

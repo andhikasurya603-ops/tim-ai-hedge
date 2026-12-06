@@ -41,10 +41,46 @@ class Row:
     ret20: float | None
     rel5: float
     rel20: float | None
+    rs_ratio: float | None = None
+    rs_mom: float | None = None
+    quadrant: str | None = None
 
     @property
     def score(self) -> float:
         return self.rel5 + (self.rel20 or 0.0)
+
+
+def _rrg_metrics(asset_s: pd.Series, bench_s: pd.Series) -> tuple[float | None, float | None, str | None]:
+    """JdK-style RS-Ratio & RS-Momentum + kuadran RRG (Leading/Improving/Weakening/Lagging)."""
+    joined = pd.concat([asset_s.rename("a"), bench_s.rename("b")], axis=1).dropna()
+    if len(joined) < 15:
+        return None, None, None
+    b = joined["b"].where(joined["b"] > 0)
+    rs = (joined["a"] / b).dropna()
+    if len(rs) < 15 or float(rs.std()) <= 1e-12:
+        return None, None, None
+    norm_rs = 100.0 + ((rs - rs.mean()) / rs.std()) * 5.0
+    rs_ratio = float(norm_rs.ewm(span=5, adjust=False).mean().iloc[-1])
+    mom_val = float(norm_rs.diff(5).iloc[-1]) if len(norm_rs) >= 6 else 0.0
+    try:
+        import numpy as np
+        import statsmodels.api as sm
+
+        y = norm_rs.tail(10).to_numpy(dtype=float)
+        x = sm.add_constant(np.arange(len(y), dtype=float))
+        slope = float(sm.OLS(y, x).fit().params[1])
+        rs_mom = 100.0 + slope * 2.5 + mom_val * 0.5
+    except Exception:  # noqa: BLE001
+        rs_mom = 100.0 + mom_val
+    if rs_ratio >= 100.0 and rs_mom >= 100.0:
+        quad = "Leading"
+    elif rs_ratio < 100.0 and rs_mom >= 100.0:
+        quad = "Improving"
+    elif rs_ratio >= 100.0 and rs_mom < 100.0:
+        quad = "Weakening"
+    else:
+        quad = "Lagging"
+    return round(rs_ratio, 2), round(rs_mom, 2), quad
 
 
 @dataclass
@@ -75,7 +111,9 @@ def rank(closes: dict[str, pd.Series], bench: str, names: dict[str, str]) -> lis
         r5, r20 = _ret(s, 5), _ret(s, 20)
         if r5 is None:
             continue
-        rows.append(Row(code, name, r5, r20, r5 - b5, (r20 - b20) if r20 is not None and b20 is not None else None))
+        rs_r, rs_m, quad = _rrg_metrics(s, closes[bench])
+        rows.append(Row(code, name, r5, r20, r5 - b5, (r20 - b20) if r20 is not None and b20 is not None else None,
+                        rs_ratio=rs_r, rs_mom=rs_m, quadrant=quad))
     return sorted(rows, key=lambda r: r.score, reverse=True)
 
 

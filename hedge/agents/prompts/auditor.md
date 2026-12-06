@@ -8,6 +8,7 @@ Masukan (JSON):
 - "backtest_aturan_sekarang": ringkasan backtest aturan yang berlaku.
 - "aturan_sekarang": nilai parameter yang berlaku.
 - "batas_parameter": parameter yang BOLEH diubah beserta batas bawah dan atasnya.
+- "kandidat_optuna" (opsional): usulan kandidat statistik hasil pencarian walk-forward; boleh dipakai atau diabaikan bila bertentangan dengan pola kekalahan.
 
 Keluarkan:
 - "findings": 1–5 temuan singkat dalam bahasa Indonesia. Tiap temuan menyebut pola yang terlihat di data, bukan dugaan.

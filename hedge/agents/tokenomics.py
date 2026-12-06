@@ -83,20 +83,25 @@ def _client() -> httpx.Client:
 
 
 def _pdf_text(data: bytes) -> str:
-    from pypdf import PdfReader
+    from hedge.intel.ksei import extract_pdf_bytes
 
-    reader = PdfReader(io.BytesIO(data))
-    parts = []
-    for page in reader.pages[:WP_MAX_PAGES]:
-        parts.append(page.extract_text() or "")
-        if sum(map(len, parts)) > 200_000:
-            break
-    return "\n".join(parts)
+    return extract_pdf_bytes(data, max_pages=WP_MAX_PAGES, max_chars=200_000)
 
 
 def _html_text(html: str) -> str:
     from selectolax.lexbor import LexborHTMLParser
 
+    cleaned = ""
+    try:
+        from readability import Document
+
+        summary_html = Document(html).summary()
+        if summary_html:
+            cleaned = LexborHTMLParser(summary_html).text(separator="\n").strip()
+    except Exception as e:  # noqa: BLE001
+        log.debug("readability gagal, pakai selectolax: %s", type(e).__name__)
+    if len(cleaned) >= 200:
+        return cleaned
     doc = LexborHTMLParser(html)
     for n in doc.css("script, style, nav, footer"):
         n.decompose()

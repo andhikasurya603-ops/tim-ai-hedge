@@ -44,6 +44,46 @@ def is_material(it) -> bool:
     return bool(MATERIAL_RE.search(it.title or ""))
 
 
+def _clean_html(raw: str) -> str:
+    if "<" not in raw:
+        return raw.strip()
+    from selectolax.lexbor import LexborHTMLParser
+
+    cleaned = ""
+    try:
+        from readability import Document
+
+        summary_html = Document(raw).summary()
+        if summary_html:
+            cleaned = LexborHTMLParser(summary_html).text(separator="\n").strip()
+    except Exception as e:  # noqa: BLE001
+        log.debug("readability gagal: %s", type(e).__name__)
+    txt = cleaned if len(cleaned) >= 200 else (LexborHTMLParser(raw).body.text(separator="\n") if LexborHTMLParser(raw).body else raw)
+    return re.sub(r"\n{3,}", "\n\n", txt).strip()
+
+
+def _sec_edgar_text(url: str, ua: str) -> str:
+    """Ekstrak ringkasan terstruktur filing SEC via `edgartools` bila accession number cocok, fallback kosong."""
+    m = re.search(r"/Archives/edgar/data/\d+/\d+/([^/]+)", url)
+    acc_m = re.search(r"(\d{10})-?(\d{2})-?(\d{6})", url)
+    if not (m or acc_m):
+        return ""
+    try:
+        from edgar import find, set_identity
+
+        set_identity(ua)
+        if acc_m:
+            acc = f"{acc_m.group(1)}-{acc_m.group(2)}-{acc_m.group(3)}"
+            filing = find(acc)
+            if filing is not None:
+                md = filing.markdown() if hasattr(filing, "markdown") else filing.text()
+                if md:
+                    return str(md).strip()
+    except Exception as e:  # noqa: BLE001
+        log.debug("edgartools filing parse gagal: %s", type(e).__name__)
+    return ""
+
+
 def _fetch_text(it) -> str:
     url = it.source_url or ""
     if it.source == "bei" and url.lower().endswith(".pdf"):
@@ -52,15 +92,14 @@ def _fetch_text(it) -> str:
         ua = os.environ.get("SEC_USER_AGENT", "").strip()
         if "@" not in ua:
             return ""
+        edgar_txt = _sec_edgar_text(url, ua)
+        if len(edgar_txt) >= 150:
+            return edgar_txt[:MAX_TEXT_CHARS]
         with httpx.Client(timeout=20, follow_redirects=True, headers={"User-Agent": ua}) as c:
             r = c.get(url)
             r.raise_for_status()
             raw = r.text
-        from selectolax.lexbor import LexborHTMLParser
-
-        txt = LexborHTMLParser(raw).body.text(separator="\n") if "<" in raw else raw
-        txt = re.sub(r"\n{3,}", "\n\n", txt).strip()
-        return txt[:MAX_TEXT_CHARS]
+        return _clean_html(raw)[:MAX_TEXT_CHARS]
     return ""
 
 

@@ -36,6 +36,76 @@ def market_regime(benchmark: pd.DataFrame | None) -> str:
     return "bull" if c >= e50 else "bear"
 
 
+def hmm_regime(benchmark: pd.DataFrame | None) -> str:
+    """Deteksi rezim 3-state ('bull_tenang', 'sideways_choppy', 'bear_volatil') via `hmmlearn` GaussianHMM."""
+    if benchmark is None or len(benchmark) < 90:
+        return "netral"
+    close = benchmark["close"].dropna()
+    if len(close) < 90:
+        return "netral"
+    rets = close.pct_change().dropna()
+    vol5 = rets.rolling(5).std().dropna()
+    joined = pd.concat([rets.rename("r"), vol5.rename("v")], axis=1).dropna()
+    if len(joined) < 60 or float(joined["r"].std()) <= 1e-12 or float(joined["v"].std()) <= 1e-12:
+        return "netral"
+    try:
+        import numpy as np
+        from hmmlearn.hmm import GaussianHMM
+
+        X = joined.to_numpy(dtype=float)
+        model = GaussianHMM(n_components=3, covariance_type="diag", n_iter=80, random_state=42)
+        model.fit(X)
+        states = model.predict(X)
+        cur_state = int(states[-1])
+        # Urutkan state berdasarkan skor (mean_return - 0.5 * mean_vol)
+        scores = {
+            s: float(X[states == s, 0].mean() - 0.5 * X[states == s, 1].mean())
+            for s in range(3)
+            if (states == s).any()
+        }
+        ordered = sorted(scores, key=scores.get)  # terburuk -> terbaik
+        if len(ordered) < 2:
+            return "netral"
+        if cur_state == ordered[-1]:
+            return "bull_tenang"
+        if cur_state == ordered[0]:
+            return "bear_volatil"
+        return "sideways_choppy"
+    except Exception:  # noqa: BLE001
+        return "netral"
+
+
+def market_breadth(frames: dict[tuple[str, str], pd.DataFrame], market: Market | None = None) -> dict[str, float]:
+    """Hitung % aset di atas EMA20, % di atas EMA50, dan % naik harian dari `frames` di memori (0 request API)."""
+    n_20 = above_20 = 0
+    n_50 = above_50 = 0
+    n_adv = adv = 0
+    for (m, _), df in frames.items():
+        if market and m != market:
+            continue
+        if df is None or df.empty:
+            continue
+        c = df["close"].dropna()
+        if len(c) >= 2:
+            n_adv += 1
+            if float(c.iloc[-1]) > float(c.iloc[-2]):
+                adv += 1
+        if len(c) >= 20:
+            n_20 += 1
+            if float(c.iloc[-1]) > float(ema(c, 20).iloc[-1]):
+                above_20 += 1
+        if len(c) >= 50:
+            n_50 += 1
+            if float(c.iloc[-1]) > float(ema(c, 50).iloc[-1]):
+                above_50 += 1
+    return {
+        "n": float(n_20),
+        "di_atas_ema20_pct": round(above_20 / n_20 * 100, 1) if n_20 else 0.0,
+        "di_atas_ema50_pct": round(above_50 / n_50 * 100, 1) if n_50 else 0.0,
+        "naik_harian_pct": round(adv / n_adv * 100, 1) if n_adv else 0.0,
+    }
+
+
 def _overext_multiplier(df: pd.DataFrame, close_val: float, e20: float) -> float:
     """Penalti aset yang sudah terlalu jauh di atas EMA20 (> 2,5 ATR) supaya tidak mengejar pucuk."""
     a = atr(df)

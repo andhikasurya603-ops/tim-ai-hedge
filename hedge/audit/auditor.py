@@ -128,6 +128,15 @@ def audit_week(now: datetime, *, current_result: BacktestResult | None = None) -
     opinions = db.opinions_for([r["id"] for r in closed])
     if current_result is None:
         current_result = _backtest(current)
+    opt_cand = None
+    if _FRAMES and current_result.n_trades > 0:
+        try:
+            from hedge.backtest.optimizer import suggest_best_proposal
+
+            opt_cand = suggest_best_proposal(current, current_result, markets=MARKETS, frames_memo=_FRAMES,
+                                             exclude_styles=EXCLUDED_STYLES, n_trials=10)
+        except Exception as e:  # noqa: BLE001
+            log.debug("Optuna optimizer gagal: %s", type(e).__name__)
     disc = discipline_report(since, now=now)
     payload = {
         "kekalahan": _losses(closed, events, opinions),
@@ -138,6 +147,7 @@ def audit_week(now: datetime, *, current_result: BacktestResult | None = None) -
         "aturan_sekarang": params,
         "batas_parameter": {k: [float(lo), float(hi)] for k, (lo, hi) in rules_mod.TUNABLE.items()
                             if k in BACKTESTABLE},
+        **({"kandidat_optuna": opt_cand} if opt_cand else {}),
     }
     try:
         with budget.job("evening"):

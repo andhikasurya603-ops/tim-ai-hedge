@@ -84,7 +84,13 @@ def fundamental_ok(metrics: dict | None) -> bool:
         max_per = 45.0 if (growth is not None and growth >= 0.25) else 30.0
         if not (0 < per <= max_per):
             return False
-    return any(x is not None for x in (roe, per, growth))
+    piotroski = _num(metrics.get("piotroski_f"))
+    if piotroski is not None and piotroski < 4:
+        return False
+    altman_z = _num(metrics.get("altman_z"))
+    if not is_fin and altman_z is not None and altman_z < 1.2:
+        return False
+    return any(x is not None for x in (roe, per, growth, piotroski))
 
 
 def classify(market: str, style: str, summary: dict, *, whale: dict | None = None,

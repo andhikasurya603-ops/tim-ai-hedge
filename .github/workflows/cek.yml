@@ -35,6 +35,7 @@ jobs:
       GROQ_MODEL: ${{ vars.GROQ_MODEL }}
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
       IDX_RELAY_URLS: ${{ secrets.IDX_RELAY_URLS }}
       IDX_RELAY_SECRET: ${{ secrets.IDX_RELAY_SECRET }}
       # Input lewat env (bukan disisipkan ke skrip) supaya aman dari injeksi.

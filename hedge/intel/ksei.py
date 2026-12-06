@@ -90,12 +90,40 @@ def pdf_url(url: str) -> str:
     return re.sub(r"^https?://(www\.)?idx\.co\.id/", "https://www.idx.id/", url)
 
 
-def _pdf_text(url: str) -> str:
+def extract_pdf_bytes(data: bytes, max_pages: int = MAX_PAGES, max_chars: int = 200_000) -> str:
+    """Ekstrak teks PDF dengan menjaga tata letak tabel (`pdfplumber`), fallback aman ke `pypdf`."""
+    try:
+        import pdfplumber
+
+        parts: list[str] = []
+        with pdfplumber.open(io.BytesIO(data)) as pdf:
+            for page in pdf.pages[:max_pages]:
+                txt = page.extract_text(layout=True) or ""
+                if not txt.strip():
+                    txt = page.extract_text() or ""
+                if txt:
+                    parts.append(txt)
+                if sum(map(len, parts)) > max_chars:
+                    break
+        out = "\n".join(parts).strip()
+        if out:
+            return out
+    except Exception as e:  # noqa: BLE001
+        log.debug("pdfplumber gagal, fallback pypdf: %s", type(e).__name__)
     from pypdf import PdfReader
 
-    data = relay.get_bytes(pdf_url(url), magic=b"%PDF-")
     reader = PdfReader(io.BytesIO(data))
-    return "\n".join(p.extract_text() or "" for p in reader.pages[:MAX_PAGES])
+    parts = []
+    for p in reader.pages[:max_pages]:
+        parts.append(p.extract_text() or "")
+        if sum(map(len, parts)) > max_chars:
+            break
+    return "\n".join(parts)
+
+
+def _pdf_text(url: str) -> str:
+    data = relay.get_bytes(pdf_url(url), magic=b"%PDF-")
+    return extract_pdf_bytes(data, max_pages=MAX_PAGES)
 
 
 def enrich(items: list) -> int:

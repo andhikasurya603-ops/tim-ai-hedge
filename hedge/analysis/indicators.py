@@ -1,6 +1,13 @@
-"""Indikator teknikal (Wilder untuk ATR dan RSI)."""
+"""Indikator teknikal (Wilder untuk ATR dan RSI) + SMC, squeeze, Volume Profile POC, & Clenow momentum."""
 from __future__ import annotations
 
+import contextlib
+import io
+import math
+from functools import lru_cache
+from typing import Any
+
+import numpy as np
 import pandas as pd
 
 
@@ -161,3 +168,181 @@ def rs_new_high(df: pd.DataFrame, benchmark: pd.DataFrame | None, lookback: int 
         return False
     win = rs.iloc[-lookback:]
     return float(win.iloc[-1]) >= float(win.max()) - 1e-12
+
+
+@lru_cache(maxsize=1)
+def _smc():
+    with contextlib.redirect_stdout(io.StringIO()):
+        from smartmoneyconcepts import smc
+
+    return smc
+
+
+def smc_signals(df: pd.DataFrame, swing_length: int = 8) -> dict[str, Any]:
+    """Order Block, Fair Value Gap, dan BOS/CHoCH terbaru lewat `smartmoneyconcepts` (aman untuk data pendek)."""
+    out: dict[str, Any] = {
+        "near_bull_ob": False,
+        "near_bull_fvg": False,
+        "bos_bull": False,
+        "ob_low": None,
+        "ob_high": None,
+    }
+    if len(df) < max(25, swing_length * 2 + 2):
+        return out
+    sub = df.tail(120)[["open", "high", "low", "close", "volume"]].copy()
+    sub.columns = ["open", "high", "low", "close", "volume"]
+    last_close = float(sub["close"].iloc[-1])
+    last_low = float(sub["low"].iloc[-1])
+    tol = max(last_close * 0.02, atr(sub) * 0.75)
+    try:
+        smc = _smc()
+        sw = smc.swing_highs_lows(sub, swing_length=swing_length)
+        fvg = smc.fvg(sub)
+        if isinstance(fvg, pd.DataFrame) and not fvg.empty and "FVG" in fvg.columns:
+            bull_fvg = fvg[(fvg["FVG"] == 1) & (fvg["MitigatedIndex"].isna() | (fvg["MitigatedIndex"] == 0))]
+            for _, r in bull_fvg.tail(5).iterrows():
+                bot, top = r.get("Bottom"), r.get("Top")
+                if pd.notna(bot) and pd.notna(top) and float(bot) - tol <= last_close <= float(top) + tol:
+                    out["near_bull_fvg"] = True
+                    break
+        ob = smc.ob(sub, sw)
+        if isinstance(ob, pd.DataFrame) and not ob.empty and "OB" in ob.columns:
+            bull_ob = ob[(ob["OB"] == 1) & (ob["MitigatedIndex"].isna() | (ob["MitigatedIndex"] == 0))]
+            if not bull_ob.empty:
+                r = bull_ob.iloc[-1]
+                bot, top = r.get("Bottom"), r.get("Top")
+                if pd.notna(bot) and pd.notna(top):
+                    out["ob_low"], out["ob_high"] = float(bot), float(top)
+                    if float(bot) - tol <= last_low <= float(top) + tol or float(bot) - tol <= last_close <= float(top) + tol:
+                        out["near_bull_ob"] = True
+        bc = smc.bos_choch(sub, sw)
+        if isinstance(bc, pd.DataFrame) and not bc.empty:
+            recent = bc.tail(5)
+            out["bos_bull"] = bool((recent.get("BOS") == 1).any() or (recent.get("CHOCH") == 1).any())
+    except Exception:  # noqa: BLE001 - data datar/sintetis bisa membuat pivot kosong
+        return out
+    return out
+
+
+def squeeze_on(df: pd.DataFrame) -> bool:
+    """Bollinger Bands di dalam Keltner Channel (TTM Squeeze) via `pandas_ta_classic`."""
+    if len(df) < 25:
+        return False
+    try:
+        import pandas_ta_classic as pta
+
+        sq = pta.squeeze(df["high"], df["low"], df["close"])
+        if sq is None or sq.empty:
+            return False
+        cols = [c for c in sq.columns if c.startswith("SQZ_ON")]
+        return bool(float(sq[cols[0]].iloc[-1]) == 1.0) if cols else False
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def supertrend_bull(df: pd.DataFrame, length: int = 10, multiplier: float = 3.0) -> bool:
+    """True bila arah Supertrend terakhir bullish (+1) via `pandas_ta_classic`."""
+    if len(df) < length + 5:
+        return False
+    try:
+        import pandas_ta_classic as pta
+
+        st = pta.supertrend(df["high"], df["low"], df["close"], length=length, multiplier=multiplier)
+        if st is None or st.empty:
+            return False
+        cols = [c for c in st.columns if c.startswith("SUPERTd_")]
+        return bool(float(st[cols[0]].iloc[-1]) > 0) if cols else False
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def obv_rising(df: pd.DataFrame, n: int = 10) -> bool:
+    """True bila On-Balance Volume bar terakhir > EMA(n) dari OBV."""
+    if len(df) < max(n + 5, 15):
+        return False
+    try:
+        import pandas_ta_classic as pta
+
+        obv = pta.obv(df["close"], df["volume"])
+        if obv is None or obv.dropna().empty:
+            return False
+        return float(obv.iloc[-1]) > float(ema(obv, n).iloc[-1])
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def volume_profile(df: pd.DataFrame, lookback: int = 60, bins: int = 30) -> dict[str, Any]:
+    """Volume Profile & Point of Control (POC) + High Volume Nodes (`scipy.signal.find_peaks`)."""
+    sub = df.tail(lookback)
+    if len(sub) < 10:
+        return {"poc": None, "val": None, "vah": None, "hvns": []}
+    lo, hi = float(sub["low"].min()), float(sub["high"].max())
+    if not (hi > lo):
+        return {"poc": float(sub["close"].iloc[-1]), "val": lo, "vah": hi, "hvns": []}
+    edges = np.linspace(lo, hi, bins + 1)
+    centers = (edges[:-1] + edges[1:]) / 2.0
+    lows = sub["low"].to_numpy(dtype=float)
+    highs = sub["high"].to_numpy(dtype=float)
+    vols = np.clip(sub["volume"].to_numpy(dtype=float), 0.0, None)
+    prof = np.zeros(bins, dtype=float)
+    for bl, bh, bv in zip(lows, highs, vols, strict=False):
+        if bv <= 0:
+            continue
+        if bh <= bl:
+            idx = int(np.clip(np.digitize(bl, edges) - 1, 0, bins - 1))
+            prof[idx] += bv
+            continue
+        ov = np.maximum(0.0, np.minimum(bh, edges[1:]) - np.maximum(bl, edges[:-1]))
+        s_ov = float(ov.sum())
+        if s_ov > 0:
+            prof += bv * (ov / s_ov)
+    total = float(prof.sum())
+    if total <= 0:
+        return {"poc": None, "val": None, "vah": None, "hvns": []}
+    poc_idx = int(np.argmax(prof))
+    # Value Area (70% volume di sekitar POC)
+    l_idx = r_idx = poc_idx
+    acc = float(prof[poc_idx])
+    while acc < 0.70 * total and (l_idx > 0 or r_idx < bins - 1):
+        left_v = prof[l_idx - 1] if l_idx > 0 else -1.0
+        right_v = prof[r_idx + 1] if r_idx < bins - 1 else -1.0
+        if right_v >= left_v:
+            r_idx += 1
+            acc += float(prof[r_idx])
+        else:
+            l_idx -= 1
+            acc += float(prof[l_idx])
+    hvns: list[float] = []
+    try:
+        from scipy.signal import find_peaks
+
+        prom = float(np.ptp(prof)) * 0.10
+        peaks, _ = find_peaks(prof, prominence=prom if prom > 0 else None)
+        hvns = [round(float(centers[p]), 6) for p in peaks]
+    except Exception:  # noqa: BLE001
+        pass
+    return {
+        "poc": float(centers[poc_idx]),
+        "val": float(edges[l_idx]),
+        "vah": float(edges[r_idx + 1]),
+        "hvns": hvns,
+    }
+
+
+def clenow_momentum(series: pd.Series, window: int = 60) -> float:
+    """Momentum eksponensial tahunan (slope × R² dari regresi log harga) via `scipy.stats.linregress`."""
+    s = series.dropna().tail(window)
+    if len(s) < 20 or (s <= 0).any():
+        return 0.0
+    try:
+        from scipy.stats import linregress
+
+        y = np.log(s.to_numpy(dtype=float))
+        x = np.arange(len(y), dtype=float)
+        res = linregress(x, y)
+        if math.isnan(res.slope) or math.isnan(res.rvalue):
+            return 0.0
+        ann = math.exp(float(res.slope) * 252.0) - 1.0
+        return float(ann * (float(res.rvalue) ** 2))
+    except Exception:  # noqa: BLE001
+        return 0.0
