@@ -124,13 +124,38 @@ def ownership_flow_note(it: IntelItem) -> str | None:
     return None
 
 
+def _attach_extra_assets(it: IntelItem, extra_symbols: list[str], universe: dict[str, dict[str, str]]) -> None:
+    """Validasi simbol tambahan dari AI terhadap universe agar AI tidak pernah mengarang simbol liar."""
+    if not extra_symbols:
+        return
+    have = set(it.assets)
+    order = ([it.source_market] if it.source_market in universe else []) + [
+        m for m in ("IDX", "US", "CRYPTO") if m != it.source_market and m in universe
+    ]
+    for raw in extra_symbols:
+        sym = raw.strip().upper().removesuffix(".JK")
+        if not sym:
+            continue
+        for m in order:
+            if sym in universe.get(m, {}):
+                if (m, sym) not in have:
+                    it.assets.append((m, sym))
+                    have.add((m, sym))
+                break
+
+
 def format_alert(it: IntelItem, symbols: list[str], summary: str, emergency: bool) -> str:
     icon = "🚨" if emergency else "🔎"
+    dir_icon = "🟢" if it.direction == "positif" else "🔴" if it.direction == "negatif" else "⚪"
     head = f"{icon} [{_label(it)}] <b>{esc(', '.join(symbols))}</b>" if symbols else f"{icon} [{_label(it)}]"
     parts = [head, esc(it.title)]
     note = ownership_flow_note(it)
+    ai_info = (it.data or {}).get("ai_analysis") if isinstance(it.data, dict) else None
     if note:
         parts.append(esc(note))
+    elif isinstance(ai_info, dict) and ai_info.get("reason"):
+        scope = f" ({ai_info['impact_label']})" if ai_info.get("impact_label") else ""
+        parts.append(f"{dir_icon} {esc(str(ai_info['reason']))}{esc(scope)}")
     elif summary and summary.strip() != it.title.strip():
         parts.append(esc(summary))
     parts.append(fmt_link(it.source, it.source_url))
@@ -253,14 +278,26 @@ def _run_intel(now: datetime, *, dry_run: bool) -> IntelRunResult:
     recent = _safe(lambda: db.recent_intel(48), [], "Intel 48 jam", f) if (fresh or not dry_run) else []
     changed = assign_stories(fresh, recent)
 
-    # 3. nilai kepentingan (AI hanya untuk item yang menyangkut aset) + kredibilitas rumor
-    relevant = [it for it in fresh if it.assets]
+    # 3. nilai kepentingan (AI baca aset terkait + berita pasar luas hingga 60 item/run) + kredibilitas rumor
+    non_onchain = [it for it in fresh if it.kind != "onchain"]
+    relevant = sorted(non_onchain, key=lambda it: (bool(it.assets), it.kind == "fakta_resmi"), reverse=True)[:60]
     assessed = {a.hash: a for a in _safe(lambda: importance.assess(relevant), [], "Penilaian AI", f)}
     for it in fresh:
         a = assessed.get(it.hash) or importance.keyword_assess(it)
         it.importance, it.direction = a.importance, a.direction
+        if getattr(a, "extra_assets", None):
+            _attach_extra_assets(it, a.extra_assets, universe)
         if a.summary_id and a.summary_id != it.title and not it.summary:
             it.summary = a.summary_id
+        if getattr(a, "reason", "") or getattr(a, "impact_label", "") or getattr(a, "scope", None):
+            data = dict(it.data or {})
+            data["ai_analysis"] = {
+                "direction": it.direction,
+                "reason": a.reason or a.summary_id,
+                "scope": a.scope or ("aset_spesifik" if it.assets else "tidak_berdampak"),
+                "impact_label": a.impact_label or ("Khusus " + ", ".join(s for _, s in it.assets[:3]) if it.assets else "Umum"),
+            }
+            it.data = data
     if any(it.kind == "rumor" for it in fresh):
         if not dry_run:
             _safe(lambda: db.seed_reputation(priors()), None, "Reputasi sumber", f)

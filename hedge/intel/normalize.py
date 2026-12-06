@@ -63,6 +63,38 @@ STOP_TOKENS = {
     "BI", "BUY", "SELL", "HOLD", "ATH", "NFT", "DEFI", "API", "Q1", "Q2", "Q3", "Q4", "YOY", "QOQ", "EPS", "PER",
     "PBV", "ROE", "AS", "RI", "NEW", "TOP", "WIB", "UTC", "EST", "PDF",
 }
+# Kata umum bahasa Inggris/Indonesia yang sering muncul di berita dan kebetulan sama dengan nama/ticker emiten.
+COMMON_NAME_WORDS = {
+    "news", "bill", "meta", "link", "near", "open", "play", "work", "time", "love", "mind", "save", "grow", "hope",
+    "core", "edge", "peak", "next", "more", "main", "base", "star", "high", "safe", "pure", "bold", "fair", "wise",
+    "just", "view", "wave", "spot", "path", "step", "blue", "free", "real", "true", "life", "best", "good", "fast",
+    "plus", "gold", "cash", "bank", "fun", "key", "win", "one", "hot", "sun", "rose", "cake", "sand", "mana", "mask",
+    "people", "meme", "ether", "cosmos", "tron", "stellar", "optimism", "polygon",
+}
+# Nama populer crypto & saham US (karena tabel assets crypto kadang hanya menyimpan kode simbol di kolom `name`).
+MARKET_ALIASES: dict[str, dict[str, tuple[str, ...]]] = {
+    "CRYPTO": {
+        "BTC": ("bitcoin",), "ETH": ("ethereum",), "SOL": ("solana",), "BNB": ("binance coin",),
+        "XRP": ("ripple",), "ADA": ("cardano",), "DOGE": ("dogecoin",), "AVAX": ("avalanche",),
+        "LINK": ("chainlink",), "DOT": ("polkadot",), "NEAR": ("near protocol",), "SUI": ("sui network",),
+        "TON": ("toncoin",), "ARB": ("arbitrum",), "OP": ("optimism",), "ATOM": ("cosmos",),
+        "MATIC": ("polygon",), "POL": ("polygon",), "APT": ("aptos",), "LTC": ("litecoin",),
+        "BCH": ("bitcoin cash",), "SHIB": ("shiba inu",), "PEPE": ("pepe coin",), "UNI": ("uniswap",),
+        "AAVE": ("aave",), "INJ": ("injective",), "TIA": ("celestia",), "SEI": ("sei network",),
+        "RENDER": ("render token",), "FET": ("fetch ai",), "TRX": ("tron",), "XLM": ("stellar",),
+    },
+    "US": {
+        "META": ("meta platforms",), "GOOGL": ("alphabet", "google"), "GOOG": ("alphabet", "google"),
+        "AMZN": ("amazon",), "AAPL": ("apple",), "MSFT": ("microsoft",), "NVDA": ("nvidia",), "TSLA": ("tesla",),
+    },
+}
+CRYPTO_HINT_RE = re.compile(r"\b(crypto|kripto|bitcoin|btc|ethereum|eth|token|coin|koin|blockchain|defi|web3|altcoin)\b", re.I)
+AMBIGUOUS_PLAIN_TOKENS = {
+    "NEWS", "BILL", "META", "LINK", "NEAR", "OPEN", "PLAY", "WORK", "TIME", "LOVE", "MIND", "SAVE", "GROW", "HOPE",
+    "CORE", "EDGE", "PEAK", "NEXT", "MORE", "MAIN", "BASE", "STAR", "HIGH", "SAFE", "PURE", "BOLD", "FAIR", "WISE",
+    "VIEW", "WAVE", "SPOT", "PATH", "STEP", "BLUE", "FREE", "REAL", "TRUE", "LIFE", "BEST", "GOOD", "FAST", "PLUS",
+    "GOLD", "CASH", "BANK", "PEPE", "MEME", "PEOPLE", "MASK", "SAND", "MANA", "CAKE", "ROSE",
+}
 NAME_SUFFIX = re.compile(
     r"\b(tbk|pt|persero|inc|incorporated|corp|corporation|co|company|ltd|limited|plc|holdings?|group|sa|nv|ag|"
     r"class [a-z]|common stock|ordinary shares|ads|adr)\b\.?", re.I)
@@ -79,12 +111,12 @@ def _norm_name(name: str) -> str:
 
 def _name_in(text_lower: str, name: str) -> bool:
     n = _norm_name(name)
-    if len(n) < 4 or n not in text_lower:
+    if len(n) < 4 or n in COMMON_NAME_WORDS or n not in text_lower:
         return False
     return re.search(rf"(?<![a-z0-9]){re.escape(n)}(?![a-z0-9])", text_lower) is not None
 
 
-def _match_market(text: str, symbols: dict[str, str]) -> list[str]:
+def _match_market(text: str, symbols: dict[str, str], market: str | None = None) -> list[str]:
     letters = [c for c in text if c.isalpha()]
     shouting = bool(letters) and sum(c.isupper() for c in letters) / len(letters) > 0.6
     dollar = {m.group(2) for m in TOKEN.finditer(text) if m.group(1)}
@@ -92,16 +124,21 @@ def _match_market(text: str, symbols: dict[str, str]) -> list[str]:
     plain = set() if shouting else {m.group(2) for m in TOKEN.finditer(text) if not m.group(1)}
     low = re.sub(r"[^a-z0-9 ]+", " ", text.lower())
     low = re.sub(r"\s+", " ", low)
+    aliases = MARKET_ALIASES.get(market or "", {})
     out: list[str] = []
     for sym, name in symbols.items():
         s = sym.upper()
         named = bool(name) and _name_in(low, name)
-        if s in dollar:
+        if not named and s in aliases:
+            named = any(re.search(rf"(?<![a-z0-9]){re.escape(a)}(?![a-z0-9])", low) is not None for a in aliases[s])
+        if not named and market == "US" and s == "META" and not CRYPTO_HINT_RE.search(text):
+            named = re.search(r"\bMeta\b", text) is not None
+        if s in dollar or s in paren:
             out.append(sym)
         elif s in STOP_TOKENS or len(s) <= 3:
-            if named:  # simbol pendek/umum: wajib ada nama lengkap (atau $SIMBOL di atas)
+            if named:  # simbol pendek/umum: wajib ada nama lengkap (atau $SIMBOL / (SIMBOL) di atas)
                 out.append(sym)
-        elif s in paren or s in plain:
+        elif s in plain and s not in AMBIGUOUS_PLAIN_TOKENS:
             out.append(sym)
         elif named:
             out.append(sym)
@@ -112,18 +149,24 @@ def match_symbols(item: IntelItem, universe_by_market: dict[str, dict[str, str]]
     """Cocokkan item ke aset (market, symbol). Pasar sumber didahulukan; pasar lain hanya kalau tidak ada yang cocok.
 
     Simbol harus token utuh huruf besar atau `$SIMBOL`, atau nama lengkapnya muncul.
-    Simbol ≤ 3 huruf wajib disertai nama atau `$SIMBOL`.
+    Simbol ≤ 3 huruf atau kata umum wajib disertai nama atau `$SIMBOL`.
     """
     text = f"{item.title}\n{item.summary or ''}"
     first = [item.source_market] if item.source_market in universe_by_market else []
     rest = [m for m in MARKET_ORDER if m in universe_by_market and m not in first]
     if first:
-        found = [(first[0], s) for s in _match_market(text, universe_by_market[first[0]])]
+        found = [(first[0], s) for s in _match_market(text, universe_by_market[first[0]], first[0])]
         if found:
             return found
     out: list[tuple[str, str]] = []
     for m in rest:
-        out += [(m, s) for s in _match_market(text, universe_by_market[m])]
+        if m == "CRYPTO" and item.source_market in ("IDX", "US") and not CRYPTO_HINT_RE.search(text):
+            # Hindari artikel saham IDX/US menyasar ke nama koin crypto kecuali ada konteks crypto
+            cand = _match_market(text, universe_by_market[m], m)
+            cand = [s for s in cand if s.upper() in ("BTC", "ETH", "SOL") or f"${s.upper()}" in text or f"({s.upper()})" in text]
+            out += [(m, s) for s in cand]
+        else:
+            out += [(m, s) for s in _match_market(text, universe_by_market[m], m)]
     return out
 
 

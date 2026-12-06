@@ -101,3 +101,37 @@ def test_intel_brief_includes_data():
     it = _form4("S", 50_000, 200.0)
     it.importance = "tinggi"
     assert intel_brief([it])[0]["data"]["transactions"][0]["value"] == 10_000_000.0
+
+
+def test_keyword_assess_captures_indonesian_and_crypto_sentiment():
+    pos = importance.keyword_assess(
+        IntelItem(kind="berita", source="gnews", source_market="CRYPTO", source_url="https://ex.com/1",
+                  title="Saylor beri sinyal pembelian bitcoin lagi", assets=[("CRYPTO", "BTC")])
+    )
+    assert pos.direction == "positif" and pos.scope == "aset_spesifik" and "BTC" in pos.impact_label
+
+    neg = importance.keyword_assess(
+        IntelItem(kind="berita", source="gnews", source_market="CRYPTO", source_url="https://ex.com/2",
+                  title="Kiyosaki Jual Semua Bitcoin, Takut AI Bisa Retas Kripto")
+    )
+    assert neg.direction == "negatif" and neg.scope == "semua_crypto" and neg.reason
+
+
+def test_assess_preserves_reason_scope_and_extra_assets(monkeypatch):
+    def fake(system, user, schema, client=None):
+        return schema(items=[{
+            "idx": 0, "ringkasan": "Upgrade jaringan NEAR selesai.", "importance": "tinggi",
+            "direction": "positif", "alasan": "Skalabilitas meningkat dan menarik developer baru.",
+            "cakupan": "aset_spesifik", "dampak_teks": "Khusus NEAR", "aset_tambahan": ["NEAR"],
+        }])
+
+    monkeypatch.setattr(importance, "ask_json", fake)
+    res = importance.assess([
+        IntelItem(kind="berita", source="gnews", source_market="CRYPTO", source_url="https://ex.com/near",
+                  title="NEAR Protocol upgrade live")
+    ])
+    assert res[0].direction == "positif"
+    assert res[0].scope == "aset_spesifik"
+    assert res[0].impact_label == "Khusus NEAR"
+    assert res[0].extra_assets == ["NEAR"]
+    assert "Skalabilitas" in res[0].reason

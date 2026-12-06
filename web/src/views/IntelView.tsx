@@ -25,7 +25,12 @@ export function IntelView({ data, onInspectSymbol, onPromoteRec }: Props) {
   const intel = useMemo(
     () =>
       data.intel_items
-        .filter((i) => (marketFilter === "SEMUA" ? true : i.market === marketFilter))
+        .filter((i) => {
+          if (marketFilter === "SEMUA") return true;
+          const m = i.market ?? i.source_market;
+          if (m === marketFilter) return true;
+          return (i.assets ?? []).some((a) => a.market === marketFilter);
+        })
         .filter((i) => {
           const s = (i.sentiment ?? i.direction ?? "netral").toLowerCase();
           return sentFilter === "semua" ? true : s === sentFilter;
@@ -141,24 +146,68 @@ export function IntelView({ data, onInspectSymbol, onPromoteRec }: Props) {
               <div className="empty-state">Tidak ada berita atau laporan whale yang sesuai filter.</div>
             ) : (
               <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                {intel.map((item) => (
-                  <article key={item.id} style={{ padding: 12, borderRadius: 8, border: "1px solid var(--border)", backgroundColor: "var(--bg)" }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 4, flexWrap: "wrap" }}>
-                      <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                        {item.symbol && <span className="badge">{item.symbol}</span>}
-                        {item.market && <span className="badge">{item.market}</span>}
-                        {(item.sentiment ?? item.direction) && (
-                          <span className={`badge ${(item.sentiment ?? item.direction) === "positif" ? "badge-up" : (item.sentiment ?? item.direction) === "negatif" ? "badge-down" : ""}`}>
-                            {item.sentiment ?? item.direction}
+                {intel.map((item) => {
+                  const sent = (item.sentiment ?? item.direction ?? "netral").toLowerCase();
+                  const marketTag = item.market ?? item.source_market;
+                  const assetsList = item.assets?.length
+                    ? item.assets
+                    : item.symbol && marketTag && marketTag !== "GLOBAL"
+                    ? [{ market: marketTag as Market, symbol: item.symbol }]
+                    : [];
+                  const link = item.url ?? item.source_url;
+                  const reason = item.ai_analysis?.reason;
+                  const impactLabel = item.ai_analysis?.impact_label;
+                  const showSummary = item.summary && item.summary.trim() !== item.title.trim() && item.summary.trim() !== reason?.trim();
+                  return (
+                    <article key={item.id} style={{ padding: 12, borderRadius: 8, border: "1px solid var(--border)", backgroundColor: "var(--bg)" }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 6, flexWrap: "wrap" }}>
+                        <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                          <span className={`badge ${sent === "positif" ? "badge-up" : sent === "negatif" ? "badge-down" : ""}`}>
+                            {sent.toUpperCase()}
                           </span>
+                          {item.importance && item.importance !== "rendah" && (
+                            <span className={`badge ${item.importance === "tinggi" ? "badge-warn" : ""}`}>
+                              {item.importance}
+                            </span>
+                          )}
+                          {impactLabel && (
+                            <span className="badge badge-accent">{impactLabel}</span>
+                          )}
+                          {assetsList.slice(0, 4).map((a) => (
+                            <button
+                              key={`${a.market}:${a.symbol}`}
+                              type="button"
+                              className="btn"
+                              style={{ padding: "1px 7px", minHeight: 24, fontSize: 11.5 }}
+                              onClick={() => onInspectSymbol(a.symbol, a.market)}
+                            >
+                              {a.symbol} ({a.market})
+                            </button>
+                          ))}
+                          {!assetsList.length && marketTag && <span className="badge">{marketTag}</span>}
+                        </div>
+                        <span className="card-subtitle">{item.source_name ?? item.source ?? "Intel"} | {fmtDateTime(item.published_at)}</span>
+                      </div>
+                      <div style={{ fontWeight: 600, fontSize: 13 }}>
+                        {link ? (
+                          <a href={link} target="_blank" rel="noreferrer" style={{ color: "inherit", textDecoration: "none" }}>
+                            {item.title} ↗
+                          </a>
+                        ) : (
+                          item.title
                         )}
                       </div>
-                      <span className="card-subtitle">{item.source_name ?? item.source ?? "Intel"} | {fmtDateTime(item.published_at)}</span>
-                    </div>
-                    <div style={{ fontWeight: 600, fontSize: 13 }}>{item.title}</div>
-                    {item.summary && <div style={{ fontSize: 12.5, color: "var(--text-secondary)", marginTop: 4 }}>{item.summary}</div>}
-                  </article>
-                ))}
+                      {reason && (
+                        <div style={{ fontSize: 12.5, color: sent === "positif" ? "var(--up)" : sent === "negatif" ? "var(--down)" : "var(--text-secondary)", marginTop: 4 }}>
+                          <strong>Alasan & Dampak:</strong> {reason}
+                        </div>
+                      )}
+                      {showSummary && (
+                        <div style={{ fontSize: 12, color: "var(--text-secondary)", marginTop: 3 }}>{item.summary}</div>
+                      )}
+                    </article>
+                  );
+                })}
               </div>
             )}
           </section>

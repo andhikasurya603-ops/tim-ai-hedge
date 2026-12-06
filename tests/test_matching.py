@@ -112,3 +112,17 @@ def test_assign_stories_fast_with_many_recent_items():
     t0 = time.perf_counter()
     assign_stories(new, recent)
     assert time.perf_counter() - t0 < 2.0
+
+
+def test_avoid_common_word_false_positives_and_match_crypto_aliases():
+    uni = {
+        "IDX": {"BBCA": "PT Bank Central Asia Tbk"},
+        "US": {"BILL": "BILL Holdings Inc. Common Stock", "NWSA": "News Corporation Class A Common Stock",
+               "META": "Meta Platforms Inc. Class A Common Stock"},
+        "CRYPTO": {"BTC": "BTC", "NEAR": "NEAR", "META": "META"},
+    }
+    assert match_symbols(it("I split a $6,000 bill for parents, says Sky News", "US"), uni) == []
+    assert match_symbols(it("Meta removes 1.5M Australian teen accounts", "US"), uni) == [("US", "META")]
+    assert match_symbols(it("Saylor beri sinyal pembelian bitcoin lagi", "CRYPTO"), uni) == [("CRYPTO", "BTC")]
+    assert match_symbols(it("NEAR Protocol luncurkan upgrade sharding", "CRYPTO"), uni) == [("CRYPTO", "NEAR")]
+    assert match_symbols(it("Bitcoin is near support today", "CRYPTO"), uni) == [("CRYPTO", "BTC")]

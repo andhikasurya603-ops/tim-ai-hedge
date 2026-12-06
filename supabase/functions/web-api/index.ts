@@ -666,7 +666,49 @@ function createSupabaseWebDb(url: string, key: string): WebDb {
     listRecommendations: (n) => selectRecent("recommendations", "created_at", n),
     listPositions: (n) => selectRecent("positions", "opened_at", n),
     listEvents: (n) => selectRecent("events", "at", n),
-    listIntel: (n) => selectRecent("intel_items", "published_at", n),
+    async listIntel(n) {
+      const { data, error } = await sb
+        .from("intel_items")
+        .select("*")
+        .order("fetched_at", { ascending: false })
+        .limit(n);
+      if (error) {
+        if (error.message?.includes("does not exist") || error.code === "42P01") return [];
+        throw new Error(`intel_items: ${error.message}`);
+      }
+      const rows = (data ?? []) as Record<string, unknown>[];
+      const ids = rows.map((r) => String(r.id ?? "")).filter(Boolean);
+      const assetMap = new Map<string, { market: string; symbol: string }[]>();
+      if (ids.length) {
+        const { data: links, error: linkErr } = await sb
+          .from("intel_assets")
+          .select("intel_id,market,symbol")
+          .in("intel_id", ids);
+        if (!linkErr && links) {
+          for (const l of links) {
+            const key = String(l.intel_id);
+            const cur = assetMap.get(key) ?? [];
+            cur.push({ market: String(l.market), symbol: String(l.symbol) });
+            assetMap.set(key, cur);
+          }
+        }
+      }
+      return rows.map((r) => {
+        const assets = assetMap.get(String(r.id ?? "")) ?? [];
+        const rawData = (r.data && typeof r.data === "object" ? r.data : null) as Record<string, unknown> | null;
+        const ai = (rawData?.ai_analysis && typeof rawData.ai_analysis === "object" ? rawData.ai_analysis : null) as Record<string, unknown> | null;
+        const firstAsset = assets[0];
+        return {
+          ...r,
+          market: r.source_market ?? firstAsset?.market ?? "GLOBAL",
+          symbol: firstAsset?.symbol ?? null,
+          assets,
+          sentiment: r.direction ?? "netral",
+          ai_analysis: ai,
+          published_at: r.published_at ?? r.fetched_at,
+        };
+      });
+    },
     listTheses: (n) => selectRecent("theses", "updated_at", n),
     listThesisHistory: (n) => selectRecent("thesis_history", "at", n),
     listCatalysts: (n) => selectRecent("catalysts", "date", n, true),

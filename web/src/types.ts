@@ -134,14 +134,25 @@ export interface EventRow {
 export interface IntelItem {
   id: string;
   title: string;
+  kind?: string;
   source?: string;
   source_name?: string;
+  source_market?: Market | null;
+  source_url?: string;
   url?: string;
   market?: Market | "GLOBAL";
-  symbol?: string;
+  symbol?: string | null;
+  assets?: { market: Market; symbol: string }[];
+  importance?: "rendah" | "sedang" | "tinggi" | string;
   sentiment?: "positif" | "netral" | "negatif" | string;
   direction?: string;
   summary?: string;
+  ai_analysis?: {
+    direction?: string;
+    reason?: string;
+    scope?: string;
+    impact_label?: string;
+  } | null;
   published_at: string;
 }
 
