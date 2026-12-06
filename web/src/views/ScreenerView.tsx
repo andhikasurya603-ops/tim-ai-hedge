@@ -17,6 +17,31 @@ interface Props {
 
 const STRATEGIES = ["semua", "pullback", "breakout", "rebound", "swing", "harian", "investasi", "micin"] as const;
 
+const RULE_LABEL: Record<string, string> = {
+  laba_turun_2q: "Laba turun 2 kuartal berturut-turut",
+  unlock_besar: "Unlock token besar",
+  intel_negatif_resmi: "Kabar resmi negatif",
+  harga_tutup_di_bawah: "Harga tutup di bawah level",
+};
+
+function formatInvalidations(
+  rules?: Array<string | { kind?: string; description?: string }>,
+  legacy?: string[],
+): string[] {
+  const raw = rules?.length ? rules : (legacy ?? []);
+  return raw
+    .map((r) => (typeof r === "string" ? r : (r.description || (r.kind ? RULE_LABEL[r.kind] ?? r.kind : ""))))
+    .filter(Boolean);
+}
+
+function decisionBadgeClass(label: string): string {
+  const low = label.toLowerCase();
+  if (low.includes("layak beli") || low === "beli" || low.includes("aktif") || low.includes("tp1")) return "badge-up";
+  if (low.includes("hindari") || low.includes("sl")) return "badge-down";
+  if (low.includes("tunggu") || low.includes("menunggu")) return "badge-warn";
+  return "badge-accent";
+}
+
 export function ScreenerView({
   data,
   selectedSymbol,
@@ -383,26 +408,60 @@ export function ScreenerView({
             </div>
           )}
 
-          {(activeCheck || activeThesis) && (
-            <div style={{ padding: 12, borderRadius: 8, backgroundColor: "var(--bg)", border: "1px solid var(--border)", fontSize: 13 }}>
-              <div style={{ fontWeight: 600, marginBottom: 4 }}>
-                Ringkasan /cek & Tesis ({activeCheck?.decision ?? activeCheck?.stance ?? activeThesis?.stance ?? "NETRAL"})
+          {(activeCheck || activeRec || activeThesis) && (() => {
+            const statusLabel =
+              activeCheck?.decision ??
+              activeCheck?.stance ??
+              (activeRec ? `Rekomendasi ${activeRec.status.toUpperCase()}` : null) ??
+              activeThesis?.stance ??
+              `Tesis Aktif${activeThesis?.version ? ` v${activeThesis.version}` : ""}`;
+            const conv = activeCheck?.conviction ?? activeRec?.conviction ?? activeThesis?.conviction;
+            const story = activeCheck?.thesis ?? activeRec?.thesis ?? activeRec?.thesis_summary ?? activeThesis?.body?.story;
+            const bull = activeCheck?.bull ?? activeCheck?.bull_case ?? activeRec?.bull ?? activeThesis?.body?.bull;
+            const bear = activeCheck?.bear ?? activeCheck?.bear_case ?? activeRec?.bear ?? activeThesis?.body?.bear;
+            const catalysts = activeThesis?.body?.catalysts ?? [];
+            const risks = activeThesis?.body?.risks ?? [];
+            const invalidations = formatInvalidations(activeThesis?.invalidation, activeThesis?.body?.invalidations);
+            return (
+              <div style={{ padding: 12, borderRadius: 8, backgroundColor: "var(--bg)", border: "1px solid var(--border)", fontSize: 13 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 6 }}>
+                  <span style={{ fontWeight: 600 }}>Ringkasan /cek & Tesis</span>
+                  <span className={`badge ${decisionBadgeClass(statusLabel)}`}>{statusLabel}</span>
+                  {conv != null && <span className="badge">Keyakinan {conv}/10</span>}
+                </div>
+                {story && (
+                  <p style={{ margin: "0 0 6px", color: "var(--text-secondary)" }}>
+                    {story}
+                  </p>
+                )}
+                {bull && (
+                  <div style={{ color: "var(--up)", fontSize: 12 }}>
+                    Bull: {bull}
+                  </div>
+                )}
+                {bear && (
+                  <div style={{ color: "var(--down)", fontSize: 12, marginTop: 2 }}>
+                    Bear: {bear}
+                  </div>
+                )}
+                {catalysts.length > 0 && (
+                  <div style={{ color: "var(--text-secondary)", fontSize: 12, marginTop: 4 }}>
+                    Katalis: {catalysts.slice(0, 2).join("; ")}
+                  </div>
+                )}
+                {risks.length > 0 && (
+                  <div style={{ color: "var(--text-secondary)", fontSize: 12, marginTop: 2 }}>
+                    Risiko: {risks.slice(0, 2).join("; ")}
+                  </div>
+                )}
+                {invalidations.length > 0 && (
+                  <div style={{ color: "var(--warn)", fontSize: 12, marginTop: 4 }}>
+                    Syarat gugur: {invalidations.slice(0, 2).join("; ")}
+                  </div>
+                )}
               </div>
-              <p style={{ margin: "0 0 6px", color: "var(--text-secondary)" }}>
-                {activeCheck?.thesis ?? activeThesis?.body?.story}
-              </p>
-              {(activeCheck?.bull || activeCheck?.bull_case || activeThesis?.body?.bull) && (
-                <div style={{ color: "var(--up)", fontSize: 12 }}>
-                  Bull: {activeCheck?.bull ?? activeCheck?.bull_case ?? activeThesis?.body?.bull}
-                </div>
-              )}
-              {(activeCheck?.bear || activeCheck?.bear_case || activeThesis?.body?.bear) && (
-                <div style={{ color: "var(--down)", fontSize: 12, marginTop: 2 }}>
-                  Bear: {activeCheck?.bear ?? activeCheck?.bear_case ?? activeThesis?.body?.bear}
-                </div>
-              )}
-            </div>
-          )}
+            );
+          })()}
         </section>
       </div>
     </div>

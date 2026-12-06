@@ -77,11 +77,21 @@ export interface Recommendation {
   atr: number;
   conviction: number;
   status: string;
+  status_at?: string;
   stop_current: number;
   last_price: number | null;
   high_since?: number | null;
+  fill_price?: number | null;
+  filled_at?: string | null;
+  force_exit_reason?: string | null;
+  risk_pct?: number;
+  venues?: string[];
+  sources?: string[];
+  price_source?: string | null;
   thesis?: string | null;
   thesis_summary?: string | null;
+  bull?: string | null;
+  bear?: string | null;
   created_at: string;
   expires_at?: string;
   reasons?: Record<string, unknown> | null;
@@ -161,15 +171,26 @@ export interface CheckHistoryItem {
   created_at: string;
 }
 
+export interface ThesisInvalidationRule {
+  kind?: string;
+  description?: string;
+  params?: Record<string, unknown>;
+}
+
 export interface ThesisRow {
   id?: string;
   market: Market;
   symbol: string;
+  version?: number;
   stance?: string;
   conviction?: number;
   status?: string;
+  invalidation?: Array<string | ThesisInvalidationRule>;
   body?: {
     story?: string;
+    catalysts?: string[];
+    risks?: string[];
+    sources?: string[];
     bull?: string;
     bear?: string;
     invalidations?: string[];
@@ -181,19 +202,25 @@ export interface ThesisHistoryRow {
   id: string;
   market: Market;
   symbol: string;
-  note: string;
+  version?: number;
+  note?: string;
+  change_reason?: string | null;
   prev_stance?: string;
   new_stance?: string;
-  created_at: string;
+  at?: string;
+  created_at?: string;
 }
 
 export interface CatalystRow {
-  id: string;
+  id: string | number;
   market: Market;
-  symbol: string;
+  symbol?: string | null;
+  kind?: string;
   title: string;
   impact?: string;
-  event_date: string;
+  date?: string;
+  event_date?: string;
+  source_url?: string | null;
 }
 
 export interface EquitySnapshot {

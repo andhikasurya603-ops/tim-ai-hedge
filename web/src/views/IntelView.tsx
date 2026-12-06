@@ -173,22 +173,56 @@ export function IntelView({ data, onInspectSymbol, onPromoteRec }: Props) {
               <div className="empty-state">Belum ada tesis aktif.</div>
             ) : (
               <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-                {theses.map((t) => (
-                  <div key={`${t.market}:${t.symbol}`} style={{ padding: 12, borderRadius: 8, border: "1px solid var(--border)", backgroundColor: "var(--bg)" }}>
-                    <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6 }}>
-                      <div>
-                        <strong>{t.symbol}</strong> <span className="card-subtitle">{t.market}</span>
+                {theses.map((t) => {
+                  const latestCheck = data.check_history.find((c) => c.market === t.market && c.symbol === t.symbol);
+                  const activeRec = data.recommendations.find(
+                    (r) => r.market === t.market && r.symbol === t.symbol && ["menunggu", "pending", "aktif", "tp1"].includes(r.status),
+                  );
+                  const badgeText =
+                    latestCheck?.decision ??
+                    latestCheck?.stance ??
+                    (activeRec ? `Rek: ${activeRec.status.toUpperCase()}` : null) ??
+                    t.stance ??
+                    `Tesis v${t.version ?? 1}`;
+                  const conv = latestCheck?.conviction ?? activeRec?.conviction ?? t.conviction;
+                  const invList = (t.invalidation?.length ? t.invalidation : (t.body?.invalidations ?? []))
+                    .map((r) => (typeof r === "string" ? r : (r.description || r.kind || "")))
+                    .filter(Boolean);
+                  return (
+                    <div key={`${t.market}:${t.symbol}`} style={{ padding: 12, borderRadius: 8, border: "1px solid var(--border)", backgroundColor: "var(--bg)" }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 6, flexWrap: "wrap" }}>
+                        <div>
+                          <button type="button" className="btn" style={{ padding: "2px 8px", minHeight: 28, marginRight: 6 }} onClick={() => onInspectSymbol(t.symbol, t.market)}>
+                            {t.symbol}
+                          </button>
+                          <span className="card-subtitle">{t.market}</span>
+                        </div>
+                        <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                          <span className={`badge ${badgeText === "Layak beli" || badgeText === "BELI" ? "badge-up" : badgeText === "Hindari" ? "badge-down" : "badge-accent"}`}>
+                            {badgeText}
+                          </span>
+                          {conv != null && <span className="badge">K:{conv}/10</span>}
+                        </div>
                       </div>
-                      <span className="badge badge-accent">{t.stance ?? "AKTIF"} | K:{t.conviction ?? "-"}/10</span>
+                      {t.body?.story && <p style={{ margin: "0 0 6px", fontSize: 13, color: "var(--text-secondary)" }}>{t.body.story}</p>}
+                      {(t.body?.catalysts ?? []).length > 0 && (
+                        <div style={{ fontSize: 12, color: "var(--text-secondary)", marginBottom: 2 }}>
+                          Katalis: {t.body!.catalysts!.slice(0, 2).join("; ")}
+                        </div>
+                      )}
+                      {(t.body?.risks ?? []).length > 0 && (
+                        <div style={{ fontSize: 12, color: "var(--text-secondary)", marginBottom: 4 }}>
+                          Risiko: {t.body!.risks!.slice(0, 2).join("; ")}
+                        </div>
+                      )}
+                      {invList.length > 0 && (
+                        <div style={{ fontSize: 12, color: "var(--warn)" }}>
+                          Syarat gugur: {invList.join("; ")}
+                        </div>
+                      )}
                     </div>
-                    {t.body?.story && <p style={{ margin: "0 0 6px", fontSize: 13, color: "var(--text-secondary)" }}>{t.body.story}</p>}
-                    {(t.body?.invalidations ?? []).length > 0 && (
-                      <div style={{ fontSize: 12, color: "var(--warn)" }}>
-                        Pembatalan tesis: {t.body!.invalidations!.join("; ")}
-                      </div>
-                    )}
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </section>
@@ -204,10 +238,13 @@ export function IntelView({ data, onInspectSymbol, onPromoteRec }: Props) {
                 {catalysts.map((cat) => (
                   <div key={cat.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, padding: 10, borderRadius: 6, border: "1px solid var(--border)", backgroundColor: "var(--bg)" }}>
                     <div>
-                      <div style={{ fontWeight: 600, fontSize: 13 }}>{cat.symbol} | {cat.title}</div>
-                      <div className="card-subtitle">{cat.market} {cat.impact ? `| Dampak: ${cat.impact}` : ""}</div>
+                      <div style={{ fontWeight: 600, fontSize: 13 }}>{cat.symbol ? `${cat.symbol} | ` : ""}{cat.title}</div>
+                      <div className="card-subtitle">
+                        {cat.market}
+                        {cat.impact ? ` | Dampak: ${cat.impact}` : cat.kind ? ` | ${cat.kind.replace(/_/g, " ")}` : ""}
+                      </div>
                     </div>
-                    <span className="mono badge">{fmtDateShort(cat.event_date)}</span>
+                    <span className="mono badge">{fmtDateShort(cat.date ?? cat.event_date ?? "")}</span>
                   </div>
                 ))}
               </div>
