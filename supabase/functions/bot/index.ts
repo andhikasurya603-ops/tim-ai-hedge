@@ -37,7 +37,7 @@ export interface BotDeps {
 const PROPOSAL_DATA = /^rp:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):(ok|no)$/;
 const REC_DATA = /^rec:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 const ACTION_DATA = /^act:(cek|berita|whale):(IDX|US|CRYPTO):([A-Z0-9._-]+)$/;
-const SCREEN_DATA = /^scr:(IDX|US|CRYPTO):(harian|pullback|breakout|swing|investasi)$/;
+const SCREEN_DATA = /^scr:(IDX|US|CRYPTO):(harian|pullback|breakout|swing|investasi|micin)$/;
 export const ALREADY_DONE = "Usulan ini sudah diproses atau kedaluwarsa.";
 export const RULES_CHANGED =
   "Aturan sudah berubah sejak usulan ini dibuat, jadi usulan ini dibatalkan. Tunggu usulan baru dari Auditor.";
@@ -317,6 +317,7 @@ export async function handleUpdate(update: Row, deps: BotDeps): Promise<void> {
             [{ text: "🇮🇩 IDX Harian", callback_data: "scr:IDX:harian" }, { text: "🇮🇩 IDX Investasi", callback_data: "scr:IDX:investasi" }],
             [{ text: "🇺🇸 US Swing", callback_data: "scr:US:swing" }, { text: "🇺🇸 US Investasi", callback_data: "scr:US:investasi" }],
             [{ text: "🪙 Crypto Swing", callback_data: "scr:CRYPTO:swing" }, { text: "🪙 Crypto Harian", callback_data: "scr:CRYPTO:harian" }],
+            [{ text: "🧪 Crypto Micin", callback_data: "scr:CRYPTO:micin" }],
           ],
         },
       );

@@ -58,7 +58,8 @@ CRYPTO_MAJORS = frozenset({"BTC", "ETH", "SOL", "BNB", "XRP"})
 CRYPTO_ALT_MCAP = 500e6
 
 # Batas likuiditas pemindai: rata-rata nilai transaksi 20 hari, dalam quote_ccy.
-LIQUIDITY_MIN: dict[str, float] = {"IDX": 1e9, "US": 5e6, "CRYPTO": 500e6}
+LIQUIDITY_MIN: dict[str, float] = {"IDX": 1e9, "US": 5e6, "CRYPTO": 5e9}
+CRYPTO_MICIN_LIQUIDITY_MIN = 1e9
 
 QUOTE_CCY: dict[str, str] = {"IDX": "IDR", "US": "USD", "CRYPTO": "IDR"}
 

@@ -127,6 +127,7 @@ Deno.test("/screen parse, menu tombol, dan dispatch workflow", async () => {
   assertEquals(parseCommand("/screen crypto harian"), { cmd: "tugas", mode: "screen", symbol: "harian", market: "CRYPTO" });
   assertEquals(parseCommand("/screen us"), { cmd: "tugas", mode: "screen", symbol: "swing", market: "US" });
   assertEquals(parseCommand("/screen investasi"), { cmd: "tugas", mode: "screen", symbol: "investasi", market: "IDX" });
+  assertEquals(parseCommand("/screen crypto micin"), { cmd: "tugas", mode: "screen", symbol: "micin", market: "CRYPTO" });
 
   const x = mk();
   await handleUpdate(msg("/screen idx pullback"), x.deps);

@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import csv
 import logging
+import os
 import time
 from collections.abc import Callable
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import httpx
@@ -192,17 +194,71 @@ def _coingecko_mcaps(pages: int = 8) -> dict[str, float]:
     return best
 
 
+MCAP_CACHE_KEY = "coingecko_mcaps_cache"
+MCAP_CACHE_TTL = timedelta(days=7)
+
+
+def _db_get(key: str):
+    if not os.environ.get("SUPABASE_URL"):
+        return None
+    try:
+        from hedge.store import db
+
+        return db.get_setting(key)
+    except Exception as e:  # noqa: BLE001
+        log.debug("Baca cache mcap crypto gagal: %s", type(e).__name__)
+        return None
+
+
+def _db_set(key: str, value) -> None:
+    if not os.environ.get("SUPABASE_URL"):
+        return
+    try:
+        from hedge.store import db
+
+        db.set_setting(key, value)
+    except Exception as e:  # noqa: BLE001
+        log.debug("Simpan cache mcap crypto gagal: %s", type(e).__name__)
+
+
+def _cached_mcaps(now: datetime) -> dict[str, float] | None:
+    raw = _db_get(MCAP_CACHE_KEY)
+    if not isinstance(raw, dict) or not isinstance(raw.get("data"), dict):
+        return None
+    ts = raw.get("ts")
+    if not ts:
+        return None
+    try:
+        at = datetime.fromisoformat(str(ts).replace("Z", "+00:00"))
+        if at.tzinfo is None:
+            at = at.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+    if now - at > MCAP_CACHE_TTL:
+        return None
+    return {str(k).upper(): float(v) for k, v in raw["data"].items() if v is not None}
+
+
 def crypto_universe(cl: CryptoListings | None = None, warnings: list[str] | None = None) -> list[Asset]:
     cl = cl or listings.crypto_listings()
     if warnings is not None:
         warnings.extend(cl.warnings)
+    now = datetime.now(timezone.utc)
+    mcaps: dict[str, float] = {}
     try:
         mcaps = _coingecko_mcaps()
+        if mcaps:
+            _db_set(MCAP_CACHE_KEY, {"ts": now.isoformat(), "data": mcaps})
     except Exception as e:  # noqa: BLE001
         log.warning("Mcap CoinGecko gagal: %s", e)
-        if warnings is not None:
+    if not mcaps:
+        cached = _cached_mcaps(now)
+        if cached:
+            mcaps = cached
+            if warnings is not None:
+                warnings.append("Mcap crypto memakai cache database")
+        elif warnings is not None:
             warnings.append("Mcap crypto (CoinGecko) gagal; tier selain majors dianggap micin")
-        mcaps = {}
     out: list[Asset] = []
     for sym, venues in sorted(cl.by_symbol.items()):
         if sym in STABLECOINS:

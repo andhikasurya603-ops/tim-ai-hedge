@@ -617,7 +617,16 @@ def _screen_candidates(market: str, strategy: str):
             assets = universe.us_universe()
         else:
             assets = universe.crypto_universe()
-    days = 260 if strategy == "investasi" else 120
+    is_micin = strategy == "micin"
+    eff_strat = "harian" if is_micin else strategy
+    if market == "CRYPTO":
+        if is_micin:
+            micins = sorted((a for a in assets if a.tier == "MICIN"),
+                            key=lambda a: float(a.mcap or 0.0), reverse=True)[:80]
+            assets = [a for a in assets if a.symbol == "BTC"][:1] + micins
+        else:
+            assets = [a for a in assets if a.tier != "MICIN"]
+    days = 260 if eff_strat == "investasi" else 120
     frames, _ = prices.fetch_many(assets, days=days)
     benches: dict = {}
     if market == "IDX":
@@ -639,9 +648,12 @@ def _screen_candidates(market: str, strategy: str):
     open_k = check._safe_list(db.open_keys, "Rekomendasi terbuka")
     held_k = check._safe_list(db.user_position_keys, "Posisi pengguna")
     blocked = set(open_k) | set(held_k)
-    cands = screener.screen(assets, frames, strategy, market=market, open_keys=blocked, benchmarks=benches or None, limit=8)  # type: ignore[arg-type]
+    cands = screener.screen(assets, frames, eff_strat, market=market, open_keys=blocked,
+                            benchmarks=benches or None, limit=8, include_micin=is_micin)  # type: ignore[arg-type]
+    if is_micin:
+        cands = [c for c in cands if c.asset.tier == "MICIN"]
     rot = None
-    if strategy != "harian":
+    if eff_strat != "harian":
         try:
             rot = rotation.rotation_snapshot()
         except Exception:  # noqa: BLE001
@@ -656,7 +668,7 @@ def _screen(strategy: str, market: str | None) -> str:
     """/screen [pasar] [strategi]: saring dengan kode + kurasi Kepala Tim (CIO) & tesis kontekstual."""
     mkt = (market or "IDX").upper()
     strat = (strategy or "swing").strip().lower()
-    if strat not in ("harian", "pullback", "breakout", "swing", "investasi"):
+    if strat not in ("harian", "pullback", "breakout", "swing", "investasi", "micin"):
         strat = "swing"
     label = screener.STRATEGY_LABEL.get(strat, strat)
     head = f"<b>🔎 Screener · {MARKET_NAME.get(mkt, mkt)} · {esc(label)}</b>"

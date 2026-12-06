@@ -9,7 +9,7 @@ from typing import Any, Literal
 import pandas as pd
 
 from hedge.analysis import basis, fundamentals, indicators, scanner
-from hedge.config import LIQUIDITY_MIN, Market, Style
+from hedge.config import CRYPTO_MICIN_LIQUIDITY_MIN, LIQUIDITY_MIN, Market, Style
 from hedge.models import Asset, Levels
 from hedge.risk.levels import compute_levels
 from hedge.rules import Rules, load_rules
@@ -30,6 +30,7 @@ STRATEGY_LABEL: dict[str, str] = {
     "breakout": "Swing Breakout & Squeeze",
     "swing": "Swing (Pullback + Breakout)",
     "investasi": "Investasi (Tren + Fundamental)",
+    "micin": "Micin (Likuid)",
 }
 
 # Profil terpisah per pasar: saham Indo, saham US, dan Crypto punya dinamika volatilitas & volume berbeda.
@@ -97,11 +98,13 @@ def _weekly_trend(df: pd.DataFrame) -> str | None:
     return "datar"
 
 
-def _snap(df: pd.DataFrame, market: Market, benchmark: pd.DataFrame | None = None) -> dict[str, Any] | None:
+def _snap(df: pd.DataFrame, market: Market, benchmark: pd.DataFrame | None = None, *,
+          tier: str | None = None) -> dict[str, Any] | None:
     if len(df) < 51:
         return None
+    min_liq = CRYPTO_MICIN_LIQUIDITY_MIN if (market == "CRYPTO" and tier == "MICIN") else LIQUIDITY_MIN[market]
     turnover = (df["close"] * df["volume"]).iloc[-20:].mean()
-    if pd.isna(turnover) or turnover < LIQUIDITY_MIN[market]:
+    if pd.isna(turnover) or turnover < min_liq:
         return None
     close = df["close"]
     c = float(close.iloc[-1])
@@ -285,6 +288,7 @@ def screen(
     rules: Rules | None = None,
     limit: int = 8,
     fund_fetcher: Callable[[str, str], dict] | None = None,
+    include_micin: bool = False,
 ) -> list[ScreenCandidate]:
     """Saring aset untuk satu strategi (atau 'swing' = pullback + breakout) beserta pra-cek R:R."""
     rules = rules or load_rules()
@@ -298,6 +302,8 @@ def screen(
     for a in assets:
         if market and a.market != market:
             continue
+        if not include_micin and a.market == "CRYPTO" and a.tier == "MICIN":
+            continue
         if a.key in blocked or a.key not in frames:
             continue
         df = frames[a.key]
@@ -305,7 +311,7 @@ def screen(
         if regimes.get(a.market) == "bear" and len(df) >= 20:
             if float(df["close"].iloc[-1]) <= float(indicators.ema(df["close"], 20).iloc[-1]):
                 continue
-        s = _snap(df, a.market, bench)
+        s = _snap(df, a.market, bench, tier=a.tier)
         if s is None:
             continue
         prof = MARKET_PROFILES[a.market]
@@ -362,6 +368,7 @@ def shortlist_multi(
     benchmarks: dict[str, pd.DataFrame] | None = None,
     rules: Rules | None = None,
     fund_fetcher: Callable[[str, str], dict] | None = None,
+    include_micin: bool = False,
 ) -> list[ScreenCandidate]:
     """Shortlist rapat pagi gabungan strategi (kuota berimbang, maks 10/pasar atau 5 saat bear, maks 4/tier)."""
     rules = rules or load_rules()
@@ -385,6 +392,7 @@ def shortlist_multi(
             cands = screen(
                 m_assets, frames, st, market=m, open_keys=open_keys | picked_keys,
                 benchmarks=benches, rules=rules, limit=q * 2, fund_fetcher=fund_fetcher,
+                include_micin=include_micin,
             )
             taken = 0
             for c in cands:

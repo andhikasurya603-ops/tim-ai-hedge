@@ -76,6 +76,24 @@ def test_crypto_only_listed_coins(monkeypatch):
     assert syms["PEPE"].tier == "ALT"
 
 
+def test_crypto_universe_uses_cached_mcaps_when_coingecko_fails(monkeypatch):
+    store: dict = {}
+    cl = CryptoListings(by_symbol={"BTC": ["Tokocrypto"], "LINK": ["Tokocrypto"]},
+                        live={"Tokocrypto": True, "FLOQ": True, "Triv": True, "Pintu": True})
+    monkeypatch.setattr(universe, "_db_get", lambda k: store.get(k))
+    monkeypatch.setattr(universe, "_db_set", lambda k, v: store.__setitem__(k, v))
+    monkeypatch.setattr(universe, "_coingecko_mcaps", lambda: {"BTC": 1.2e12, "LINK": 10e9})
+    first = {a.symbol: a.tier for a in universe.crypto_universe(cl)}
+    assert first == {"BTC": "MAJOR", "LINK": "ALT"}
+
+    # CoinGecko gagal -> pakai cache sehingga LINK tetap ALT, tidak jatuh ke MICIN
+    monkeypatch.setattr(universe, "_coingecko_mcaps", lambda: (_ for _ in ()).throw(RuntimeError("429")))
+    warnings: list[str] = []
+    second = {a.symbol: a.tier for a in universe.crypto_universe(cl, warnings=warnings)}
+    assert second == {"BTC": "MAJOR", "LINK": "ALT"}
+    assert any("cache" in w.lower() for w in warnings)
+
+
 def test_listing_scrape_failure_uses_manual_csv_and_warns(tmp_path):
     csv = tmp_path / "manual.csv"
     csv.write_text("exchange,symbol\nTriv,BTC\nTriv,DOGE\nPintu,ETH\n")

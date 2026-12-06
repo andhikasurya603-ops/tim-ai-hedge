@@ -31,7 +31,7 @@ export const USAGE: Record<string, string> = {
   batal: "/batal  (hapus posisi terakhir)  ·  /batal BBCA",
   pantau: "/pantau  ·  /pantau BBCA  ·  /pantau hapus BBCA",
   cek: "/cek BBCA  ·  /cek NVDA  ·  /cek SOL crypto",
-  screen: "/screen  ·  /screen idx pullback  ·  /screen us breakout  ·  /screen crypto harian",
+  screen: "/screen  ·  /screen idx pullback  ·  /screen us breakout  ·  /screen crypto harian  ·  /screen crypto micin",
   posisi: "/posisi",
   portofolio: "/portofolio",
   rapor: "/rapor",
@@ -180,6 +180,7 @@ export function parseCommand(text: string): Command | ParseError {
         breakout: "breakout", vcp: "breakout", squeeze: "breakout",
         swing: "swing",
         investasi: "investasi", invest: "investasi", value: "investasi",
+        micin: "micin",
       };
       let mkt: MarketArg | null = null;
       let strat: string | null = null;

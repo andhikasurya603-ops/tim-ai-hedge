@@ -123,3 +123,30 @@ def test_curate_screener_omits_fundamental_for_harian_and_validates_anti_rumor(m
     sent_cand = captured_payloads[0]["kandidat"][0]
     assert "fundamental" not in sent_cand
     assert "teknikal" in sent_cand["dasar_setup"]
+
+
+def test_screener_excludes_micin_by_default_and_enforces_5b_crypto_liquidity():
+    closes = [100.0 + i * 0.4 for i in range(79)] + [132.5]
+    # Turnover 132 * 5e7 = Rp6.6 M/hari (>= Rp5 M)
+    df_liq = _mk_df(closes, highs=[c + 0.5 for c in closes], lows=[c - 1.5 for c in closes], vols=[5e7] * 79 + [1.2e8])
+    # Turnover 132 * 1e7 = Rp1.32 M/hari (< Rp5 M untuk ALT, tapi >= Rp1 M untuk MICIN)
+    df_thin = _mk_df(closes, highs=[c + 0.5 for c in closes], lows=[c - 1.5 for c in closes], vols=[1e7] * 79 + [2.5e7])
+    alt_liq = Asset("LINK", "CRYPTO", "ALT")
+    alt_thin = Asset("THIN", "CRYPTO", "ALT")
+    micin = Asset("PEPE2", "CRYPTO", "MICIN")
+
+    out = screener.screen(
+        [alt_liq, alt_thin, micin],
+        {alt_liq.key: df_liq, alt_thin.key: df_thin, micin.key: df_liq},
+        "harian",
+    )
+    assert [c.asset.symbol for c in out] == ["LINK"]
+
+    # Dengan include_micin=True, MICIN ikut masuk
+    out_micin = screener.screen(
+        [alt_liq, micin],
+        {alt_liq.key: df_liq, micin.key: df_liq},
+        "harian",
+        include_micin=True,
+    )
+    assert {c.asset.symbol for c in out_micin} == {"LINK", "PEPE2"}
