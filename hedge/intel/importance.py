@@ -77,9 +77,19 @@ class _Batch(BaseModel):
 def keyword_assess(it: IntelItem) -> Assessment:
     text = f"{it.title} {it.summary or ''}"
     level: Level = "tinggi" if HIGH.search(text) else "rendah"
-    buy, sell = _form4_trade(it.data)
+    d_raw = it.data or {}
+    if d_raw.get("jenis") == "kepemilikan" and d_raw.get("perubahan_lembar"):
+        delta = float(d_raw["perubahan_lembar"])
+        pct_diff = abs((d_raw.get("setelah_pct") or 0) - (d_raw.get("sebelum_pct") or 0))
+        imp: Level = "tinggi" if (pct_diff >= 1.0 or d_raw.get("direksi_komisaris") or d_raw.get("pengendali")) else "sedang"
+        return Assessment(hash=it.hash, summary_id=it.title[:300], importance=imp,
+                          direction="positif" if delta > 0 else "negatif")
+    buy, sell = _form4_trade(d_raw)
     if max(buy, sell) >= FORM4_BIG_USD:
         return Assessment(hash=it.hash, summary_id=it.title[:300], importance="tinggi",
+                          direction="positif" if buy >= sell else "negatif")
+    if max(buy, sell) > 0:
+        return Assessment(hash=it.hash, summary_id=it.title[:300], importance=level,
                           direction="positif" if buy >= sell else "negatif")
     if NEG.search(text):
         d: Dir = "negatif"

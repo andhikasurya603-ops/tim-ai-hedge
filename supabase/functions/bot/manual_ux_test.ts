@@ -18,6 +18,8 @@ class FakeDb implements BotDb {
   // deno-lint-ignore no-explicit-any
   async openRecs(): Promise<any[]> { return this.recs; }
   // deno-lint-ignore no-explicit-any
+  async recById(id: string): Promise<any | null> { return this.recs.find((r) => r.id === id) ?? null; }
+  // deno-lint-ignore no-explicit-any
   async openUserPositions(): Promise<any[]> { return this.positions.filter((p) => p.status !== "ditutup"); }
   // deno-lint-ignore no-explicit-any
   async insertPosition(row: any) {
@@ -99,4 +101,21 @@ Deno.test("tombol inline aksi cepat memicu workflow cek atau berita", async () =
   await handleUpdate({ callback_query: { id: "q2", from: { id: 42 }, message: { chat: { id: 42 }, message_id: 10 }, data: "act:berita:CRYPTO:BTC" } }, x.deps);
   assertEquals(x.dispatched, [["BBCA", "IDX", "cek"], ["BTC", "CRYPTO", "berita"]]);
   assertEquals(x.answered.length, 2);
+});
+
+Deno.test("tombol 📄 Lengkap mengirim detail lengkap rekomendasi tersimpan (Rp0)", async () => {
+  const x = mk();
+  const id = "11111111-2222-3333-4444-555555555555";
+  x.db.recs = [{
+    id, symbol: "BBCA", market: "IDX", style: "swing", status: "menunggu", conviction: 8,
+    quote_ccy: "IDR", entry_low: 9400, entry_high: 9500, tp1: 10000, tp2: 10800, sl: 9000, rr: 2.5,
+    risk_pct: 0.02, expires_at: "2026-12-18T09:15:00Z", venues: ["aplikasi sekuritas"],
+    thesis: "Laba tumbuh dan akumulasi asing.", bull: "ROE 20%", bear: "Valuasi premium", sources: ["Yahoo Finance"],
+  }];
+  await handleUpdate({
+    callback_query: { id: "q3", from: { id: 42 }, message: { chat: { id: 42 }, message_id: 11 }, data: `rec:${id}` },
+  }, x.deps);
+  assert(x.sent[0].includes("Detail Lengkap: BBCA"), x.sent[0]);
+  assert(x.sent[0].includes("ROE 20%") && x.sent[0].includes("Valuasi premium"), x.sent[0]);
+  assert(x.sent[0].includes("Tenggat: 18 Des 2026"), x.sent[0]);
 });

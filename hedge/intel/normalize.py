@@ -130,28 +130,84 @@ def match_symbols(item: IntelItem, universe_by_market: dict[str, dict[str, str]]
 # ---------- klaster cerita ----------
 
 STORY_WINDOW = timedelta(hours=48)
-SIMILAR = 0.8
+SIMILAR = 0.74
+BODY_SIMILAR = 0.78
 
 
 def _norm_title(t: str) -> str:
+    t = re.sub(r"\s+[-–—|]\s+[^-–—|]{2,60}$", "", t or "")
     t = t.lower().replace("/", " per ")
     t = re.sub(r"[^a-z0-9 ]+", " ", t)
     return re.sub(r"\s+", " ", t).strip()
+
+
+def _norm_body(s: str | None) -> str:
+    if not s:
+        return ""
+    s = re.sub(r"[^a-z0-9 ]+", " ", s.lower())
+    return re.sub(r"\s+", " ", s).strip()[:280]
 
 
 def _when(i: IntelItem) -> datetime:
     return i.published_at or i.fetched_at
 
 
-def _similar(ta: str, tb: str, wa: set[str] | None = None, wb: set[str] | None = None) -> bool:
+def _seq_similar(a: str, b: str, ratio: float) -> bool:
     from difflib import SequenceMatcher
 
-    if wa is not None and wb is not None and wa and wb:
-        # saring murah: judul yang mirip ≥ 0,8 per huruf hampir pasti berbagi ≥ separuh katanya
-        if len(wa & wb) * 2 < min(len(wa), len(wb)):
-            return False
-    sm = SequenceMatcher(None, ta, tb, autojunk=False)
-    return sm.real_quick_ratio() >= SIMILAR and sm.quick_ratio() >= SIMILAR and sm.ratio() >= SIMILAR
+    sm = SequenceMatcher(None, a, b, autojunk=False)
+    return sm.real_quick_ratio() >= ratio and sm.quick_ratio() >= ratio and sm.ratio() >= ratio
+
+
+def _similar(ta: str, tb: str, wa: set[str] | None = None, wb: set[str] | None = None,
+             ba: str = "", bb: str = "") -> bool:
+    if ta and tb:
+        if ta == tb:
+            return True
+        if wa is not None and wb is not None and wa and wb:
+            inter = len(wa & wb)
+            if len(wa) >= 3 and len(wb) >= 3 and inter >= 3 and inter / min(len(wa), len(wb)) >= 0.72:
+                return True
+            if inter * 2 >= min(len(wa), len(wb)) and _seq_similar(ta, tb, SIMILAR):
+                return True
+        elif _seq_similar(ta, tb, SIMILAR):
+            return True
+    if len(ba) >= 25 and len(bb) >= 25:
+        bwa, bwb = set(ba.split()), set(bb.split())
+        if len(bwa & bwb) * 2 >= min(len(bwa), len(bwb)) and _seq_similar(ba, bb, BODY_SIMILAR):
+            return True
+    return False
+
+
+def dedup_items(items: list[IntelItem]) -> list[IntelItem]:
+    """Buang berita/item yang judul atau isinya hampir sama agar tidak tampil 2× di laporan/konteks."""
+    kept: list[tuple[IntelItem, str, set[str], str]] = []
+    seen_hash: set[str] = set()
+    out: list[IntelItem] = []
+    for it in items:
+        if it.hash in seen_hash:
+            continue
+        t = _norm_title(it.title)
+        w = set(t.split())
+        b = _norm_body(it.summary)
+        a_set = set(map(tuple, it.assets))
+        dup = False
+        for k_it, kt, kw, kb in kept:
+            k_set = set(map(tuple, k_it.assets))
+            if a_set and k_set and not (a_set & k_set):
+                continue  # aset berbeda tidak dianggap duplikat walau judul generik (mis. laporan BEI)
+            if it.story_id and k_it.story_id and it.story_id == k_it.story_id:
+                dup = True
+                break
+            if _similar(kt, t, kw, w, kb, b):
+                dup = True
+                break
+        if dup:
+            continue
+        seen_hash.add(it.hash)
+        kept.append((it, t, w, b))
+        out.append(it)
+    return out
 
 
 def _linkable(a: IntelItem, b: IntelItem) -> bool:
@@ -196,10 +252,11 @@ def _clusters(items: list[IntelItem], fixed: int = 0) -> list[list[int]]:
             u.join(first_of.setdefault(sid, k), k)
     titles = [_norm_title(i.title) for i in items]
     words = [set(t.split()) for t in titles]
+    bodies = [_norm_body(i.summary) for i in items]
     for b in range(fixed, n):
         for a in range(b):
             if (u.find(a) != u.find(b) and _linkable(items[a], items[b])
-                    and _similar(titles[a], titles[b], words[a], words[b])):
+                    and _similar(titles[a], titles[b], words[a], words[b], bodies[a], bodies[b])):
                 u.join(a, b)
     return u.groups()
 

@@ -41,11 +41,13 @@ DEXSCREENER_CHAIN = {"ethereum": "ethereum", "base": "base", "bsc": "binance-sma
 DEXSCREENER_URL = "https://api.dexscreener.com/latest/dex/tokens/{address}"
 
 _cache: dict[tuple[str, str], str] | None = None
+_notes: dict[tuple[str, str], str] | None = None
 
 
 def reset_cache() -> None:
-    global _cache
+    global _cache, _notes
     _cache = None
+    _notes = None
 
 
 def _csv(path: Path) -> list[dict]:
@@ -56,23 +58,54 @@ def _csv(path: Path) -> list[dict]:
 
 
 def _load() -> dict[tuple[str, str], str]:
-    global _cache
+    global _cache, _notes
     if _cache is None:
         c: dict[tuple[str, str], str] = {}
+        notes: dict[tuple[str, str], str] = {}
         try:
             for (chain, addr), label in db.wallet_labels().items():
                 c[(chain, norm_address(chain, addr))] = label
+            if hasattr(db, "wallet_notes"):
+                for (chain, addr), note in db.wallet_notes().items():
+                    if note:
+                        notes[(chain, norm_address(chain, addr))] = str(note).strip()
         except Exception as e:  # noqa: BLE001
             log.warning("Label dompet dari DB gagal: %s", type(e).__name__)
         # CSV diisi manual oleh Andhika: selalu menang atas label otomatis di DB
-        for path, label in ((TEAM_CSV, "tim"), (DEX_CSV, "pool"), (EXCHANGE_CSV, "exchange")):
+        for path, label, col in ((TEAM_CSV, "tim", "notes"), (DEX_CSV, "pool", "name"), (EXCHANGE_CSV, "exchange", "exchange")):
             for r in _csv(path):
                 chain = (r.get("chain") or "").strip().lower()
                 chain = CHAIN_ALIAS.get(chain, chain)
                 if chain and r.get("address"):
-                    c[(chain, norm_address(chain, r["address"].strip()))] = label
+                    key = (chain, norm_address(chain, r["address"].strip()))
+                    c[key] = label
+                    val = (r.get(col) or "").strip()
+                    if val:
+                        notes[key] = val
         _cache = c
+        _notes = notes
     return _cache
+
+
+def short_addr(address: str) -> str:
+    return f"{address[:6]}…{address[-4:]}" if len(address) > 12 else address
+
+
+def entity_name(chain: str, address: str) -> str:
+    """Nama/label dompet yang mudah dibaca (siapa yang beli/jual) tanpa menebak entitas tak dikenal."""
+    lbl = label_of(chain, address)
+    a = norm_address(chain, address)
+    note = (_notes or {}).get((chain, a))
+    sa = short_addr(address)
+    if note:
+        if lbl == "exchange":
+            return note
+        return f"{note} ({lbl}, {sa})" if lbl else f"{note} ({sa})"
+    if lbl == "smart_money":
+        return f"smart money {sa}"
+    if lbl == "tim":
+        return f"dompet tim {sa}"
+    return f"dompet {sa}"
 
 
 def _is_burn(chain: str, address: str) -> bool:

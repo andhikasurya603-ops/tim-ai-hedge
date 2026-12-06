@@ -40,6 +40,7 @@ FAIL_ALERT_EVERY = timedelta(hours=6)
 EXPLORER = {"ethereum": "https://etherscan.io", "base": "https://basescan.org", "binance-smart-chain": "https://bscscan.com",
             "arbitrum-one": "https://arbiscan.io", "polygon-pos": "https://polygonscan.com", "solana": "https://solscan.io"}
 TITLE = {"akumulasi_berulang": "akumulasi berulang oleh satu dompet",
+         "distribusi_berulang": "distribusi berulang oleh satu dompet",
          "dompet_baru_serempak": "dompet-dompet baru membeli serempak",
          "dompet_tim_bergerak": "dompet tim memindahkan token",
          "whale_ke_exchange": "whale mengirim token ke exchange"}
@@ -253,7 +254,7 @@ def _intel(sym: str, s: anomaly.Signal, important: bool, now: datetime) -> Intel
     chain = s.chain or "ethereum"
     path = "account" if chain == "solana" else "address"
     first = sorted(s.addresses)[0]
-    neg = s.kind in EMERGENCY
+    neg = s.kind in EMERGENCY or s.kind == "distribusi_berulang"
     return IntelItem(kind="onchain", source="onchain", source_market="CRYPTO",
                      source_url=f"{EXPLORER.get(chain, EXPLORER['ethereum'])}/{path}/{first}?sinyal={s.kind}&tgl={now.astimezone(WIB):%Y%m%d}",
                      title=f"{sym}: {TITLE[s.kind]}", summary=s.summary, published_at=now, assets=[("CRYPTO", sym)],
@@ -311,10 +312,11 @@ def _maybe_flash(cands: list[tuple[str, anomaly.Signal]], smart_buyers: dict[str
     return set()
 
 
-def _smart_items(buys: list[tuple[str, str, list[str], float]], now: datetime,
+def _smart_items(moves: list[tuple[str, str, list[str], float, str]], now: datetime,
                  failures: list[str]) -> list[tuple[str, IntelItem]]:
-    """Smart money membeli koin yang tersedia di aplikasimu → (teks alert 🧠, intel). Koin lain diabaikan."""
-    if not buys:
+    """Smart money membeli/menjual koin yang tersedia di aplikasimu → (teks alert 🧠/🔴, intel).
+    `moves`: [(sym, chain, addrs, total, side)] dengan side 'beli' atau 'jual'."""
+    if not moves:
         return []
     from hedge.data import listings
 
@@ -324,18 +326,25 @@ def _smart_items(buys: list[tuple[str, str, list[str], float]], now: datetime,
         failures.append(f"Daftar koin exchange: {type(e).__name__}")
         return []
     out = []
-    for sym, chain, addrs, total in buys:
+    for sym, chain, addrs, total, side in moves:
         where = venues.get(sym)
         if not where:
             continue
         path = "account" if chain == "solana" else "address"
-        url = f"{EXPLORER.get(chain, EXPLORER['ethereum'])}/{path}/{addrs[0]}?sinyal=smart_money&tgl={now:%Y%m%d}"
-        summary = f"{len(addrs)} dompet smart money membeli {anomaly._amt(total, sym)}"
+        url = f"{EXPLORER.get(chain, EXPLORER['ethereum'])}/{path}/{addrs[0]}?sinyal=smart_money_{side}&tgl={now:%Y%m%d}"
+        actors = ", ".join(labels.entity_name(chain, a) for a in addrs[:3])
+        if len(addrs) > 3:
+            actors += f" (+{len(addrs) - 3} lainnya)"
+        verb = "membeli (akumulasi)" if side == "beli" else "menjual/distribusi"
+        summary = f"{len(addrs)} dompet smart money ({actors}) {verb} {anomaly._amt(total, sym)}"
         it = IntelItem(kind="onchain", source="onchain", source_market="CRYPTO", source_url=url,
-                       title=f"{sym}: smart money membeli", summary=summary, published_at=now,
-                       assets=[("CRYPTO", sym)], importance="sedang", direction="positif",
-                       data={"jenis": "smart_money_beli", "alamat": addrs[:10], "chain": chain})
-        text = (f"🧠 Smart money membeli <b>{esc(sym)}</b>: {esc(summary)}. Beli di: {esc(', '.join(where))}"
+                       title=f"{sym}: smart money {side}", summary=summary, published_at=now,
+                       assets=[("CRYPTO", sym)],
+                       importance="tinggi" if side == "jual" else "sedang",
+                       direction="negatif" if side == "jual" else "positif",
+                       data={"jenis": f"smart_money_{side}", "alamat": addrs[:10], "chain": chain})
+        icon = "🧠" if side == "beli" else "🔴"
+        text = (f"{icon} Smart money {verb} <b>{esc(sym)}</b>: {esc(summary)}. Di aplikasi: {esc(', '.join(where))}"
                 f" — {fmt_link('jejak on-chain', url)}")
         out.append((text, it))
     return out
@@ -374,7 +383,7 @@ def run_onchain(now: datetime, *, dry_run: bool = False) -> OnchainResult:
     st: dict = {}
     signals: list[tuple[str, anomaly.Signal]] = []
     smart: dict[str, bool] = {}
-    smart_buys: list[tuple[str, str, list[str], float]] = []  # koin, chain, dompet, jumlah
+    smart_moves: list[tuple[str, str, list[str], float, str]] = []  # koin, chain, dompet, jumlah, beli/jual
     by_sym: dict[str, list[dict]] = {}
     for c in cs:
         by_sym.setdefault(c["symbol"], []).append(c)
@@ -404,20 +413,25 @@ def run_onchain(now: datetime, *, dry_run: bool = False) -> OnchainResult:
             seen = {(a.chain, a.tx_hash, a.address) for a in hist}
             allacts = hist + [a for a in acts if (a.chain, a.tx_hash, a.address) not in seen]
             sig = anomaly.detect(sym, allacts, vol, circ, now=now, labels=labels.label_of,
-                                 wallet_age=lambda ch, ad: _wallet_age(ch, ad, now))
+                                 wallet_age=lambda ch, ad: _wallet_age(ch, ad, now), who=labels.entity_name)
             smart[sym] = any(a.direction == "beli" and labels.label_of(a.chain, a.address) == "smart_money"
                              for a in allacts)
             sm_new = [a for a in acts if a.direction == "beli" and labels.label_of(a.chain, a.address) == "smart_money"]
             if sm_new:
-                smart_buys.append((sym, sm_new[0].chain, sorted({a.address for a in sm_new}),
-                                   sum(a.amount for a in sm_new)))
+                smart_moves.append((sym, sm_new[0].chain, sorted({a.address for a in sm_new}),
+                                    sum(a.amount for a in sm_new), "beli"))
+            sm_sell = [a for a in acts if a.direction in ("jual", "ke_exchange")
+                       and labels.label_of(a.chain, a.address) == "smart_money"]
+            if sm_sell:
+                smart_moves.append((sym, sm_sell[0].chain, sorted({a.address for a in sm_sell}),
+                                    sum(a.amount for a in sm_sell), "jual"))
             signals += [(sym, s) for s in sig]
         except Exception as e:  # noqa: BLE001  — satu koin gagal tidak menghentikan koin lain
             f.append(f"Koin on-chain: {type(e).__name__}")
     res.signals = len(signals)
 
     items = [(sym, s, _intel(sym, s, sym in important, now)) for sym, s in signals]
-    sm_items = _smart_items(smart_buys, now, f)
+    sm_items = _smart_items(smart_moves, now, f)
     if dry_run:
         for sym, s, it in items:
             print(format_alert(it, [sym], it.summary, emergency=s.kind in EMERGENCY and sym in important))

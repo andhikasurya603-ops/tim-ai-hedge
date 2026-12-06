@@ -11,6 +11,7 @@ export interface BotDb {
   setSetting(key: string, value: unknown): Promise<void>;
   assetsBySymbol(symbol: string): Promise<{ symbol: string; market: string; tier: string }[]>;
   openRecs(): Promise<Row[]>;
+  recById?(id: string): Promise<Row | null>;
   openUserPositions(): Promise<Row[]>;
   insertPosition(row: Row): Promise<string>;
   updatePosition(id: string, patch: Row): Promise<void>;
@@ -34,6 +35,7 @@ export interface BotDeps {
 }
 
 const PROPOSAL_DATA = /^rp:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):(ok|no)$/;
+const REC_DATA = /^rec:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 const ACTION_DATA = /^act:(cek|berita|whale):(IDX|US|CRYPTO):([A-Z0-9._-]+)$/;
 export const ALREADY_DONE = "Usulan ini sudah diproses atau kedaluwarsa.";
 export const RULES_CHANGED =
@@ -57,6 +59,18 @@ async function handleCallback(cq: Row, deps: BotDeps): Promise<void> {
         ? `Tim sedang menganalisis ${symbol} (±2–5 menit).`
         : `${TASK_LABEL[mode] ?? mode} ${symbol} sedang disiapkan (±1–3 menit).`;
       await deps.send(deps.chatId, answer);
+      return;
+    }
+    const rm = REC_DATA.exec(raw);
+    if (rm) {
+      const rec = deps.db.recById ? await deps.db.recById(rm[1]) : null;
+      if (!rec) {
+        answer = "Detail rekomendasi tidak ditemukan.";
+        await deps.send(deps.chatId, answer);
+        return;
+      }
+      await deps.send(deps.chatId, formatFullRec(rec));
+      answer = `Detail ${rec.symbol} dikirim.`;
       return;
     }
     const m = PROPOSAL_DATA.exec(raw);
@@ -108,6 +122,27 @@ function fmtIsoDateId(iso: string): string {
   if (!m) return iso;
   const mon = BULAN[Number(m[2]) - 1];
   return mon ? `${Number(m[3])} ${mon} ${m[1]}` : iso;
+}
+
+function formatFullRec(r: Row): string {
+  const ccy = String(r.quote_ccy ?? ccyOf(String(r.market ?? "IDX")));
+  const p = (x: unknown) => fmtPrice(Number(x), ccy);
+  const exp = r.expires_at ? fmtIsoDateId(String(r.expires_at).slice(0, 10)) : "-";
+  const venues = Array.isArray(r.venues) && r.venues.length ? r.venues.join(", ") : "-";
+  const src = Array.isArray(r.sources) && r.sources.length ? r.sources.join("; ") : "-";
+  const lines = [
+    `<b>📄 Detail Lengkap: ${esc(r.symbol)}</b> (${MARKET_LABEL[r.market] ?? esc(r.market)} · ${esc(r.style ?? "")})`,
+    `Status: ${esc(r.status ?? "-")} · Keyakinan: ${r.conviction ?? "-"}/10 · Beli di: ${esc(venues)}`,
+    `Zona masuk: ${p(r.entry_low)}–${p(r.entry_high)}`,
+    `TP1: ${p(r.tp1)} · TP2: ${p(r.tp2)} · SL: ${p(r.sl)} · Rasio 1:${fmtNum(Number(r.rr ?? 0), 1)}`,
+    `Tenggat: ${esc(exp)} · Risiko modal: ${fmtNum(Number(r.risk_pct ?? 0) * 100, 2)}%`,
+    "",
+    `<b>Tesis:</b> ${esc(String(r.thesis ?? "-"))}`,
+    `🐂 <b>Bull:</b> ${esc(String(r.bull ?? "-"))}`,
+    `🐻 <b>Bear:</b> ${esc(String(r.bear ?? "-"))}`,
+    `Sumber: ${esc(src)}`,
+  ];
+  return lines.join("\n");
 }
 
 function formatThesis(t: Row): string {
@@ -553,6 +588,7 @@ async function createBotDb(): Promise<BotDb> {
     setSetting: async (k, v) => void ok(await sb.from("settings").upsert({ key: k, value: v })),
     assetsBySymbol: async (s) => ok(await sb.from("assets").select("symbol,market,tier").eq("symbol", s)),
     openRecs: async () => ok(await sb.from("recommendations").select("*").in("status", ["menunggu", "aktif", "tp1"])),
+    recById: async (id) => ok(await sb.from("recommendations").select("*").eq("id", id).maybeSingle()),
     thesesBySymbol: async (s) => ok(await sb.from("theses").select("*").eq("symbol", s)),
     openUserPositions: openUser,
     insertPosition: async (row) => ok(await sb.from("positions").insert(row).select("id").single()).id,

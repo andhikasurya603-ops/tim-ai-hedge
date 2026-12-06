@@ -81,12 +81,15 @@ IMPORTANCE_RANK = {"tinggi": 2, "sedang": 1, "rendah": 0}
 
 
 def top_intel(items: list, n: int | None = None) -> list:
-    """Urutkan intel: penting dulu, fakta/berita sebelum rumor, kredibilitas, lalu terbaru."""
+    """Urutkan intel: penting dulu, fakta/berita sebelum rumor, kredibilitas, terbaru — lalu buang duplikat mirip."""
+    from hedge.intel.normalize import dedup_items
+
     epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
     ranked = sorted(items, key=lambda it: (IMPORTANCE_RANK.get(it.importance or "", 0), it.kind != "rumor",
                                            it.credibility or 0.0, it.published_at or it.fetched_at or epoch),
                     reverse=True)
-    return ranked[:n] if n is not None else ranked
+    deduped = dedup_items(ranked)
+    return deduped[:n] if n is not None else deduped
 
 
 def intel_brief(items: list, n: int = 25) -> list[dict]:

@@ -291,3 +291,27 @@ def test_weekend_morning_runs_crypto_only(fake, monkeypatch):
     assert seen_markets == ["CRYPTO"]
     assert "Crypto" in text and "Saham Indonesia" not in text and "Saham US" not in text
     assert "Akhir pekan" in text
+
+
+def test_morning_compact_with_deadline_button_and_daily_cap_3(fake, monkeypatch):
+    fake.sent.clear()
+    markups = []
+    monkeypatch.setattr(telegram, "send", lambda text, reply_markup=None, **k: (
+        fake.sent.append(text), markups.append(reply_markup)))
+    idx = [Asset(symbol=s, market="IDX", tier="L1", venues=["sekuritas"]) for s in ("BBCA", "BBRI")]
+    us = [Asset(symbol=s, market="US", tier="L1", venues=["Ajaib"]) for s in ("NVDA", "MSFT")]
+    monkeypatch.setattr(universe, "idx_universe", lambda cache_loader=None, warnings=None: idx)
+    monkeypatch.setattr(universe, "us_universe", lambda available=None, warnings=None: us)
+    monkeypatch.setattr(universe, "crypto_universe", lambda cl=None, warnings=None: [])
+    monkeypatch.setattr(prices, "fetch_many", lambda assets, days=400: (
+        {a.key: make_df([100.0] * 80) for a in assets}, []))
+    monkeypatch.setattr(scanner, "shortlist", lambda assets, frames, open_keys: [(a, 0.9) for a in assets])
+    fake.conviction = {"BBCA": 9, "BBRI": 8, "NVDA": 7, "MSFT": 6}
+    fake.settings["capital"] = 100_000_000
+    text = morning.run_morning(NOW)
+    assert len(fake.inserted) == 3  # dibatasi 1-3 rekomendasi per hari
+    assert "MSFT dilewati: batas maks 3 rekomendasi/hari" in text
+    assert "Tenggat:" in text and "Tesis:" in text
+    assert "🐂 Bull:" not in text and "🐻 Bear:" not in text  # ringkas di pagi hari
+    btns = [b["text"] for row in markups[0]["inline_keyboard"] for b in row]
+    assert len(btns) == 3 and all("📄 Lengkap" in b for b in btns)

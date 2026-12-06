@@ -92,11 +92,43 @@ def _label(it: IntelItem) -> str:
     return KIND_LABEL.get(it.kind, it.kind)
 
 
+def ownership_flow_note(it: IntelItem) -> str | None:
+    """Ringkas siapa yang melakukan akumulasi atau distribusi pada saham IDX (KSEI) / US (Form 4)."""
+    d = it.data or {}
+    if d.get("jenis") == "kepemilikan" and d.get("perubahan_lembar"):
+        delta = float(d["perubahan_lembar"])
+        who = str(d.get("pemilik") or "pemegang saham ≥5%")
+        if d.get("jabatan"):
+            who += f" ({d['jabatan']})"
+        elif d.get("direksi_komisaris"):
+            who += " (direksi/komisaris)"
+        side = "🟢 Akumulasi" if delta > 0 else "🔴 Distribusi"
+        verb = "beli" if delta > 0 else "jual"
+        pct = ""
+        if d.get("setelah_pct") is not None:
+            bef = f"{fmt_num(float(d['sebelum_pct']), 2)}% → " if d.get("sebelum_pct") is not None else ""
+            pct = f", porsi {bef}{fmt_num(float(d['setelah_pct']), 2)}%"
+        return f"{side} KSEI · {who}: {verb} {fmt_num(abs(delta), 0)} lbr{pct}"
+    if d.get("owner") and (str(d.get("form") or "").upper().removesuffix("/A") == "4" or d.get("transactions")):
+        from hedge.intel.importance import _form4_trade
+
+        buy, sell = _form4_trade(d)
+        if max(buy, sell) > 0:
+            who = str(d["owner"]) + (f" ({d['owner_title']})" if d.get("owner_title") else "")
+            side = "🟢 Akumulasi" if buy >= sell else "🔴 Distribusi"
+            verb = "beli" if buy >= sell else "jual"
+            return f"{side} orang dalam (Form 4) · {who}: {verb} US${fmt_num(max(buy, sell), 0)}"
+    return None
+
+
 def format_alert(it: IntelItem, symbols: list[str], summary: str, emergency: bool) -> str:
     icon = "🚨" if emergency else "🔎"
     head = f"{icon} [{_label(it)}] <b>{esc(', '.join(symbols))}</b>" if symbols else f"{icon} [{_label(it)}]"
     parts = [head, esc(it.title)]
-    if summary and summary.strip() != it.title.strip():
+    note = ownership_flow_note(it)
+    if note:
+        parts.append(esc(note))
+    elif summary and summary.strip() != it.title.strip():
         parts.append(esc(summary))
     parts.append(fmt_link(it.source, it.source_url))
     return " — ".join(parts)
@@ -265,7 +297,8 @@ def _run_intel(now: datetime, *, dry_run: bool) -> IntelRunResult:
         hit = [k for k in it.assets if k in watched]
         official_or_news = it.kind in ("fakta_resmi", "berita")
         rumor_ok = it.kind == "rumor" and (it.credibility or 0) >= EMERGENCY_RUMOR_MIN
-        if it.importance == "tinggi" and hit and (official_or_news or rumor_ok):
+        flow_note = ownership_flow_note(it)
+        if hit and ((it.importance == "tinggi" and (official_or_news or rumor_ok)) or flow_note is not None):
             keys = [f"{it.story_id}|{m}|{s}" for m, s in hit]
             fresh_keys = [k for k in keys if k not in alerted_keys and k not in claimed]
             if fresh_keys:

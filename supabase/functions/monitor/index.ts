@@ -4,7 +4,7 @@ import type { Db, Position, Rec } from "../_shared/db.ts";
 import { type Bar, type LifeEvent, type RecState, type Status, step } from "../_shared/lifecycle.ts";
 import { isOpen, type Market, wibDate, wibHour, wibMidnight } from "../_shared/markethours.ts";
 import { applyMicinCap, sizePosition } from "../_shared/sizing.ts";
-import { esc, fmtPrice } from "../_shared/telegram.ts";
+import { esc, fmtNum, fmtPrice } from "../_shared/telegram.ts";
 import { type IdxDay, runMarketAlerts } from "./market_alert.ts";
 import { runScheduler } from "./scheduler.ts";
 
@@ -34,29 +34,32 @@ function cursorAfter(bar: Bar, now: Date): string {
   return new Date(next <= now.getTime() ? next : bar.last_t).toISOString();
 }
 
-function describe(rec: Rec, ev: LifeEvent, entry: number | null | undefined): string {
+function describe(rec: Rec, ev: LifeEvent, entry: number | null | undefined, tp1Hit = false): string {
   const p = (x: number) => fmtPrice(x, rec.quote_ccy);
   const s = `<b>${esc(rec.symbol)}</b> (${MARKET_NAME[rec.market]})`;
+  const move = entry && entry > 0 ? ` (${((ev.price / entry - 1) * 100) >= 0 ? "+" : ""}${fmtNum((ev.price / entry - 1) * 100, 2)}% dari masuk ${p(entry)})` : "";
   switch (ev.kind) {
     case "aktif":
       return `🟢 ${s} masuk zona beli di ${p(ev.price)}. TP1 ${p(rec.tp1)} · TP2 ${p(rec.tp2)} · SL ${p(rec.sl)}`;
     case "tp1":
-      return `🎯 ${s} kena TP1 di ${p(ev.price)}: ambil sebagian, geser SL ke harga modal${
+      return `🎯 ${s} kena TP1 di ${p(ev.price)}${move}: alasan — target profit pertama tercapai, ambil sebagian & geser SL ke modal${
         entry ? ` (${p(entry)})` : ""}. TP2 ${p(rec.tp2)}`;
     case "tp2":
-      return `🏁 ${s} kena TP2 di ${p(ev.price)}. Selesai.`;
+      return `🏁 ${s} kena TP2 di ${p(ev.price)}${move}: alasan — target profit maksimal tercapai. Selesai.`;
     case "trailing":
-      return `🔒 ${s} kena trailing stop di ${p(ev.price)}.`;
-    case "sl":
-      return `🛑 ${s} kena SL di ${p(ev.price)}.`;
+      return `🔒 ${s} kena trailing stop di ${p(ev.price)}${move}: alasan — pengaman profit tersentuh setelah harga berbalik dari puncak.`;
+    case "sl": {
+      const why = tp1Hit ? "SL titik impas tersentuh setelah TP1" : "batas risiko aturan tersentuh";
+      return `🛑 ${s} kena SL di ${p(ev.price)}${move}: alasan — ${why}.`;
+    }
     case "kedaluwarsa":
       if (rec.force_exit_reason === "delist") {
         return `🚨 ${s} ditutup (kedaluwarsa): koin delist dari semua aplikasimu, harga terakhir ${p(ev.price)}.`;
       }
-      return `⌛ ${s} kedaluwarsa: batas waktu habis, harga ${p(ev.price)}.`;
+      return `⌛ ${s} kedaluwarsa${move}: tenggat waktu rekomendasi habis (${String(rec.expires_at).slice(0, 10)}), harga ${p(ev.price)}.`;
     case "tidak_terisi":
       if (rec.force_exit_reason === "delist") return `⌛ ${s} dibatalkan (tidak terisi): koin delist dari semua aplikasimu.`;
-      return `⌛ ${s} tidak terisi: harga tidak menyentuh zona masuk sampai batas waktu.`;
+      return `⌛ ${s} tidak terisi: harga tidak menyentuh zona masuk sampai tenggat waktu.`;
   }
 }
 
@@ -138,11 +141,12 @@ export async function runMonitor(d: MonitorDeps): Promise<{ errors: string[] }> 
       };
       if (ns.status !== rec.status) patch.status_at = nowIso;
       if (bar) Object.assign(patch, { last_checked_at: cursorAfter(bar, now), last_price: bar.close, last_price_at: nowIso });
+      const wasTp1 = rec.status === "tp1";
       await db.updateRec(rec.id, patch);
       Object.assign(rec, patch);
 
       for (const ev of res.events) {
-        const msg = describe(rec, ev, ns.entry_price);
+        const msg = describe(rec, ev, ns.entry_price, wasTp1);
         await db.insertEvent({ rec_id: rec.id, kind: ev.kind, price: ev.price, at: nowIso, message: msg });
         await simOnEvent(db, rec, ev, simPos, nowIso);
         if (!silenced.has(rec.id)) {
@@ -201,7 +205,7 @@ export async function runMonitor(d: MonitorDeps): Promise<{ errors: string[] }> 
           if (res.events.some((e) => e.kind === "tp1")) patch.tp1_hit = true;
           await db.updatePosition(pos.id, patch);
           for (const ev of res.events) {
-            const msg = `📍 Posisimu (beli ${fmtPrice(pos.entry_price, pos.quote_ccy)}): ${describe(syntheticRec, ev, pos.entry_price)}`;
+            const msg = `📍 Posisimu (beli ${fmtPrice(pos.entry_price, pos.quote_ccy)}): ${describe(syntheticRec, ev, pos.entry_price, !!pos.tp1_hit)}`;
             await db.insertEvent({ position_id: pos.id, kind: ev.kind, price: ev.price, at: nowIso, message: msg });
             await trySend(msg);
             if (EXPLAIN_KINDS.has(ev.kind)) await maybeExplain(d, pos.symbol, pos.market, ev.kind);
@@ -229,7 +233,7 @@ export async function runMonitor(d: MonitorDeps): Promise<{ errors: string[] }> 
       if (bar) Object.assign(patch, { last_price: bar.close, last_price_at: nowIso, last_checked_at: cursorAfter(bar, now) });
       await db.updatePosition(pos.id, patch);
       for (const ev of res.events) {
-        const msg = `📍 Posisimu (beli ${fmtPrice(pos.entry_price, rec.quote_ccy)}): ${describe(rec, ev, pos.entry_price)}`;
+        const msg = `📍 Posisimu (beli ${fmtPrice(pos.entry_price, rec.quote_ccy)}): ${describe(rec, ev, pos.entry_price, !!pos.tp1_hit)}`;
         await db.insertEvent({ position_id: pos.id, rec_id: rec.id, kind: ev.kind, price: ev.price, at: nowIso, message: msg });
         await trySend(msg);
         if (EXPLAIN_KINDS.has(ev.kind)) await maybeExplain(d, pos.symbol, pos.market, ev.kind);

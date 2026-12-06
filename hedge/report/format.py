@@ -193,9 +193,12 @@ def format_listing_micin(listings: list[dict], health: dict[str, dict], micin: l
 
 
 def format_whale(signals: list[dict], *, buys: list[tuple[str, float]], sells: list[tuple[str, float]],
-                 day: str | None) -> list[str]:
-    """Seksi Whale: sinyal on-chain terkuat 24 jam dan net asing terbesar BEI di hari bursa terakhir."""
-    lines = [f"• {fmt_link(s['title'], s.get('url'))}" for s in signals]
+                 day: str | None, actors: list[dict] | None = None) -> list[str]:
+    """Seksi Whale: sinyal on-chain terkuat 24 jam, pelaku akumulasi/distribusi saham, dan net asing BEI."""
+    lines = [f"• {fmt_link(s['title'], s.get('url'))}" + (f" ({esc(s['note'])})" if s.get("note") else "")
+             for s in signals]
+    for a in actors or []:
+        lines.append(f"• {esc(a['text'])} — {fmt_link(a.get('src', 'laporan'), a.get('url'))}")
     if day and (buys or sells):
         parts = []
         if buys:
@@ -213,7 +216,23 @@ def fmt_units(sizing: Sizing, market: str) -> str:
     return f"{_trim(fmt_num(sizing.units, 6 if sizing.units < 1 else 4))} {unit}"
 
 
-def format_pick(pick: Pick, sizing: Sizing) -> str:
+def fmt_deadline(dt, style: str) -> str:
+    """Tenggat rekomendasi dalam tanggal WIB."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    if isinstance(dt, str):
+        dt = datetime.fromisoformat(dt.replace("Z", "+00:00"))
+    wib = dt.astimezone(ZoneInfo("Asia/Jakarta"))
+    base = f"{wib.day} {BULAN[wib.month]} {wib.year}"
+    if style == "harian":
+        return f"{base} {wib:%H.%M} WIB (harian)"
+    if style == "swing":
+        return f"{base} (10 hari bursa)"
+    return f"{base} (90 hari)"
+
+
+def format_pick(pick: Pick, sizing: Sizing, *, compact: bool = False) -> str:
     a, lv = pick.asset, pick.levels
     ccy = a.quote_ccy or ("USD" if a.market == "US" else "IDR")
     p = lambda x: fmt_price(x, ccy)  # noqa: E731
@@ -228,20 +247,26 @@ def format_pick(pick: Pick, sizing: Sizing) -> str:
         f"TP1: {p(lv.tp1)} · TP2: {p(lv.tp2)} · SL: {p(lv.sl)} · Rasio {fmt_rr(lv.rr)}",
         f"Keyakinan: {pick.conviction}/10",
         f"Porsi: {porsi}",
-        f"Tesis: {esc(pick.thesis)}",
-        f"🐂 Bull: {esc(pick.bull)}",
-        f"🐻 Bear: {esc(pick.bear)}",
-        f"Sumber: {esc('; '.join(pick.sources) or '-')}",
     ]
-    if pick.links:
-        lines.append("Intel: " + " · ".join(fmt_link(t, u) for t, u in pick.links[:3]))
+    if pick.expires_at is not None:
+        lines.append(f"Tenggat: {esc(fmt_deadline(pick.expires_at, pick.style))}")
+    lines.append(f"Tesis: {esc(pick.thesis)}")
+    if not compact:
+        lines += [
+            f"🐂 Bull: {esc(pick.bull)}",
+            f"🐻 Bear: {esc(pick.bear)}",
+            f"Sumber: {esc('; '.join(pick.sources) or '-')}",
+        ]
+        if pick.links:
+            lines.append("Intel: " + " · ".join(fmt_link(t, u) for t, u in pick.links[:3]))
     return "\n".join(lines)
 
 
 def format_morning(stance: str, picks_by_market: dict, failures: list[str], sim_equity: float,
                    ai_ok: bool, notes: list[str] | None = None, catalysts: list[dict] | None = None,
                    rotation=None, listings: list[str] | None = None, whale: list[str] | None = None,
-                   crypto_mood=None, active_markets: tuple[str, ...] = ("IDX", "US", "CRYPTO")) -> str:
+                   crypto_mood=None, active_markets: tuple[str, ...] = ("IDX", "US", "CRYPTO"),
+                   *, compact: bool = False) -> str:
     out = ["<b>☀️ Laporan Pagi Tim AI</b>", f"Sikap makro: {STANCE_NAME.get(stance, esc(stance))}"]
     if active_markets != ("IDX", "US", "CRYPTO"):
         out.append("<i>Akhir pekan: bursa IDX &amp; US libur, analisis khusus Crypto.</i>")
@@ -257,7 +282,7 @@ def format_morning(stance: str, picks_by_market: dict, failures: list[str], sim_
             for i, (pick, sizing) in enumerate(items):
                 if i:
                     out.append("")
-                out.append(format_pick(pick, sizing))
+                out.append(format_pick(pick, sizing, compact=compact))
     if catalysts:
         out += ["", "<b>📅 Katalis 7 hari ke depan</b>"] + [fmt_catalyst_line(c) for c in catalysts]
     rot_lines = format_rotation(rotation) if rotation is not None else []

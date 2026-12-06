@@ -24,6 +24,8 @@ def w(monkeypatch):
     monkeypatch.setattr(weekly.attribution, "performance_report", lambda since: st["perf"])
     monkeypatch.setattr(weekly.attribution, "agent_report", lambda since: st["agents"])
     monkeypatch.setattr(weekly.track_record, "load", lambda now=None: weekly.track_record.TrackRecord())
+    monkeypatch.setattr(weekly.postmortem, "weekly_postmortem", lambda now, dry_run=False: None)
+    monkeypatch.setattr(weekly.postmortem, "monthly_postmortem", lambda now, dry_run=False: None)
     monkeypatch.setattr(weekly.discipline, "discipline_report", lambda since, now=None: st["disc"])
     monkeypatch.setattr(weekly.auditor, "audit_week", lambda now: st["audit"])
     monkeypatch.setattr(weekly.auditor, "submit_proposals",

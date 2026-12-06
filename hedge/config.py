@@ -20,6 +20,7 @@ RISK_PCT: dict[str, float] = {
 MIN_RR: dict[str, float] = {"L1": 2.0, "L2": 2.0, "L3": 2.0, "MAJOR": 2.0, "ALT": 2.0, "MICIN": 3.0}
 
 MAX_PICKS_PER_MARKET = 3
+MAX_PICKS_PER_DAY = 3
 MIN_CONVICTION = 5
 FULL_CONVICTION = 7
 MICIN_MAX_EXPOSURE = 0.10

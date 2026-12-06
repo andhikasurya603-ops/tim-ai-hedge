@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Literal
 
 import pandas as pd
@@ -58,6 +59,7 @@ class Pick:
     bear: str
     sources: list[str] = field(default_factory=list)
     links: list[tuple[str, str]] = field(default_factory=list)  # (judul, url) intel teratas, maks 3
+    expires_at: datetime | None = None
 
 
 @dataclass

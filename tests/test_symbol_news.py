@@ -56,6 +56,22 @@ def test_merge_dedupes_by_url_and_title():
     assert [i.title for i in merged] == ["BBCA cetak laba rekor", "BBCA bagi dividen - Detik"]
 
 
+def test_merge_and_top_intel_dedup_near_identical_title_and_body():
+    from hedge.agents.thesis import top_intel
+
+    a = IntelItem(kind="berita", source="detik", source_url="https://detik.com/1",
+                  title="Bitcoin tembus level tertinggi baru didorong arus masuk ETF spot AS - Detik",
+                  summary="Arus dana ETF spot Bitcoin mencatat rekor pembelian institusi selama sepekan terakhir.")
+    b = IntelItem(kind="berita", source="kontan", source_url="https://kontan.co.id/2",
+                  title="Bitcoin cetak level tertinggi baru didorong arus masuk ETF spot AS - Kontan",
+                  summary="Berita pasar crypto hari ini.")
+    c = IntelItem(kind="berita", source="coindesk", source_url="https://coindesk.com/3",
+                  title="Kabar kripto sore ini",
+                  summary="Arus dana ETF spot Bitcoin mencatat rekor pembelian institusi selama sepekan terakhir!")
+    assert len(symbol_news.merge([a], [b, c])) == 1
+    assert len(top_intel([a, b, c])) == 1
+
+
 def test_enrich_caps_and_fails_soft(monkeypatch):
     calls = []
 

@@ -519,7 +519,7 @@ def insert_opinions(rec_id: str, ops: list) -> None:
 def finished_recs(since: datetime) -> list[dict]:
     """Rekomendasi yang selesai (tp2/trailing/sl/kedaluwarsa) sejak `since`."""
     return (client().table("recommendations")
-            .select("id,market,symbol,tier,style,status,status_at,fill_price,sl,tp1,tp2,rule_version,conviction")
+            .select("id,market,symbol,tier,style,status,status_at,fill_price,sl,tp1,tp2,rule_version,conviction,thesis")
             .in_("status", list(FINISHED_STATUSES)).gte("status_at", _iso(since)).execute().data)
 
 

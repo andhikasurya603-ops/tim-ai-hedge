@@ -14,7 +14,7 @@ from urllib.parse import urlencode
 import httpx
 
 from hedge.intel import news
-from hedge.intel.normalize import IntelItem
+from hedge.intel.normalize import IntelItem, dedup_items
 from hedge.intel.sources import Source
 from hedge.models import Asset
 
@@ -61,17 +61,7 @@ def _title_key(title: str) -> str:
 
 
 def merge(stored: list, extra: list[IntelItem]) -> list:
-    out = list(stored)
-    seen_hash = {getattr(i, "hash", None) for i in stored}
-    seen_title = {_title_key(i.title) for i in stored}
-    for it in extra:
-        k = _title_key(it.title)
-        if it.hash in seen_hash or k in seen_title:
-            continue
-        seen_hash.add(it.hash)
-        seen_title.add(k)
-        out.append(it)
-    return out
+    return dedup_items(list(stored) + list(extra))
 
 
 def enrich(intel_by: dict, assets: list[Asset], since: datetime) -> None:

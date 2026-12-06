@@ -59,7 +59,11 @@ def test_report_has_catalyst_and_rotation_sections(fake, monkeypatch):  # noqa: 
     assert "Rapat FOMC" in text and "Cum date dividen BBCA" in text
     assert "Rapat jauh" not in text  # lewat 7 hari
     assert "Rotasi" in text and "Keuangan" in text and "Teknologi" in text and "AI" in text
-    assert 'href="https://idx.co.id/bbca-dividen"' in text  # pick menautkan intel teratas
+    from hedge.report.format import format_pick
+
+    pick, sizing, _, _ = fake.inserted[0]
+    assert any(u == "https://idx.co.id/bbca-dividen" for _, u in pick.links)
+    assert 'href="https://idx.co.id/bbca-dividen"' in format_pick(pick, sizing, compact=False)
 
 
 def test_budget_exhausted_midway_still_sends_report(fake, monkeypatch):  # noqa: F811

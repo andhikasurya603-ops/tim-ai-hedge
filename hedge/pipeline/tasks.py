@@ -551,10 +551,38 @@ def _alert_explain(symbol_and_kind: str, market: str | None = None) -> str:
         lambda: symbol_news.fetch(asset, now - timedelta(days=2)), "Berita per aset"))
     cats = check._safe_list(lambda: db.catalysts_between(today - timedelta(days=1), today + timedelta(days=7),
                                                          keys={(mkt, sym)}), "Katalis")
+    price_ctx = None
+    try:
+        from hedge.analysis.indicators import volume_ratio
+
+        df = prices.fetch_daily(asset, days=30)
+        if df is not None and len(df) >= 2:
+            c = df["close"].dropna()
+            chg1 = round((float(c.iloc[-1]) / float(c.iloc[-2]) - 1) * 100, 2)
+            chg5 = round((float(c.iloc[-1]) / float(c.iloc[-6]) - 1) * 100, 2) if len(c) > 5 else None
+            price_ctx = {"perubahan_1_hari_pct": chg1, "perubahan_5_hari_pct": chg5,
+                         "rasio_volume": round(volume_ratio(df), 2)}
+    except Exception as e:  # noqa: BLE001
+        log.info("Harga alert_explain gagal: %s", type(e).__name__)
+    wv = None
+    try:
+        w = stocks.whale_view(mkt, sym, save=False)
+        wv = w.data if w and w.data else None
+    except Exception:  # noqa: BLE001
+        pass
+    th = None
+    try:
+        th_row = db.get_thesis(mkt, sym)
+        th = (th_row or {}).get("body", {}).get("story") if isinstance(th_row, dict) else None
+    except Exception:  # noqa: BLE001
+        pass
     label = ALERT_KIND_LABEL.get(kind, kind)
     head = f"<b>🧠 Penjelasan Alert: {esc(sym)}</b> ({esc(label)})"
     payload = {
         "simbol": sym, "pasar": mkt, "jenis_alert": label,
+        "harga_terakhir": price_ctx,
+        "whale": wv,
+        "tesis_terakhir": th,
         "berita_48_jam": thesis.intel_brief(intel, 8),
         "katalis_dekat": thesis.catalyst_brief(cats[:6]),
     }

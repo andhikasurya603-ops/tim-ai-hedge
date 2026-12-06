@@ -15,8 +15,10 @@ from hedge.report.format import fmt_num
 from hedge.rules import Rules, load_rules
 
 Direction = Literal["beli", "jual", "ke_exchange", "dari_exchange", "transfer"]
-SignalKind = Literal["akumulasi_berulang", "dompet_baru_serempak", "dompet_tim_bergerak", "whale_ke_exchange"]
+SignalKind = Literal["akumulasi_berulang", "distribusi_berulang", "dompet_baru_serempak",
+                     "dompet_tim_bergerak", "whale_ke_exchange"]
 LabelFn = Callable[[str, str], "str | None"]
+WhoFn = Callable[[str, str], str]
 EXCLUDED = frozenset({"exchange", "pool", "burn"})
 
 
@@ -86,29 +88,50 @@ def _amt(x: float, symbol: str) -> str:
     return f"{fmt_num(x, 0 if x >= 100 else 4)} {symbol}"
 
 
+def _default_who(chain: str, address: str) -> str:
+    sa = f"{address[:6]}…{address[-4:]}" if len(address) > 12 else address
+    return f"dompet {sa}"
+
+
 def detect(symbol: str, activities: list[Activity], volume_24h: float | None, circulating: float | None, *,
            now: datetime, labels: LabelFn,
            wallet_age: Callable[[str, str], "timedelta | None"] | None = None,
-           rules: Rules | None = None) -> list[Signal]:
+           rules: Rules | None = None,
+           who: WhoFn | None = None) -> list[Signal]:
     """`volume_24h` dan `circulating` dalam unit token. `wallet_age(chain, alamat)` → umur dompet (None = tidak tahu)."""
     A = (rules or load_rules()).anomaly
+    actor = who or _default_who
     acts = [a for a in activities if labels(a.chain, a.address) not in EXCLUDED]
     out: list[Signal] = []
 
-    # akumulasi berulang
+    # akumulasi berulang & distribusi berulang (simetris)
     since = now - timedelta(hours=A["repeat_window_h"])
     buys: dict[tuple[str, str], list[Activity]] = defaultdict(list)
+    sells: dict[tuple[str, str], list[Activity]] = defaultdict(list)
     for a in acts:
-        if a.direction == "beli" and a.at >= since:
+        if a.at < since:
+            continue
+        if a.direction == "beli":
             buys[(a.chain, a.address)].append(a)
+        elif a.direction in ("jual", "ke_exchange"):
+            sells[(a.chain, a.address)].append(a)
     if volume_24h:
         for (chain, address), lst in sorted(buys.items()):
             total = sum(a.amount for a in lst)
             share = total / volume_24h
             if len(lst) >= A["repeat_buys"] and share >= A["repeat_min_share_of_volume"]:
                 out.append(Signal("akumulasi_berulang", [address],
-                                  f"satu dompet membeli {len(lst)} kali dalam {A['repeat_window_h']} jam, "
+                                  f"{actor(chain, address)} membeli {len(lst)} kali dalam {A['repeat_window_h']} jam, "
                                   f"total {_amt(total, symbol)} ({fmt_num(share * 100, 1)}% volume 24 jam)",
+                                  share, chain))
+        for (chain, address), lst in sorted(sells.items()):
+            total = sum(a.amount for a in lst)
+            share = total / volume_24h
+            if len(lst) >= A["repeat_buys"] and share >= A["repeat_min_share_of_volume"]:
+                out.append(Signal("distribusi_berulang", [address],
+                                  f"{actor(chain, address)} menjual/distribusi {len(lst)} kali dalam "
+                                  f"{A['repeat_window_h']} jam, total {_amt(total, symbol)} "
+                                  f"({fmt_num(share * 100, 1)}% volume 24 jam)",
                                   share, chain))
 
     # dompet baru membeli serempak
@@ -121,9 +144,11 @@ def detect(symbol: str, activities: list[Activity], volume_24h: float | None, ci
             if age is not None and age < timedelta(days=A["fresh_age_days"]):
                 young.append((chain, address))
         if len(young) >= A["fresh_wallets"]:
+            names = ", ".join(actor(c, a) for c, a in young[:3])
+            more = f" (+{len(young) - 3} lainnya)" if len(young) > 3 else ""
             out.append(Signal("dompet_baru_serempak", [a for _, a in young],
                               f"{len(young)} dompet berumur < {A['fresh_age_days']} hari membeli dalam "
-                              f"{A['fresh_window_h']} jam", len(young) / A["fresh_wallets"], young[0][0]))
+                              f"{A['fresh_window_h']} jam ({names}{more})", len(young) / A["fresh_wallets"], young[0][0]))
 
     # dompet tim bergerak
     team: dict[tuple[str, str], float] = defaultdict(float)
@@ -131,7 +156,8 @@ def detect(symbol: str, activities: list[Activity], volume_24h: float | None, ci
         if a.direction in ("transfer", "jual", "ke_exchange") and labels(a.chain, a.address) == "tim":
             team[(a.chain, a.address)] += a.amount
     for (chain, address), total in sorted(team.items()):
-        out.append(Signal("dompet_tim_bergerak", [address], f"dompet tim mengirim {_amt(total, symbol)}", 1.0, chain))
+        out.append(Signal("dompet_tim_bergerak", [address],
+                          f"{actor(chain, address)} mengirim {_amt(total, symbol)}", 1.0, chain))
 
     # whale ke exchange
     if circulating:
@@ -143,6 +169,6 @@ def detect(symbol: str, activities: list[Activity], volume_24h: float | None, ci
         for (chain, address), total in sorted(inflow.items()):
             if total >= limit:
                 out.append(Signal("whale_ke_exchange", [address],
-                                  f"satu dompet mengirim {_amt(total, symbol)} ke exchange "
+                                  f"{actor(chain, address)} mengirim {_amt(total, symbol)} ke exchange "
                                   f"({fmt_num(total / circulating * 100, 2)}% suplai beredar)", total / limit, chain))
     return out

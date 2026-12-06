@@ -193,12 +193,23 @@ def _listing_section(now: datetime, micin: list[str], failures: list[str] | None
 
 
 def _whale_section(now: datetime, dry_run: bool) -> list[str]:
-    """Sinyal on-chain terkuat 24 jam (maks 5) dan net asing terbesar BEI hari bursa terakhir."""
-    items = [it for it in (_safe(lambda: db.recent_intel(24), [], "Intel on-chain") or []) if it.kind == "onchain"]
-    items.sort(key=lambda it: float((it.data or {}).get("kekuatan") or 0), reverse=True)
-    signals = [{"title": it.title, "url": it.source_url} for it in items[:WHALE_SIGNALS]]
+    """Sinyal on-chain terkuat 24 jam (akumulasi/distribusi), pelaku KSEI/Form 4, dan net asing BEI."""
+    from hedge.pipeline.intel import ownership_flow_note
+
+    recent = _safe(lambda: db.recent_intel(24), [], "Intel whale") or []
+    onchain_items = [it for it in recent if it.kind == "onchain"]
+    onchain_items.sort(key=lambda it: float((it.data or {}).get("kekuatan") or 0), reverse=True)
+    signals = [{"title": it.title, "url": it.source_url, "note": it.summary} for it in onchain_items[:WHALE_SIGNALS]]
+    actors = []
+    for it in recent:
+        note = ownership_flow_note(it)
+        if note:
+            sym = ", ".join(s for _, s in it.assets[:2])
+            actors.append({"text": f"{sym}: {note}" if sym else note, "src": it.source, "url": it.source_url})
+        if len(actors) >= WHALE_SIGNALS:
+            break
     day, buys, sells = _safe(lambda: stocks.top_foreign(now, save=not dry_run), None, "Net asing BEI") or (None, [], [])
-    return format_whale(signals, buys=buys, sells=sells, day=day)
+    return format_whale(signals, buys=buys, sells=sells, day=day, actors=actors)
 
 
 def active_markets_for(now: datetime) -> tuple[str, ...]:
@@ -351,13 +362,24 @@ def run_morning(now: datetime, *, dry_run: bool = False) -> str:
                               r.levels.sl, fx, risk_scale=dd_scale)
             links = [(it.title, it.source_url) for it in thesis.top_intel(intel_by.get(r.asset.key, []))
                      if it.source_url][:3]
+            exp = expires_at(r.style, r.asset.market, now)
             pick = Pick(asset=r.asset, style=r.style, levels=r.levels, conviction=r.conviction,
                         risk_pct=s.risk_pct, thesis=r.thesis, bull=r.bull, bear=r.bear,
-                        sources=_sources(r.asset, r.fund is not None, r.tokenomics is not None), links=links)
+                        sources=_sources(r.asset, r.fund is not None, r.tokenomics is not None), links=links,
+                        expires_at=exp)
             fx_by_key[r.asset.key] = fx
             rows.append((pick, s))
         picks_by_market[m] = rows
     flat = [x for m in active_markets for x in picks_by_market[m]]
+    if len(flat) > config.MAX_PICKS_PER_DAY:
+        keep = {p.asset.key for p, _ in sorted(flat, key=lambda ps: (ps[0].conviction, ps[0].levels.rr),
+                                               reverse=True)[:config.MAX_PICKS_PER_DAY]}
+        for m in active_markets:
+            dropped = [p.asset.symbol for p, _ in picks_by_market[m] if p.asset.key not in keep]
+            if dropped:
+                notes.append(f"{', '.join(dropped)} dilewati: batas maks {config.MAX_PICKS_PER_DAY} rekomendasi/hari")
+            picks_by_market[m] = [ps for ps in picks_by_market[m] if ps[0].asset.key in keep]
+        flat = [x for m in active_markets for x in picks_by_market[m]]
     capped = apply_micin_cap([s for _, s in flat], [p.asset.tier for p, _ in flat], capital, existing_micin)
     capped = apply_total_risk_cap(capped, capital, existing_risk)
     it = iter(capped)
@@ -375,12 +397,14 @@ def run_morning(now: datetime, *, dry_run: bool = False) -> str:
     picks_by_market = filtered
 
     # 5. simpan
+    rec_buttons: list[tuple[str, str]] = []
     if not dry_run:
         for m in active_markets:
             for p, s in picks_by_market[m]:
                 rec_id = db.insert_recommendation(p, s, fx_at_entry=fx_by_key[p.asset.key],
-                                                  expires_at=expires_at(p.style, p.asset.market, now),
+                                                  expires_at=p.expires_at or expires_at(p.style, p.asset.market, now),
                                                   price_source=prices.price_source(p.asset))
+                rec_buttons.append((rec_id, p.asset.symbol))
                 an = analyzed_by_key.get(p.asset.key)
                 wv = whale_by.get(p.asset.key)
                 if an is not None:
@@ -389,7 +413,7 @@ def run_morning(now: datetime, *, dry_run: bool = False) -> str:
                         None, "Atribusi agent", failures)
         _safe(lambda: db.snapshot_equity(now.astimezone(WIB).date()), None, "Snapshot ekuitas", failures)
 
-    # 6. laporan
+    # 6. laporan (ringkas + tombol 📄 Lengkap per pilihan)
     pick_keys = {p.asset.key for m in active_markets for p, _ in picks_by_market[m]}
     report_cats = _cat_rows(cats, today, CATALYST_REPORT_DAYS, pick_keys | set(open_keys) | set(user_keys))
     micin = [p.asset.symbol for p, _ in picks_by_market.get("CRYPTO", []) if p.asset.tier == "MICIN"]
@@ -397,9 +421,13 @@ def run_morning(now: datetime, *, dry_run: bool = False) -> str:
                           catalysts=report_cats[:CATALYST_REPORT_MAX], rotation=rot, crypto_mood=mood,
                           listings=_safe(lambda: _listing_section(now, micin, failures), [], "Listing baru", failures),
                           whale=_safe(lambda: _whale_section(now, dry_run), [], "Whale", failures),
-                          active_markets=active_markets)
+                          active_markets=active_markets, compact=True)
     if not dry_run:
-        telegram.send(text)
+        markup = None
+        if rec_buttons:
+            btns = [{"text": f"📄 Lengkap {sym}", "callback_data": f"rec:{rid}"} for rid, sym in rec_buttons]
+            markup = {"inline_keyboard": [btns[i:i + 3] for i in range(0, len(btns), 3)]}
+        telegram.send(text, **({"reply_markup": markup} if markup else {}))
         _check_heartbeat(now, dry_run)
         _update_theses(picks_by_market, analyzed, intel_by, cats, today)
         from hedge.intel import earnings_result
