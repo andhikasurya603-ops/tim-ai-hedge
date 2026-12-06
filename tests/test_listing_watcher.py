@@ -114,16 +114,17 @@ def all_live(st, lists):
     st["live"] = {ex: True for ex in EX}  # keempat halaman terbaca (exchange tanpa daftar = kosong)
 
 
-def test_new_coin_on_any_app_triggers_flash_once(env, monkeypatch):
+def test_new_coin_on_any_app_alerts_info_only_once(env, monkeypatch):
     fdb = FakeDb([row("Tokocrypto", "BTC"), row("Pintu", "BTC")])
     monkeypatch.setattr(listing, "db", fdb)
     all_live(env, {"Tokocrypto": {"BTC", "NEWC"}, "Pintu": {"BTC"}})
     listing.run_listing(NOW)
-    assert env["flash"] == [("CRYPTO", "NEWC", "listing baru di Tokocrypto")]
-    # muncul juga di Pintu kemudian: sudah aktif di Tokocrypto → tidak ada kilat lagi
+    assert env["flash"] == [] and any("Koin baru di Tokocrypto: <b>NEWC</b>" in s for s in env["sent"])
+    # muncul juga di Pintu kemudian: sudah dikabari sebelumnya → tidak dobel
+    n_sent = len(env["sent"])
     all_live(env, {"Tokocrypto": {"BTC", "NEWC"}, "Pintu": {"BTC", "NEWC"}})
     listing.run_listing(NOW + timedelta(minutes=10))
-    assert len(env["flash"]) == 1
+    assert len(env["sent"]) == n_sent
 
 
 def test_announced_never_triggers_flash(env, monkeypatch):

@@ -241,12 +241,14 @@ def format_pick(pick: Pick, sizing: Sizing) -> str:
 def format_morning(stance: str, picks_by_market: dict, failures: list[str], sim_equity: float,
                    ai_ok: bool, notes: list[str] | None = None, catalysts: list[dict] | None = None,
                    rotation=None, listings: list[str] | None = None, whale: list[str] | None = None,
-                   crypto_mood=None) -> str:
+                   crypto_mood=None, active_markets: tuple[str, ...] = ("IDX", "US", "CRYPTO")) -> str:
     out = ["<b>☀️ Laporan Pagi Tim AI</b>", f"Sikap makro: {STANCE_NAME.get(stance, esc(stance))}"]
+    if active_markets != ("IDX", "US", "CRYPTO"):
+        out.append("<i>Akhir pekan: bursa IDX &amp; US libur, analisis khusus Crypto.</i>")
     if not ai_ok:
         out += ["", "Analisis AI tidak tersedia hari ini, jadi tidak ada rekomendasi."]
     else:
-        for market in ("IDX", "US", "CRYPTO"):
+        for market in active_markets:
             out += ["", f"<b>— {MARKET_NAME[market]} —</b>"]
             items = picks_by_market.get(market) or []
             if not items:

@@ -306,14 +306,12 @@ export async function runMonitor(d: MonitorDeps): Promise<{ errors: string[] }> 
 const HOUR = 3600_000;
 const STALE_REALERT = 6 * HOUR;
 
-// Jadwal terakhir (UTC) yang batas waktunya (+1 jam) sudah lewat.
+// Jadwal terakhir (UTC) yang batas waktunya (+1 jam) sudah lewat: 20.00 WIB (13.00 UTC) dan 00.00 WIB (17.00 UTC).
 function lastEveningDue(now: Date): Date | null {
   let best: Date | null = null;
   for (let d = 0; d <= 3; d++) {
     const day = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - d));
-    const slots = [new Date(day.getTime() + 13 * HOUR)]; // 20.00 WIB setiap hari
-    const dow = day.getUTCDay();
-    if (dow >= 1 && dow <= 5) slots.push(new Date(day.getTime() + 9.5 * HOUR)); // 16.30 WIB hari kerja
+    const slots = [new Date(day.getTime() + 13 * HOUR), new Date(day.getTime() + 17 * HOUR)];
     for (const s of slots) {
       if (s.getTime() + HOUR <= now.getTime() && (!best || s > best)) best = s;
     }

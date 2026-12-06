@@ -19,10 +19,12 @@ from hedge import runlog
 from hedge.agents import budget
 from hedge.agents.llm import LLMUnavailable, ask_json
 from hedge.agents.thesis import top_intel
+from hedge.analysis import crypto_mood, macro
 from hedge.intel import calendar_alert
 from hedge.intel.rotation import IDX_INDEX_PATH, IDX_SECTORS
 from hedge.notify import telegram
-from hedge.report.format import esc, fmt_catalyst_line, fmt_day, fmt_intel_line, fmt_num, fmt_price, fmt_signed_pct
+from hedge.report.format import (esc, fmt_catalyst_line, fmt_day, fmt_intel_line, fmt_num,
+                                 fmt_price, fmt_signed_pct, format_crypto_mood)
 from hedge.store import db
 
 log = logging.getLogger(__name__)
@@ -32,9 +34,9 @@ PROMPT = Path(__file__).resolve().parents[1] / "agents" / "prompts" / "evening.m
 HARI = ("Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu")
 STATUS_NAME = {"menunggu": "menunggu harga masuk", "aktif": "aktif", "tp1": "TP1 tercapai, sisa jalan"}
 FUTURES = {"ES=F": "S&P 500 (ES=F)", "NQ=F": "Nasdaq 100 (NQ=F)"}
-SCHEDULE_MODE = {"5 10 * * 1-5": "sore", "0 13 * * *": "malam"}
-DISCLOSURE_MAX = 10
-INTEL_MAX = 8
+SCHEDULE_MODE = {"0 17 * * *": "tengah_malam", "0 13 * * *": "malam", "5 10 * * 1-5": "tengah_malam"}
+DISCLOSURE_MAX = 8
+INTEL_MAX = 6
 
 
 class Opening(BaseModel):
@@ -180,80 +182,126 @@ def _next_weekday(d: date) -> date:
     return d
 
 
+def _last_weekday(d: date) -> date:
+    while d.weekday() >= 5:
+        d -= timedelta(days=1)
+    return d
+
+
+def _snap_line(snap: dict, key: str, label: str, decimals: int = 2) -> str | None:
+    v = snap.get(key)
+    if not isinstance(v, dict) or v.get("terakhir") is None:
+        return None
+    chg = f" ({_pct(v['chg_1h_pct'])})" if v.get("chg_1h_pct") is not None else ""
+    return f"{label}: {fmt_num(float(v['terakhir']), decimals)}{chg}"
+
+
 # ---------- ringkasan ----------
 
-def run_afternoon(now: datetime, *, dry_run: bool = False) -> str:
-    """Ringkasan sore saham Indo. Akhir pekan atau tanpa candle IHSG hari itu (libur bursa) → dilewati ("")."""
+def run_midnight(now: datetime, *, dry_run: bool = False) -> str:
+    """Rangkuman jam 00.00 WIB: makro dunia, saham US, crypto, dan saham Indo + insight tim AI (tanpa rekomendasi)."""
     local = now.astimezone(WIB)
     today = local.date()
-    if today.weekday() >= 5:
-        log.info("Akhir pekan: ringkasan sore dilewati")
-        return ""
-    day = idx_day(today)
-    if day is None:
-        log.info("Tidak ada candle IHSG hari ini (libur bursa): ringkasan sore dilewati")
-        return ""
+    utc = now.astimezone(timezone.utc)
     failures: list[str] = []
-    recs = [r for r in _safe(db.open_recommendations, [], "Rekomendasi terbuka", failures) if r["market"] == "IDX"]
-    intel = _safe(lambda: db.recent_intel(30), [], "Intel", failures)
-    disclosures = top_intel([it for it in intel if it.kind == "fakta_resmi" and _in_market(it, "IDX")
-                             and _when(it) and _when(it).astimezone(WIB).date() == today], DISCLOSURE_MAX)
-    nd = _next_weekday(today)
-    cats = [c for c in _safe(lambda: db.catalysts_between(nd, nd), [], "Katalis", failures)
-            if c["market"] == "IDX" or not c.get("symbol")][:10]
 
-    has_activity = bool(recs) or any(it.importance == "tinggi" for it in disclosures) or abs(day.chg_pct) >= 1.5
-    facts = {"ihsg_pct": round(day.chg_pct, 2), "sektor": [(n, round(x, 2)) for n, x in day.sectors],
-             "keterbukaan": [it.title for it in disclosures], "katalis_besok": [c["title"] for c in cats],
-             "rekomendasi": [(r["symbol"], r["status"]) for r in recs]}
-    para = _opening("sore", facts) if has_activity else None
+    snap = _safe(macro.snapshot, {}, "Data makro dunia", failures) or {}
+    fut = _safe(us_futures, [], "Futures US", failures)
+    mood = _safe(crypto_mood.snapshot, None, "Suasana pasar crypto", failures)
+    if mood is not None:
+        failures += [f"{n}: gagal" for n in mood.failures]
 
-    out = [f"<b>🌇 Ringkasan Sore</b> · {HARI[today.weekday()]}, {fmt_day(today)}"]
+    idx_ref = _last_weekday(today - timedelta(days=1) if local.hour < 16 else today)
+    day = _safe(lambda: idx_day(idx_ref), None, "IHSG & sektor BEI", failures)
+
+    intel = _safe(lambda: db.recent_intel(32), [], "Intel", failures)
+    us_intel = top_intel([it for it in intel if _in_market(it, "US") and it.importance in ("tinggi", "sedang")
+                          and _when(it) and _when(it) >= utc - timedelta(hours=24)], INTEL_MAX)
+    cr_intel = top_intel([it for it in intel if _in_market(it, "CRYPTO") and it.importance in ("tinggi", "sedang")
+                          and _when(it) and _when(it) >= utc - timedelta(hours=24)], INTEL_MAX)
+    idx_intel = top_intel([it for it in intel if _in_market(it, "IDX")
+                           and (it.kind == "fakta_resmi" or it.importance in ("tinggi", "sedang"))
+                           and _when(it) and _when(it) >= utc - timedelta(hours=32)], DISCLOSURE_MAX)
+
+    facts = {
+        "makro": {k: snap[k] for k in ("S&P 500", "Nasdaq", "US10Y", "USD/IDR", "BTC", "Dominasi BTC %")
+                  if snap.get(k) is not None},
+        "futures_us": [(n, round(x, 2)) for n, x in fut],
+        "ihsg": ({"tgl": idx_ref.isoformat(), "pct": round(day.chg_pct, 2),
+                  "sektor": [(n, round(x, 2)) for n, x in day.sectors[:3]]} if day else None),
+        "intel_us": [it.title for it in us_intel[:5]],
+        "intel_crypto": [it.title for it in cr_intel[:5]],
+        "intel_idx": [it.title for it in idx_intel[:5]],
+    }
+    para = _opening("tengah_malam", facts)
+
+    out = [f"<b>🌃 Rangkuman Tengah Malam (00.00 WIB)</b> · {HARI[local.weekday()]}, {fmt_day(today)}"]
     if para:
-        out += ["", esc(para)]
-    out += ["", f"IHSG: {fmt_num(day.close, 2)} ({_pct(day.chg_pct)})"]
-    if day.sectors:
-        top = ", ".join(f"{esc(n)} {_pct(x)}" for n, x in day.sectors[:3])
-        bottom = ", ".join(f"{esc(n)} {_pct(x)}" for n, x in day.sectors[-3:]) if len(day.sectors) > 3 else ""
-        out.append(f"Sektor terkuat: {top}" + (f" · terlemah: {bottom}" if bottom else ""))
-    out += ["", "<b>Rekomendasi saham Indo terbuka</b>"] + ([_rec_line(r) for r in recs] or ["• tidak ada"])
-    out += ["", "<b>Keterbukaan informasi penting hari ini</b>"]
-    out += [fmt_intel_line(it) for it in disclosures] or ["• tidak ada"]
-    out += ["", f"<b>Katalis besok</b> ({fmt_day(nd)})"] + ([fmt_catalyst_line(c) for c in cats] or ["• tidak ada"])
+        out += ["", f"<b>Insight:</b> {esc(para)}"]
+
+    macro_parts = [x for x in (
+        _snap_line(snap, "US10Y", "Yield US 10Y"),
+        _snap_line(snap, "USD/IDR", "USD/IDR", 0),
+    ) if x]
+    if fut:
+        macro_parts.append("Futures US: " + ", ".join(f"{esc(n)} {_pct(x)}" for n, x in fut))
+    out += ["", "<b>🌍 Makro Dunia</b>"] + (macro_parts or ["• data makro belum tersedia"])
+
+    us_head = [x for x in (_snap_line(snap, "S&P 500", "S&P 500"), _snap_line(snap, "Nasdaq", "Nasdaq")) if x]
+    out += ["", "<b>🇺🇸 Saham US</b>" + (f" · {' · '.join(us_head)}" if us_head else "")]
+    out += [fmt_intel_line(it) for it in us_intel] or ["• tidak ada berita penting 24 jam terakhir"]
+
+    cr_head = [x for x in (_snap_line(snap, "BTC", "BTC", 0),) if x]
+    if snap.get("Dominasi BTC %") is not None:
+        cr_head.append(f"Dominasi BTC {fmt_num(float(snap['Dominasi BTC %']), 1)}%")
+    out += ["", "<b>🪙 Crypto</b>" + (f" · {' · '.join(cr_head)}" if cr_head else "")]
+    if mood is not None:
+        out += format_crypto_mood(mood)
+    out += [fmt_intel_line(it) for it in cr_intel] or ["• tidak ada berita penting 24 jam terakhir"]
+
+    out += ["", f"<b>🇮🇩 Saham Indonesia</b> ({fmt_day(idx_ref)})"]
+    if day is not None:
+        out.append(f"IHSG: {fmt_num(day.close, 2)} ({_pct(day.chg_pct)})")
+        if day.sectors:
+            top = ", ".join(f"{esc(n)} {_pct(x)}" for n, x in day.sectors[:3])
+            bottom = ", ".join(f"{esc(n)} {_pct(x)}" for n, x in day.sectors[-3:]) if len(day.sectors) > 3 else ""
+            out.append(f"Sektor terkuat: {top}" + (f" · terlemah: {bottom}" if bottom else ""))
+    else:
+        out.append("• data IHSG hari bursa tersebut belum tersedia (libur bursa)")
+    out += [fmt_intel_line(it) for it in idx_intel] or ["• tidak ada keterbukaan/berita penting"]
+
     text = _finish(out, failures)
     if not dry_run:
         telegram.send(text)
     return text
 
 
+run_afternoon = run_midnight  # alias kompatibilitas ke belakang
+
+
 def run_night(now: datetime, *, dry_run: bool = False) -> str:
-    """Briefing malam: futures US, rekomendasi & intel US, kabar crypto 12 jam terakhir."""
+    """Briefing malam ringkas (20.00 WIB): agenda/katalis besok + status seluruh rekomendasi terbuka + futures US."""
     local = now.astimezone(WIB)
+    today = local.date()
+    tomorrow = today + timedelta(days=1)
     failures: list[str] = []
     fut = _safe(us_futures, [], "Futures US", failures)
     recs = _safe(db.open_recommendations, [], "Rekomendasi terbuka", failures)
-    intel = _safe(lambda: db.recent_intel(30), [], "Intel", failures)
-    utc = now.astimezone(timezone.utc)
-    us_intel = top_intel([it for it in intel if _in_market(it, "US") and it.importance in ("tinggi", "sedang")
-                          and _when(it) and _when(it) >= utc - timedelta(hours=24)], INTEL_MAX)
-    cr_intel = top_intel([it for it in intel if _in_market(it, "CRYPTO")
-                          and _when(it) and _when(it) >= utc - timedelta(hours=12)], INTEL_MAX)
-    us_recs = [r for r in recs if r["market"] == "US"]
-    cr_recs = [r for r in recs if r["market"] == "CRYPTO"]
+    cats = _safe(lambda: db.catalysts_between(tomorrow, tomorrow), [], "Katalis besok", failures)[:10]
 
-    facts = {"futures_pct": [(n, round(x, 2)) for n, x in fut], "intel_us": [it.title for it in us_intel],
-             "kabar_crypto": [it.title for it in cr_intel],
-             "rekomendasi": [(r["market"], r["symbol"], r["status"]) for r in us_recs + cr_recs]}
-    para = _opening("malam", facts)
+    has_activity = bool(recs or cats or any(abs(x) >= 1.0 for _, x in fut))
+    facts = {"futures_pct": [(n, round(x, 2)) for n, x in fut],
+             "katalis_besok": [c["title"] for c in cats],
+             "rekomendasi": [(r["market"], r["symbol"], r["status"]) for r in recs]}
+    para = _opening("malam", facts) if has_activity else None
 
-    out = [f"<b>🌙 Briefing Malam</b> · {HARI[local.weekday()]}, {fmt_day(local.date())}"]
+    out = [f"<b>🌙 Briefing Malam Ringkas (20.00 WIB)</b> · {HARI[local.weekday()]}, {fmt_day(today)}"]
     if para:
         out += ["", esc(para)]
     out += ["", "<b>Futures indeks US</b>: " + (" · ".join(f"{esc(n)} {_pct(x)}" for n, x in fut) or "tidak tersedia")]
-    out += ["", "<b>Rekomendasi saham US terbuka</b>"] + ([_rec_line(r) for r in us_recs] or ["• tidak ada"])
-    out += ["<b>Intel US penting</b> (24 jam)"] + ([fmt_intel_line(it) for it in us_intel] or ["• tidak ada"])
-    out += ["", "<b>Kabar crypto 12 jam terakhir</b>"] + ([fmt_intel_line(it) for it in cr_intel] or ["• tidak ada"])
-    out += ["<b>Rekomendasi crypto terbuka</b>"] + ([_rec_line(r) for r in cr_recs] or ["• tidak ada"])
+    out += ["", "<b>Status rekomendasi terbuka</b>"] + ([_rec_line(r) for r in recs] or ["• tidak ada"])
+    out += ["", f"<b>Agenda &amp; katalis besok</b> ({fmt_day(tomorrow)})"]
+    out += [fmt_catalyst_line(c) for c in cats] or ["• tidak ada"]
     cal_text, cal_keys, reminded = _calendar(now, failures)
     if cal_text:
         out += ["", cal_text]
@@ -270,10 +318,12 @@ def run_night(now: datetime, *, dry_run: bool = False) -> str:
 
 def mode_for(schedule: str, requested: str) -> str:
     """Mode dari jadwal cron workflow; workflow_dispatch memakai input `mode`."""
-    mode = (requested or "").strip() or SCHEDULE_MODE.get((schedule or "").strip(), "")
-    if mode not in ("sore", "malam"):
-        raise SystemExit(f"mode tidak dikenal: {mode!r} (jadwal {schedule!r})")
-    return mode
+    raw = (requested or "").strip() or SCHEDULE_MODE.get((schedule or "").strip(), "")
+    if raw == "sore":
+        raw = "tengah_malam"
+    if raw not in ("tengah_malam", "malam"):
+        raise SystemExit(f"mode tidak dikenal: {raw!r} (jadwal {schedule!r})")
+    return raw
 
 
 def main() -> None:
@@ -284,7 +334,7 @@ def main() -> None:
     a = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     mode = mode_for(a.schedule, a.mode)
-    run = run_afternoon if mode == "sore" else run_night
+    run = run_midnight if mode == "tengah_malam" else run_night
     now = datetime.now(timezone.utc)
     if a.dry_run:
         print(run(now, dry_run=True))

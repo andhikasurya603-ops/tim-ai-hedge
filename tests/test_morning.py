@@ -281,3 +281,13 @@ def test_zero_unit_pick_not_inserted_and_noted(fake, monkeypatch):
     text = morning.run_morning(NOW)
     assert fake.inserted == []
     assert "BBCA" in text and "dilewati" in text.lower()
+
+
+def test_weekend_morning_runs_crypto_only(fake, monkeypatch):
+    sat = datetime(2026, 12, 6, 0, 0, tzinfo=timezone.utc)  # Minggu 07.00 WIB
+    seen_markets = []
+    monkeypatch.setattr(roles, "analyze_market", lambda m, *a, **k: seen_markets.append(m) or [])
+    text = morning.run_morning(sat)
+    assert seen_markets == ["CRYPTO"]
+    assert "Crypto" in text and "Saham Indonesia" not in text and "Saham US" not in text
+    assert "Akhir pekan" in text

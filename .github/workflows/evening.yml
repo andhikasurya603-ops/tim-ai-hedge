@@ -2,14 +2,14 @@ name: evening
 
 on:
   schedule:
-    - cron: "5 10 * * 1-5"   # 17.05 WIB: ringkasan sore (dilewati saat libur bursa); setelah jam sibuk DeepSeek
-    - cron: "0 13 * * *"     # 20.00 WIB: briefing malam
+    - cron: "0 13 * * *"     # 20.00 WIB: briefing malam ringkas (agenda besok + status rekomendasi)
+    - cron: "0 17 * * *"     # 00.00 WIB: rangkuman tengah malam (makro dunia, US, crypto, IDX)
   workflow_dispatch:
     inputs:
       mode:
-        description: "sore atau malam"
+        description: "tengah_malam atau malam"
         type: choice
-        options: [sore, malam]
+        options: [tengah_malam, malam, sore]
         default: malam
 
 concurrency:

@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field, ValidationError, model_validator
 from hedge import config
 from hedge.agents import ai_cost, budget
 from hedge.agents.llm import ask_json
-from hedge.analysis import fundamentals
+from hedge.analysis import basis, fundamentals
 from hedge.analysis.indicators import atr, ema, rsi, volume_ratio
 from hedge.analysis.scanner import score
 from hedge.config import Market, Style
@@ -323,6 +323,7 @@ class Analyzed:
     fund: FundView | None
     tokenomics: dict | None = None
     reasons: list[Reason] = field(default_factory=list)
+    basis: list[str] = field(default_factory=list)
 
 
 def analyze_market(market: Market, stance: str, candidates: list[tuple[Asset, pd.DataFrame]],
@@ -344,36 +345,56 @@ def analyze_market(market: Market, stance: str, candidates: list[tuple[Asset, pd
     whale = ctx.get("whale") or {}
     market_ctx = {"rotasi": ctx["rotasi"]} if ctx.get("rotasi") else None
 
-    def extra(sym: str) -> dict:
+    def extra(sym: str, basis_list: list[str] | None = None, style: str | None = None) -> dict:
+        """Konteks per kandidat. Bila dasar setup sudah diketahui, hanya dimensi relevan yang dikirim."""
         d = {}
-        if intel.get(sym):
-            d["intel_7_hari"] = intel[sym]
+        if basis_list is None:  # tahap teknikal: grafik + arus + katalis (tanpa berita panjang)
+            if cats.get(sym):
+                d["katalis_14_hari"] = cats[sym]
+            if whale.get(sym):
+                d["whale"] = whale[sym]
+            return d
+        if intel.get(sym) and (style != "harian" or "fundamental" in basis_list):
+            d["intel_7_hari"] = intel[sym] if "fundamental" in basis_list else intel[sym][:3]
         if cats.get(sym):
             d["katalis_14_hari"] = cats[sym]
         if whale.get(sym):
-            d["whale"] = whale[sym]
+            a, _ = by_sym[sym]
+            if "arus" in basis_list:
+                d["whale"] = whale[sym]
+            elif basis.flow_direction(a.market, whale[sym]) < 0:
+                d["peringatan_arus"] = "arus dana/whale sedang keluar (distribusi)"
         return d
 
     by_sym = {a.symbol: (a, df) for a, df in candidates}
+    summaries = {a.symbol: indicator_summary(a, df) for a, df in candidates}
     tech = {v.symbol: v for v in technical_views(
-        market, [{**indicator_summary(a, df), **extra(a.symbol)} for a, df in candidates], context=market_ctx)}
+        market, [{**summaries[a.symbol], **extra(a.symbol)} for a, df in candidates], context=market_ctx)}
 
     levels: dict[str, Levels] = {}
+    bases: dict[str, list[str]] = {}
+    fund_metrics: dict[str, dict] = {}
     for sym, v in tech.items():
         if v.quality < MIN_QUALITY:
             continue
         a, df = by_sym[sym]
+        if market != "CRYPTO" and v.style != "harian":
+            fund_metrics[sym] = fundamentals.metrics(sym, market)
+        b = basis.classify(market, v.style, summaries[sym], whale=whale.get(sym), fund_metrics=fund_metrics.get(sym))
+        if not b:
+            b = ["teknikal"]  # sudah lolos skor teknikal >= MIN_QUALITY; hemat token dimensi lain
         lv = compute_levels(df, a.market, a.tier, v.style)
         if lv is not None:
             levels[sym] = lv
+            bases[sym] = b
     if not levels:
         return []
 
     funds: dict[str, FundView] = {}
     toks: dict[str, dict] = {}
     if market != "CRYPTO":
-        fund_items = [{"symbol": sym, "metrik": fundamentals.metrics(sym, market), **extra(sym)}
-                      for sym in levels if tech[sym].style in ("swing", "investasi")]
+        fund_items = [{"symbol": sym, "metrik": fund_metrics.get(sym) or {}, **extra(sym, bases[sym], tech[sym].style)}
+                      for sym in levels if basis.needs_fundamental(market, tech[sym].style, bases[sym])]
         try:
             funds = {f.symbol: f for f in fundamental_views(market, fund_items, context=market_ctx)}
         except budget.BudgetExhausted:
@@ -381,7 +402,8 @@ def analyze_market(market: Market, stance: str, candidates: list[tuple[Asset, pd
     else:
         from hedge.agents import tokenomics
 
-        top = sorted(levels, key=lambda s: tech[s].quality, reverse=True)[:TOKENOMICS_MAX]
+        need = [s for s in levels if basis.needs_tokenomics(market, tech[s].style)]
+        top = sorted(need, key=lambda s: tech[s].quality, reverse=True)[:TOKENOMICS_MAX]
         for sym in top:
             try:
                 tv = tokenomics.tokenomics_view(sym, job=budget.current_job() or "morning")
@@ -397,8 +419,9 @@ def analyze_market(market: Market, stance: str, candidates: list[tuple[Asset, pd
         a, _ = by_sym[sym]
         lv = levels[sym]
         d = {"symbol": sym, "nama": a.name, "lapis": a.tier, "gaya": tech[sym].style,
+             "dasar_setup": bases[sym],
              "teknikal": {"kualitas": tech[sym].quality, "catatan": tech[sym].notes},
-             "rasio_untung_rugi": round(lv.rr, 2), **extra(sym)}
+             "rasio_untung_rugi": round(lv.rr, 2), **extra(sym, bases[sym], tech[sym].style)}
         if sym in funds:
             d["fundamental"] = funds[sym].model_dump()
         if sym in toks:
@@ -424,5 +447,5 @@ def analyze_market(market: Market, stance: str, candidates: list[tuple[Asset, pd
         out.append(Analyzed(asset=a, style=tech[p.symbol].style, levels=levels[p.symbol], conviction=p.conviction,
                             thesis=p.thesis, bull=d.bull if d else "-", bear=d.bear if d else "-",
                             tech=tech[p.symbol], fund=funds.get(p.symbol), tokenomics=toks.get(p.symbol),
-                            reasons=list(p.reasons)))
+                            reasons=list(p.reasons), basis=bases[p.symbol]))
     return out

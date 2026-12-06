@@ -307,27 +307,8 @@ def read_anomaly_ai(sym: str, sig: anomaly.Signal, *, smart_present: bool, now: 
 
 
 def _maybe_flash(cands: list[tuple[str, anomaly.Signal]], smart_buyers: dict[str, bool], now: datetime) -> set[str]:
-    """Akumulasi berulang terkuat yang juga dibeli smart money → rapat kilat (maks 2 per hari). Kembalikan simbol ter-flash."""
-    flashed: set[str] = set()
-    if db.get_setting("flash_enabled") is not True:
-        return flashed
-    today = now.astimezone(WIB).strftime("%Y-%m-%d")
-    cnt = dict(db.get_setting("onchain_flash") or {})
-    n = int(cnt.get("n", 0)) if cnt.get("date") == today else 0
-    best: dict[str, anomaly.Signal] = {}
-    for sym, s in cands:
-        if s.kind == "akumulasi_berulang" and smart_buyers.get(sym) and (sym not in best or s.strength > best[sym].strength):
-            best[sym] = s
-    from hedge.listing.flash import run_flash
-
-    for sym, _ in sorted(best.items(), key=lambda kv: -kv[1].strength):
-        if n >= FLASH_PER_DAY:
-            break
-        n += 1
-        db.set_setting("onchain_flash", {"date": today, "n": n})
-        run_flash("CRYPTO", sym, "akumulasi on-chain + smart money")
-        flashed.add(sym)
-    return flashed
+    """Rekomendasi kilat dimatikan: rekomendasi hanya dari rapat pagi. Anomali tetap dikabarkan sebagai info."""
+    return set()
 
 
 def _smart_items(buys: list[tuple[str, str, list[str], float]], now: datetime,

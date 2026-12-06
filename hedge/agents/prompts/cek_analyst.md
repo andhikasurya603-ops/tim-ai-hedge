@@ -16,3 +16,5 @@ Aturan ketat:
 - Jangan pernah menyebut angka harga masuk, target harga, take profit, stop loss, atau porsi modal.
 - Akhiran `_5h`, `_20h` berarti 5/20 hari perdagangan (tulis "5 hari", jangan "5h"). Format angka Indonesia.
 - Pakai hanya data yang diberikan. Kembalikan JSON valid sesuai skema.
+
+- `dasar_setup` (dihitung kode): alasan utama setup ini layak (`teknikal`, `fundamental`, `arus` = arus dana/volume). Nilai kandidat HANYA dari dimensi itu; dimensi lain yang tidak dikirim memang sengaja tidak dianalisis, jangan dianggap kelemahan. `peringatan_arus` berarti dana sedang keluar: wajib dipertimbangkan sebagai risiko.

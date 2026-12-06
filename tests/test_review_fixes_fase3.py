@@ -197,20 +197,15 @@ def test_intel_url_date_is_wib(job):  # noqa: F811
     assert db.intel and "tgl=20261204" in db.intel[0].source_url
 
 
-# ---------- M15: alasan rapat kilat on-chain berbahasa Indonesia ----------
+# ---------- Rekomendasi hanya pagi hari: on-chain tidak memicu rapat kilat ----------
 
-def test_onchain_flash_reason_indonesian(monkeypatch):
+def test_onchain_never_triggers_flash(monkeypatch):
     from hedge.listing import flash
     from hedge.onchain import anomaly
 
-    st = {"flash_enabled": True}
-    monkeypatch.setattr(onchain.db, "get_setting", lambda k: st.get(k))
-    monkeypatch.setattr(onchain.db, "set_setting", lambda k, v: st.__setitem__(k, v))
-    got = []
-    monkeypatch.setattr(flash, "run_flash", lambda market, symbol, reason, **k: got.append(reason))
+    monkeypatch.setattr(flash, "run_flash", lambda *a, **k: pytest.fail("kilat dimatikan"))
     sig = anomaly.Signal("akumulasi_berulang", [addr(1)], "x", 0.5, "ethereum")
-    onchain._maybe_flash([("NEWC", sig)], {"NEWC": True}, NOW)
-    assert got == ["akumulasi on-chain + smart money"]
+    assert onchain._maybe_flash([("NEWC", sig)], {"NEWC": True}, NOW) == set()
 
 
 # ---------- I6: rapat kilat tidak membuat rekomendasi ganda ----------

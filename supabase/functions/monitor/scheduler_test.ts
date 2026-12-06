@@ -68,7 +68,7 @@ Deno.test("scheduler tidak memicu ulang bila GitHub schedule baru saja sukses", 
   assertEquals(dispatched, []);
 });
 
-Deno.test("scheduler memicu morning 06.30 WIB, evening sore 17.05, malam 20.00, dan weekly Minggu 19.00", async () => {
+Deno.test("scheduler memicu morning 06.30 WIB, malam 20.00, tengah malam 00.00, dan weekly Minggu 19.00", async () => {
   const db = new FakeDb();
   const dispatched: [string, Record<string, string> | undefined][] = [];
   const call = async (iso: string) => {
@@ -85,16 +85,18 @@ Deno.test("scheduler memicu morning 06.30 WIB, evening sore 17.05, malam 20.00, 
     });
   };
 
+  // Jumat 00.01 WIB = Kamis 17.01 UTC
+  await call("2026-12-03T17:01:00Z");
+  assertEquals(dispatched, [["evening.yml", { mode: "tengah_malam" }]]);
+  await call("2026-12-03T17:05:00Z");
+  assertEquals(dispatched, []);
+
   // Jumat 06.31 WIB = Kamis 23.31 UTC
   await call("2026-12-03T23:31:00Z");
   assertEquals(dispatched, [["morning.yml", undefined]]);
   // Panggilan kedua di hari sama tidak dobel
   await call("2026-12-03T23:35:00Z");
   assertEquals(dispatched, []);
-
-  // Jumat 17.06 WIB = Jumat 10.06 UTC
-  await call("2026-12-04T10:06:00Z");
-  assertEquals(dispatched, [["evening.yml", { mode: "sore" }]]);
 
   // Jumat 20.01 WIB = Jumat 13.01 UTC
   await call("2026-12-04T13:01:00Z");

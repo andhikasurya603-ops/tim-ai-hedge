@@ -242,15 +242,15 @@ Deno.test("job intel segar atau belum pernah dipasang → tidak ada peringatan",
   assertEquals([...x.sent, ...x2.sent].filter((t) => t.includes("basi") || t.includes("tidak jalan")).length, 0);
 });
 
-Deno.test("evening basi: tidak ada run ok sejak jadwal 16.30 WIB + 1 jam", async () => {
+Deno.test("evening basi: tidak ada run ok sejak jadwal 00.00 WIB + 1 jam", async () => {
   const db = new FakeDb();
-  db.runs = { evening: "2026-12-06T13:05:00Z" }; // malam Minggu jalan; sore Senin tidak
-  const x = deps(db, {}, new Date("2026-12-07T10:40:00Z")); // Senin 17.40 WIB
+  db.runs = { evening: "2026-12-06T13:05:00Z" }; // malam Minggu jalan; tengah malam (17.00 UTC) tidak
+  const x = deps(db, {}, new Date("2026-12-06T18:10:00Z")); // 01.10 WIB
   await runMonitor(x.d);
   assert(x.sent.some((t) => t.includes("evening")), x.sent.join("|"));
   const db2 = new FakeDb();
-  db2.runs = { evening: "2026-12-07T09:35:00Z" };
-  const x2 = deps(db2, {}, new Date("2026-12-07T10:40:00Z"));
+  db2.runs = { evening: "2026-12-06T17:05:00Z" };
+  const x2 = deps(db2, {}, new Date("2026-12-06T18:10:00Z"));
   await runMonitor(x2.d);
   assertEquals(x2.sent.filter((t) => t.includes("evening")).length, 0);
 });

@@ -8,8 +8,8 @@ from hedge.notify import telegram
 from hedge.pipeline import evening
 from hedge.store import db
 
-SAT = datetime(2026, 12, 5, 9, 30, tzinfo=timezone.utc)  # Sabtu 16.30 WIB
-THU_PM = datetime(2026, 12, 3, 9, 30, tzinfo=timezone.utc)  # Kamis 16.30 WIB
+SAT = datetime(2026, 12, 5, 17, 0, tzinfo=timezone.utc)  # Minggu 00.00 WIB
+THU_MID = datetime(2026, 12, 3, 17, 0, tzinfo=timezone.utc)  # Jumat 00.00 WIB
 THU_NIGHT = datetime(2026, 12, 3, 13, 0, tzinfo=timezone.utc)  # Kamis 20.00 WIB
 
 
@@ -46,41 +46,42 @@ def env(monkeypatch):
         st["jobs"].append(budget.current_job())
         return schema(paragraph=st["ai"])
 
+    monkeypatch.setattr(evening.macro, "snapshot", lambda: {
+        "S&P 500": {"terakhir": 6050.0, "chg_1h_pct": 0.4},
+        "Nasdaq": {"terakhir": 19500.0, "chg_1h_pct": 0.7},
+        "US10Y": {"terakhir": 4.2, "chg_1h_pct": -0.5},
+        "USD/IDR": {"terakhir": 16000.0, "chg_1h_pct": 0.1},
+        "BTC": {"terakhir": 98000.0, "chg_1h_pct": 1.2},
+        "Dominasi BTC %": 55.4,
+    })
+    monkeypatch.setattr(evening.crypto_mood, "snapshot", lambda: None)
     monkeypatch.setattr(evening, "ask_json", ask)
     monkeypatch.setattr(evening.calendar_alert, "build", lambda now, reminded=None, failures=None: (None, []))
     return st
 
 
-def test_afternoon_skips_weekend(env, monkeypatch):
-    called = []
-    monkeypatch.setattr(evening, "idx_day", lambda today: called.append(today))
-    assert evening.run_afternoon(SAT) == ""
-    assert env["sent"] == [] and called == []
-
-
-def test_afternoon_skips_exchange_holiday(env, monkeypatch):
-    monkeypatch.setattr(evening, "idx_day", lambda today: None)  # tidak ada candle IHSG hari itu
-    assert evening.run_afternoon(THU_PM) == ""
-    assert env["sent"] == []
-
-
-def test_afternoon_contents(env):
-    text = evening.run_afternoon(THU_PM)
+def test_midnight_covers_macro_us_crypto_idx(env):
+    text = evening.run_midnight(THU_MID)
     assert env["sent"] == [text]
-    for k in ("Ringkasan Sore", "Pasar ditutup melemah tipis.", "IHSG", "5.413", "-0,39%", "Keuangan",
-              "BBCA", "Rp9.500", "BBCA: jadwal dividen", "Katalis besok", "Cum date BBCA"):
+    for k in ("Rangkuman Tengah Malam (00.00 WIB)", "Makro Dunia", "Saham US", "Crypto", "Saham Indonesia",
+              "IHSG", "5.413", "-0,39%", "Keuangan", "NVDA 8-K", "BTC ETF arus masuk", "BBCA: jadwal dividen"):
         assert k in text, k
-    assert "NVDA" not in text and "BTC" not in text
     assert env["jobs"] == ["evening"]
 
 
-def test_night_lists_open_us_and_crypto(env):
+def test_midnight_runs_on_weekend_even_if_idx_closed(env, monkeypatch):
+    monkeypatch.setattr(evening, "idx_day", lambda today: None)
+    text = evening.run_midnight(SAT)
+    assert "Rangkuman Tengah Malam (00.00 WIB)" in text and "libur bursa" in text
+
+
+def test_night_is_concise_agenda_and_open_recs(env):
     text = evening.run_night(THU_NIGHT)
     assert env["sent"] == [text]
-    for k in ("Briefing Malam", "ES=F", "+0,3%", "NVDA", "US$101,50", "NVDA 8-K", "BTC", "BTC ETF arus masuk",
-              "menunggu"):
+    for k in ("Briefing Malam Ringkas (20.00 WIB)", "ES=F", "+0,3%", "BBCA", "NVDA", "US$101,50", "BTC",
+              "Agenda &amp; katalis besok", "Cum date BBCA"):
         assert k in text, k
-    assert "BBCA" not in text
+    assert "NVDA 8-K" not in text and "BTC ETF" not in text
 
 
 def test_no_ai_paragraph_when_budget_exhausted(env, monkeypatch):
@@ -101,10 +102,10 @@ def test_dry_run_sends_nothing(env):
 
 
 def test_mode_from_schedule():
-    assert evening.mode_for("5 10 * * 1-5", "") == "sore"  # 17.05 WIB: di luar jam sibuk DeepSeek
-    assert "30 9 * * 1-5" not in evening.SCHEDULE_MODE
+    assert evening.mode_for("0 17 * * *", "") == "tengah_malam"
     assert evening.mode_for("0 13 * * *", "") == "malam"
-    assert evening.mode_for("", "sore") == "sore"
+    assert evening.mode_for("", "tengah_malam") == "tengah_malam"
+    assert evening.mode_for("", "sore") == "tengah_malam"
     with pytest.raises(SystemExit):
         evening.mode_for("", "")
 
@@ -148,9 +149,10 @@ def test_night_dry_run_includes_calendar(env, monkeypatch):
     assert "⏰ kal" in text and env["sent"] == []
 
 
-def test_afternoon_skips_ai_on_quiet_day(env, monkeypatch):
+def test_night_skips_ai_on_quiet_day(env, monkeypatch):
     monkeypatch.setattr(db, "open_recommendations", lambda: [])
-    monkeypatch.setattr(db, "recent_intel", lambda hours=48: [])
-    text = evening.run_afternoon(THU_PM)
-    assert env["jobs"] == []  # hari tenang tanpa posisi/keterbukaan penting: tidak buang panggilan AI
-    assert "Ringkasan Sore" in text and "IHSG" in text
+    monkeypatch.setattr(db, "catalysts_between", lambda d1, d2, keys=None: [])
+    monkeypatch.setattr(evening, "us_futures", lambda: [("ES=F", 0.1)])
+    text = evening.run_night(THU_NIGHT)
+    assert env["jobs"] == []
+    assert "Briefing Malam Ringkas" in text

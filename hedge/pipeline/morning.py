@@ -201,9 +201,15 @@ def _whale_section(now: datetime, dry_run: bool) -> list[str]:
     return format_whale(signals, buys=buys, sells=sells, day=day)
 
 
+def active_markets_for(now: datetime) -> tuple[str, ...]:
+    """Senin–Jumat WIB: IDX, US, CRYPTO. Sabtu–Minggu WIB: hanya CRYPTO."""
+    return ("CRYPTO",) if now.astimezone(WIB).weekday() >= 5 else config.MARKETS
+
+
 def run_morning(now: datetime, *, dry_run: bool = False) -> str:
     failures: list[str] = []
     notes: list[str] = []
+    active_markets = active_markets_for(now)
 
     # 1. universe → harga → shortlist
     warnings: list[str] = []
@@ -213,8 +219,8 @@ def run_morning(now: datetime, *, dry_run: bool = False) -> str:
         "CRYPTO": lambda: universe.crypto_universe(warnings=warnings),
     }
     assets_by_market: dict[str, list[Asset]] = {}
-    for m, load in loaders.items():
-        assets_by_market[m] = _safe(load, [], f"{MARKET_NAME[m]}: daftar aset", failures)
+    for m in active_markets:
+        assets_by_market[m] = _safe(loaders[m], [], f"{MARKET_NAME[m]}: daftar aset", failures)
     all_assets = [a for lst in assets_by_market.values() for a in lst]
     if not dry_run and all_assets:
         _safe(lambda: db.save_assets(all_assets), None, "Simpan daftar aset", failures)
@@ -295,14 +301,14 @@ def run_morning(now: datetime, *, dry_run: bool = False) -> str:
     ai_ok = True
     stance = "normal"
     mv = None
-    analyzed: dict[str, list] = {m: [] for m in config.MARKETS}
+    analyzed: dict[str, list] = {m: [] for m in active_markets}
     try:
         with budget.job("morning"):
             mv = roles.macro_view({**snap, **macro_ctx})
             stance = mv.stance
             if not dry_run:
                 macro.save_macro_cache(snap, mv, now=now)
-            for m in config.MARKETS:
+            for m in active_markets:
                 cands = [(a, frames[a.key]) for a, _ in short if a.market == m]
                 if m == "US" and cands and not fx_usd:
                     failures.append("Saham US: kurs USD/IDR gagal, porsi tidak bisa dihitung")
@@ -311,17 +317,17 @@ def run_morning(now: datetime, *, dry_run: bool = False) -> str:
     except LLMUnavailable as e:
         ai_ok = False
         failures.append(f"AI: {e}")
-        analyzed = {m: [] for m in config.MARKETS}
+        analyzed = {m: [] for m in active_markets}
     except budget.BudgetExhausted:
         if mv is None:
             ai_ok = False
             failures.append("Kuota AI rapat pagi hari ini habis")
         else:  # hasil pasar yang sudah dianalisis tetap dilaporkan
-            done = [MARKET_NAME[m] for m in config.MARKETS if analyzed[m]]
+            done = [MARKET_NAME[m] for m in active_markets if analyzed[m]]
             failures.append("Kuota AI habis di tengah rapat: pasar yang belum selesai dianalisis dilewati"
                             + (f" (selesai: {', '.join(done)})" if done else ""))
 
-    analyzed_by_key = {r.asset.key: r for m in config.MARKETS for r in analyzed[m]}
+    analyzed_by_key = {r.asset.key: r for m in active_markets for r in analyzed[m]}
 
     # 4. porsi
     capital = float(_safe(lambda: db.get_setting("capital"), None, "Modal") or config.SIM_START_CAPITAL)
@@ -335,7 +341,7 @@ def run_morning(now: datetime, *, dry_run: bool = False) -> str:
     existing_risk = open_risk_idr(_safe(db.user_positions, [], "Risiko posisi terbuka") or [])
     picks_by_market: dict[str, list[tuple[Pick, Sizing]]] = {}
     fx_by_key: dict[tuple[str, str], float] = {}
-    for m in config.MARKETS:
+    for m in active_markets:
         rows: list[tuple[Pick, Sizing]] = []
         for r in analyzed[m]:
             if r.conviction < config.MIN_CONVICTION:
@@ -351,12 +357,12 @@ def run_morning(now: datetime, *, dry_run: bool = False) -> str:
             fx_by_key[r.asset.key] = fx
             rows.append((pick, s))
         picks_by_market[m] = rows
-    flat = [x for m in config.MARKETS for x in picks_by_market[m]]
+    flat = [x for m in active_markets for x in picks_by_market[m]]
     capped = apply_micin_cap([s for _, s in flat], [p.asset.tier for p, _ in flat], capital, existing_micin)
     capped = apply_total_risk_cap(capped, capital, existing_risk)
     it = iter(capped)
     filtered: dict[str, list[tuple[Pick, Sizing]]] = {}
-    for m in config.MARKETS:
+    for m in active_markets:
         kept: list[tuple[Pick, Sizing]] = []
         for p, _ in picks_by_market[m]:
             s = next(it)
@@ -370,7 +376,7 @@ def run_morning(now: datetime, *, dry_run: bool = False) -> str:
 
     # 5. simpan
     if not dry_run:
-        for m in config.MARKETS:
+        for m in active_markets:
             for p, s in picks_by_market[m]:
                 rec_id = db.insert_recommendation(p, s, fx_at_entry=fx_by_key[p.asset.key],
                                                   expires_at=expires_at(p.style, p.asset.market, now),
@@ -384,13 +390,14 @@ def run_morning(now: datetime, *, dry_run: bool = False) -> str:
         _safe(lambda: db.snapshot_equity(now.astimezone(WIB).date()), None, "Snapshot ekuitas", failures)
 
     # 6. laporan
-    pick_keys = {p.asset.key for m in config.MARKETS for p, _ in picks_by_market[m]}
+    pick_keys = {p.asset.key for m in active_markets for p, _ in picks_by_market[m]}
     report_cats = _cat_rows(cats, today, CATALYST_REPORT_DAYS, pick_keys | set(open_keys) | set(user_keys))
     micin = [p.asset.symbol for p, _ in picks_by_market.get("CRYPTO", []) if p.asset.tier == "MICIN"]
     text = format_morning(stance, picks_by_market, failures, sim_eq, ai_ok, notes,
                           catalysts=report_cats[:CATALYST_REPORT_MAX], rotation=rot, crypto_mood=mood,
                           listings=_safe(lambda: _listing_section(now, micin, failures), [], "Listing baru", failures),
-                          whale=_safe(lambda: _whale_section(now, dry_run), [], "Whale", failures))
+                          whale=_safe(lambda: _whale_section(now, dry_run), [], "Whale", failures),
+                          active_markets=active_markets)
     if not dry_run:
         telegram.send(text)
         _check_heartbeat(now, dry_run)

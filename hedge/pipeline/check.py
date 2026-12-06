@@ -13,7 +13,7 @@ from datetime import datetime, timedelta, timezone
 from hedge import config, runlog
 from hedge.agents import ai_cost, budget, roles, thesis, tokenomics
 from hedge.agents.llm import LLMUnavailable
-from hedge.analysis import fundamentals, macro
+from hedge.analysis import basis, fundamentals, macro
 from hedge.data import defillama, listings, prices, universe
 from hedge.data.universe import IDX_MANUAL, IDX_VENUES, classify_tier
 from hedge.intel import symbol_news
@@ -299,8 +299,11 @@ def build_check(symbol: str, market: str | None = None, *, save_thesis: bool = T
             analyst_payload["metrik_fundamental"] = fund_metrics
         an = roles.check_analyst(asset.market, analyst_payload)
         tech = an.tech
-        fund = an.fund if asset.market != "CRYPTO" else None
-        if asset.market == "CRYPTO":
+        # Bedah dasar setup (kode, Rp0): hanya dimensi relevan yang dibawa ke tahap 2–3
+        setup_basis = basis.classify(asset.market, tech.style, summary, whale=ctx.get("whale"),
+                                     fund_metrics=fund_metrics)
+        fund = an.fund if basis.needs_fundamental(asset.market, tech.style, setup_basis) else None
+        if basis.needs_tokenomics(asset.market, tech.style):
             try:
                 tok = tokenomics.tokenomics_view(sym, job="cek")
             except budget.BudgetExhausted:
@@ -311,10 +314,18 @@ def build_check(symbol: str, market: str | None = None, *, save_thesis: bool = T
         # Tengah (100% kode, Rp0): hitung zona masuk, SL, TP1, TP2, RR
         levels = compute_levels(df, asset.market, asset.tier, tech.style)
 
+        focus_ctx = {k: v for k, v in ctx.items() if k != "whale"}
+        if "intel_7_hari" in focus_ctx and tech.style == "harian" and "fundamental" not in setup_basis:
+            focus_ctx["intel_7_hari"] = focus_ctx["intel_7_hari"][:3]
+        if ctx.get("whale"):
+            if "arus" in setup_basis:
+                focus_ctx["whale"] = ctx["whale"]
+            elif basis.flow_direction(asset.market, ctx["whale"]) < 0:
+                focus_ctx["peringatan_arus"] = "arus dana/whale sedang keluar (distribusi)"
         item = {"symbol": sym, "nama": asset.name, "lapis": asset.tier, "gaya": tech.style,
-                "indikator": summary,
+                "dasar_setup": setup_basis, "indikator": summary,
                 "teknikal": {"kualitas": tech.quality, "catatan": tech.notes}, "makro": mv.notes,
-                "rasio_untung_rugi": round(levels.rr, 2) if levels else "tidak memenuhi syarat", **ctx}
+                "rasio_untung_rugi": round(levels.rr, 2) if levels else "tidak memenuhi syarat", **focus_ctx}
         if fund:
             item["fundamental"] = fund.model_dump()
         if tok:
@@ -361,7 +372,8 @@ def build_check(symbol: str, market: str | None = None, *, save_thesis: bool = T
     wk_txt = f" · Tren mingguan: {summary['tren_mingguan']}" if summary.get("tren_mingguan") else ""
     ov_txt = " · ⚠️ Overextended" if summary.get("overextended") else ""
     p52 = summary.get("posisi_52m_pct") or {}
-    lines += ["", f"<b>Teknikal</b> (gaya {STYLE_NAME[tech.style]}, kualitas {tech.quality}/10{wk_txt}{ov_txt}): {esc(tech.notes)}",
+    lines += ["", f"<b>Dasar setup</b>: {esc(basis.basis_text(setup_basis))}",
+              f"<b>Teknikal</b> (gaya {STYLE_NAME[tech.style]}, kualitas {tech.quality}/10{wk_txt}{ov_txt}): {esc(tech.notes)}",
               f"RSI {summary['rsi14']} · rasio volume {summary['rasio_volume']} · "
               f"5 hari {summary['chg_5h_pct']}% · 52 minggu: {p52.get('dari_puncak_pct', 0)}% dr puncak / "
               f"+{p52.get('dari_dasar_pct', 0)}% dr dasar"]
@@ -371,10 +383,14 @@ def build_check(symbol: str, market: str | None = None, *, save_thesis: bool = T
             for k, name in (("buffett", "Buffett"), ("graham", "Graham"), ("lynch", "Lynch")):
                 if fund.personas.get(k):
                     lines.append(f"• {name}: {esc(fund.personas[k])}")
+        elif not basis.needs_fundamental(asset.market, tech.style, setup_basis):
+            lines.append("<b>Fundamental</b>: tidak dinilai, setup ini tidak bergantung pada fundamental")
         else:
             lines.append("<b>Fundamental</b>: data tidak tersedia")
     elif tok:
         lines += _tokenomics_lines(tok)
+    elif not basis.needs_tokenomics(asset.market, tech.style):
+        lines.append("<b>Tokenomics</b>: tidak dinilai untuk gaya harian")
     else:
         lines.append("<b>Tokenomics & whitepaper</b>: data tidak tersedia saat ini")
     lines += hl

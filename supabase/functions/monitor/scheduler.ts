@@ -68,17 +68,17 @@ export async function runScheduler(d: SchedulerDeps): Promise<string[]> {
     return !!lastOk && lastOk.getTime() >= sinceMs;
   };
 
-  // Ringkasan sore: 17.05 WIB Senin–Jumat
-  if (dow >= 1 && dow <= 5 && h === 17 && m >= 5 && state.evening_sore !== today) {
-    if (await ranSince("evening", wibMidnight(now).getTime() + 17 * 3600_000)) {
-      state.evening_sore = today;
+  // Rangkuman tengah malam: 00.00 WIB setiap hari (makro dunia, US, crypto, IDX)
+  if (h === 0 && state.evening_tengah_malam !== today) {
+    if (await ranSince("evening", wibMidnight(now).getTime())) {
+      state.evening_tengah_malam = today;
       changed = true;
     } else {
-      await fire("evening_sore", today, "evening.yml", { mode: "sore" });
+      await fire("evening_tengah_malam", today, "evening.yml", { mode: "tengah_malam" });
     }
   }
 
-  // Briefing malam: 20.00 WIB setiap hari
+  // Briefing malam ringkas: 20.00 WIB setiap hari (agenda besok + status rekomendasi)
   if (h === 20 && state.evening_malam !== today) {
     if (await ranSince("evening", wibMidnight(now).getTime() + 19.5 * 3600_000)) {
       state.evening_malam = today;

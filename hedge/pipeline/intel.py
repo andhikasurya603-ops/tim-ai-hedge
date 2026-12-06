@@ -285,13 +285,7 @@ def _run_intel(now: datetime, *, dry_run: bool) -> IntelRunResult:
     messages = [p[0] for p in pending]
     res.alerts = len(messages)
 
-    # 6. pemicu kilat (Fase 3) — dimatikan lewat settings.flash_enabled sampai Fase 3 selesai
-    if not dry_run and _safe(lambda: db.get_setting("flash_enabled"), False, "Flag kilat", f) is True:
-        for it in new:
-            if it.kind == "fakta_resmi" and it.importance == "tinggi" and it.direction == "positif":
-                for key in it.assets:
-                    if key in by_key:
-                        _safe(lambda k=key, t=it.title: _flash(k, t), None, "Kilat", f)
+    # 6. rekomendasi kilat dimatikan: rekomendasi hanya dari rapat pagi (fakta penting tetap dikirim sebagai alert)
 
     # 7. tesis: perbarui yang mendapat intel penting, lalu cek syarat gugur
     if not dry_run:

@@ -89,24 +89,18 @@ def _suspect_warning(suspect: set[str], now: datetime) -> None:
 
 
 def _flash_new(changes: list[ListingChange], prev: dict, now: datetime) -> None:
+    """Alert info koin baru tersedia di aplikasi (tanpa entry/TP/SL; rekomendasi hanya di rapat pagi)."""
     active_before = {sym for (_, sym), r in prev.items() if r.get("status") == "aktif"}
     sent = dict(db.get_setting(FLASH_KEY) or {})
     sent = {s: t for s, t in sent.items() if now - datetime.fromisoformat(t) < FLASH_DEDUP}
-    flash_on = db.get_setting("flash_enabled") is True
     for c in changes:
         if c.seeded or not c.transition or c.to_status != "aktif":
             continue
         if c.symbol in active_before or c.symbol in sent:
-            continue  # sudah bisa dibeli di aplikasi lain / sudah dirapatkan 24 jam terakhir
+            continue  # sudah bisa dibeli di aplikasi lain / sudah dikabari 24 jam terakhir
         sent[c.symbol] = now.isoformat()
-        if not flash_on:
-            log.info("Kilat dimatikan (flash_enabled): satu listing baru dilewati")
-            continue
-        try:
-            _run_flash("CRYPTO", c.symbol, f"listing baru di {c.exchange}")
-        except Exception as e:  # noqa: BLE001
-            log.warning("Rapat kilat gagal: %s", type(e).__name__)
-            telegram.send(f"⚠️ Rapat kilat listing baru <b>{esc(c.symbol)}</b> gagal: {esc(type(e).__name__)}.")
+        telegram.send(f"🆕 Koin baru di {esc(c.exchange)}: <b>{esc(c.symbol)}</b> — sudah bisa dibeli; "
+                      "akan dinilai di rapat pagi bila layak.")
     db.set_setting(FLASH_KEY, sent)
 
 
