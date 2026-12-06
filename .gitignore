@@ -9,3 +9,8 @@ __pycache__/
 supabase/.temp/
 supabase/.branches/
 data/cache/
+web/node_modules/
+web/dist/
+web/.env.local
+.vercel/
+web/.vercel/

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 from datetime import datetime, timedelta, timezone
 from typing import Literal
@@ -308,8 +309,7 @@ def _sanitize_no_levels(text: str) -> str:
     return cleaned or "Gunakan /cek KODE untuk melihat level harga masuk, TP, SL, dan porsi modal hitungan kode."
 
 
-def _pairwise_correlations(positions: list[dict]) -> list[dict]:
-    """Hitung korelasi return 30 hari antar aset yang dipegang; laporkan pasangan dengan korelasi >= 0,70."""
+def _portfolio_returns(positions: list[dict]) -> dict[tuple[str, str], object]:
     unique = []
     seen = set()
     for p in positions:
@@ -318,7 +318,7 @@ def _pairwise_correlations(positions: list[dict]) -> list[dict]:
             seen.add(k)
             unique.append(k)
     if len(unique) < 2:
-        return []
+        return {}
     rets: dict[tuple[str, str], object] = {}
     for m, s in unique[:12]:
         try:
@@ -330,6 +330,12 @@ def _pairwise_correlations(positions: list[dict]) -> list[dict]:
                     rets[(m, s)] = sr
         except Exception as e:  # noqa: BLE001
             log.info("Harga korelasi portofolio gagal: %s", type(e).__name__)
+    return rets
+
+
+def _pairwise_correlations(positions: list[dict], rets: dict | None = None) -> list[dict]:
+    """Hitung korelasi return 30 hari antar aset yang dipegang; laporkan pasangan dengan korelasi >= 0,70."""
+    rets = _portfolio_returns(positions) if rets is None else rets
     keys = list(rets)
     pairs = []
     for i in range(len(keys)):
@@ -394,7 +400,18 @@ def _portfolio(_symbol: str = "ALL", _market: str | None = None) -> str:
     total_pnl_pct = (total_pnl / total_cost * 100) if total_cost > 0 else 0.0
     risk_idr = open_risk_idr(positions)
     risk_pct = (risk_idr / capital * 100) if capital > 0 else 0.0
-    pairs = _pairwise_correlations(positions)
+    rets_map = _portfolio_returns(positions)
+    pairs = _pairwise_correlations(positions, rets_map)
+    hrp_risk: dict = {}
+    if len(rets_map) >= 2 and total_val > 0:
+        try:
+            from hedge.analysis.portfolio_risk import analyze_portfolio_risk
+
+            sym_rets = {f"{s} ({m})": sr for (m, s), sr in rets_map.items()}
+            w_cur = {k: v / total_val for k, v in by_asset.items()}
+            hrp_risk = analyze_portfolio_risk(sym_rets, w_cur)
+        except Exception as e:  # noqa: BLE001
+            log.debug("HRP portofolio gagal: %s", type(e).__name__)
 
     lines = [
         "<b>📊 /portofolio</b> · Tinjauan Posisi Nyata",
@@ -404,6 +421,11 @@ def _portfolio(_symbol: str = "ALL", _market: str | None = None) -> str:
         "Sebaran pasar: " + " · ".join(f"{MARKET_NAME.get(m, m)} {_trim(fmt_num(d['porsi_pct'], 1))}%"
                                        for m, d in exp_market.items()),
     ]
+    if hrp_risk:
+        lines.append(
+            f"Volatilitas tahunan: {_trim(fmt_num(hrp_risk['volatilitas_tahunan_pct'], 1))}% · "
+            f"Rasio diversifikasi: {fmt_num(hrp_risk['rasio_diversifikasi'], 2)}"
+        )
     if pairs:
         lines.append("Pasangan searah (korelasi ≥ 0,70): " + ", ".join(
             f"{esc(p['pasangan'])} ({fmt_num(p['korelasi'], 2)})" for p in pairs[:5]))
@@ -415,6 +437,7 @@ def _portfolio(_symbol: str = "ALL", _market: str | None = None) -> str:
         "risiko_terbuka_pct_modal": round(risk_pct, 2),
         "eksposur_pasar": exp_market,
         "pasangan_searah": pairs,
+        **({"risiko_hrp": hrp_risk} if hrp_risk else {}),
         "posisi": pos_briefs,
     }
     try:
@@ -652,6 +675,24 @@ def _screen_candidates(market: str, strategy: str):
                             benchmarks=benches or None, limit=8, include_micin=is_micin)  # type: ignore[arg-type]
     if is_micin:
         cands = [c for c in cands if c.asset.tier == "MICIN"]
+    elif cands:
+        cands = screener.apply_meta_filter(cands, frames, benches or None)
+    if eff_strat == "harian" and cands:
+        from dataclasses import replace as _dc_replace
+
+        enriched: list[screener.ScreenCandidate] = []
+        for c in cands:
+            try:
+                df_1h = prices.fetch_hourly(c.asset, hours=120)
+                ih = screener.intraday_harian_score(df_1h)
+            except Exception:  # noqa: BLE001
+                ih = None
+            if ih:
+                new_score = round(max(0.0, min(1.0, c.score + ih["bonus"])), 4)
+                enriched.append(_dc_replace(c, score=new_score, metrics={**c.metrics, **ih}))
+            else:
+                enriched.append(c)
+        cands = sorted(enriched, key=lambda x: (config.TIER_RANK.get(x.asset.tier, 0), x.score), reverse=True)
     rot = None
     if eff_strat != "harian":
         try:
@@ -763,16 +804,34 @@ def _screen(strategy: str, market: str | None) -> str:
         ccy = c.asset.quote_ccy or config.QUOTE_CCY[mkt]
         m = c.metrics
         rs_txt = f" · RS {fmt_signed_pct(m['rs_20d_pct'], 1)}" if m.get("rs_20d_pct") is not None else ""
+        wp_txt = f" · P(menang) {_trim(fmt_num(m['win_prob_pct'], 0))}%" if m.get("win_prob_pct") is not None else ""
         lines.append(
             f"{idx_i}. <b>{esc(c.asset.symbol)}</b> ({esc(c.strategy)}) · {fmt_price(float(m['close']), ccy)} · "
             f"RSI {_trim(fmt_num(m['rsi14'], 1))} · RVOL {_trim(fmt_num(m['vol_ratio'], 1))}x · "
-            f"CMF {fmt_num(m['cmf20'], 2)}{rs_txt} · R:R {fmt_rr(c.levels.rr)}"
+            f"CMF {fmt_num(m['cmf20'], 2)}{rs_txt}{wp_txt} · R:R {fmt_rr(c.levels.rr)}"
         )
         if (mkt, c.asset.symbol) not in _LAST_SCREEN_BUTTONS and len(_LAST_SCREEN_BUTTONS) < 4:
             _LAST_SCREEN_BUTTONS.append((mkt, c.asset.symbol))
 
     if ai_err:
         lines += ["", f"⚠️ {esc(ai_err)} (hasil screener kode tetap ditampilkan)."]
+    if os.environ.get("SUPABASE_URL") and hasattr(db, "get_setting") and hasattr(db, "set_setting"):
+        try:
+            prev = db.get_setting("screener_snapshot")
+            prev_d = prev if isinstance(prev, dict) else {}
+            prev_cands = [x for x in (prev_d.get("candidates") or []) if not (x.get("market") == mkt and x.get("strategy") == strat)]
+            cur_rows = screener.serialize_candidates(cands)
+            curated_syms = [p.symbol for p in curated.picks] if (curated and curated.picks) else []
+            db.set_setting("screener_snapshot", {
+                **prev_d,
+                "updated_at": now.isoformat(),
+                "source": f"screen:{mkt}:{strat}",
+                "last_curated": {"market": mkt, "strategy": strat, "symbols": curated_syms,
+                                 "notes": curated.notes if curated else ""},
+                "candidates": (cur_rows + prev_cands)[:60],
+            })
+        except Exception as e:  # noqa: BLE001
+            log.info("Simpan snapshot /screen gagal: %s", type(e).__name__)
     lines += ["", "<i>Klik tombol di bawah atau ketik /cek KODE untuk analisis pro 3 tahap + zona masuk, TP, SL, dan porsi modal.</i>"]
     return "\n".join(lines)
 

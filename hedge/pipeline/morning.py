@@ -6,6 +6,7 @@ from __future__ import annotations
 
 
 import logging
+import os
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -38,18 +39,16 @@ _ORIG_SCANNER_SHORTLIST = scanner.shortlist
 
 # ---------- batas waktu ----------
 
-def add_trading_days(d: date, n: int) -> date:
-    while n > 0:
-        d += timedelta(days=1)
-        if d.weekday() < 5:
-            n -= 1
-    return d
+def add_trading_days(d: date, n: int, market: str = "IDX") -> date:
+    from hedge.data.calendars import add_trading_days as _add
+
+    return _add(d, n, market=market)
 
 
-def _next_trading_day(d: date) -> date:
-    while d.weekday() >= 5:
-        d += timedelta(days=1)
-    return d
+def _next_trading_day(d: date, market: str = "IDX") -> date:
+    from hedge.data.calendars import next_trading_day as _next
+
+    return _next(d, market=market)
 
 
 def expires_at(style: str, market: str, now: datetime) -> datetime:
@@ -60,11 +59,11 @@ def expires_at(style: str, market: str, now: datetime) -> datetime:
         return now + (timedelta(hours=24) if style == "harian" else timedelta(days=10))
     tz, close = SESSION_END[market]
     local = now.astimezone(tz)
-    day = _next_trading_day(local.date())
+    day = _next_trading_day(local.date(), market)
     if day == local.date() and local.time() >= close:
-        day = _next_trading_day(day + timedelta(days=1))
+        day = _next_trading_day(day + timedelta(days=1), market)
     if style == "swing":
-        day = add_trading_days(day, 10)
+        day = add_trading_days(day, 10, market)
     return datetime.combine(day, close, tzinfo=tz).astimezone(timezone.utc)
 
 
@@ -101,10 +100,11 @@ def _sources(asset: Asset, has_fund: bool, has_tok: bool = False) -> list[str]:
 
 
 def _rotation_brief(rows) -> dict:
-    """Ringkasan rotasi untuk AI: nama kelompok terkuat dan terlemah (kinerja relatif 5 & 20 hari)."""
+    """Ringkasan rotasi untuk AI: nama kelompok terkuat dan terlemah (kinerja relatif 5 & 20 hari + kuadran RRG)."""
     rows = sorted(rows, key=lambda r: r.score, reverse=True)
     pick = lambda rs: [{"nama": r.name, "relatif_5h_pct": round(r.rel5, 2),  # noqa: E731
-                        "relatif_20h_pct": None if r.rel20 is None else round(r.rel20, 2)} for r in rs]
+                        "relatif_20h_pct": None if r.rel20 is None else round(r.rel20, 2),
+                        **({"kuadran_rrg": r.quadrant} if getattr(r, "quadrant", None) else {})} for r in rs]
     return {"menguat": pick(rows[:3]), "melemah": pick(rows[-3:]) if len(rows) > 3 else []}
 
 
@@ -263,6 +263,7 @@ def run_morning(now: datetime, *, dry_run: bool = False) -> str:
             benchmarks["IDX"] = idx_bm
 
     hints_by_market: dict[str, dict[str, str]] = {}
+    sc_cands: list[screener.ScreenCandidate] = []
     if scanner.shortlist is not _ORIG_SCANNER_SHORTLIST:
         try:
             short = scanner.shortlist(all_assets, frames, blocked_keys, benchmarks=benchmarks or None)
@@ -314,6 +315,32 @@ def run_morning(now: datetime, *, dry_run: bool = False) -> str:
     macro_ctx = {"rotasi": {m: _rotation_brief(rows) for m, rows in rot_by_market.items() if rows},
                  "katalis_makro": thesis.catalyst_brief([c for c in _cat_rows(cats, today, CATALYST_AGENT_DAYS)
                                                          if c["symbol"] is None])}
+    breadth = {m: scanner.market_breadth(frames, m) for m in active_markets if any(a.market == m for a, _ in short)}
+    if breadth:
+        macro_ctx["breadth_pasar"] = breadth
+    hmm_regimes = {m: scanner.hmm_regime(benchmarks[m]) for m in active_markets if m in benchmarks}
+    hmm_regimes = {m: r for m, r in hmm_regimes.items() if r != "netral"}
+    if hmm_regimes:
+        macro_ctx["rezim_hmm"] = hmm_regimes
+    if not dry_run:
+        def _rot_rows_json(rows):
+            return [
+                {"code": r.code, "name": r.name, "ret5": round(r.ret5, 2), "rel5": round(r.rel5, 2),
+                 "rel20": None if r.rel20 is None else round(r.rel20, 2),
+                 "rs_ratio": getattr(r, "rs_ratio", None), "rs_mom": getattr(r, "rs_mom", None),
+                 "quadrant": getattr(r, "quadrant", None)}
+                for r in (rows or [])
+            ]
+
+        snap_payload = {
+            "updated_at": now.isoformat(),
+            "source": "morning",
+            "candidates": screener.serialize_candidates(sc_cands) if sc_cands else [],
+            "breadth": breadth,
+            "hmm_regimes": hmm_regimes,
+            "rotation": {m: _rot_rows_json(rot_by_market[m]) for m in rot_by_market},
+        }
+        _safe(lambda: db.set_setting("screener_snapshot", snap_payload), None, "Simpan snapshot screener")
 
     # 3. tim AI
     snap = _safe(macro.snapshot, {}, "Data makro", failures)
@@ -479,6 +506,25 @@ def run_morning(now: datetime, *, dry_run: bool = False) -> str:
             btns = [{"text": f"📄 Lengkap {sym}", "callback_data": f"rec:{rid}"} for rid, sym in rec_buttons]
             markup = {"inline_keyboard": [btns[i:i + 3] for i in range(0, len(btns), 3)]}
         telegram.send(text, **({"reply_markup": markup} if markup else {}))
+        if flat_picks := [p for m in active_markets for p, _ in picks_by_market[m]]:
+            if os.environ.get("TELEGRAM_BOT_TOKEN") and os.environ.get("TELEGRAM_CHAT_ID"):
+                top_pick = max(flat_picks, key=lambda p: (config.TIER_RANK.get(p.asset.tier, 0), p.conviction, p.levels.rr))
+                df_top = frames.get(top_pick.asset.key)
+                if df_top is not None:
+                    try:
+                        from hedge.report.chart import render_candlestick
+
+                        png = render_candlestick(top_pick.asset.symbol, top_pick.asset.market, df_top,
+                                                 levels=top_pick.levels, style=top_pick.style)
+                        if png:
+                            telegram.send_photo(
+                                png,
+                                f"📊 Pilihan utama pagi: <b>{top_pick.asset.symbol}</b> "
+                                f"({MARKET_NAME.get(top_pick.asset.market, top_pick.asset.market)}) · "
+                                f"keyakinan {top_pick.conviction}/10",
+                            )
+                    except Exception as e:  # noqa: BLE001
+                        log.info("Chart pagi gagal: %s", type(e).__name__)
         _check_heartbeat(now, dry_run)
         _update_theses(picks_by_market, analyzed, intel_by, cats, today)
         from hedge.intel import earnings_result

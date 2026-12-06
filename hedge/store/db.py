@@ -48,6 +48,17 @@ def watchlist_keys() -> set[tuple[str, str]]:
     return out
 
 
+def insert_check_history(row: dict) -> str | None:
+    """Simpan hasil terstruktur /cek ke `check_history` (terpisah dari `recommendations`)."""
+    rows = client().table("check_history").insert(row).execute().data
+    return rows[0]["id"] if rows else None
+
+
+def recent_check_history(limit: int = 50) -> list[dict]:
+    return (client().table("check_history").select("*")
+            .order("created_at", desc=True).limit(limit).execute().data)
+
+
 # ---------- riwayat alert sentimen (Backlog #8/#9) ----------
 
 def record_sentiment_alert(*, market: str, symbol: str, direction: str, score: float,

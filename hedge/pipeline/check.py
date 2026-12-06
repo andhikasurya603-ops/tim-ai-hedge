@@ -427,11 +427,41 @@ def build_check(symbol: str, market: str | None = None, *, save_thesis: bool = T
     else:
         lines += ["", "Tidak ada level beli: rasio untung:rugi di bawah syarat minimum "
                       f"({min_rr_text(load_rules())}) untuk gaya ini."]
+    _LAST_CHART_ARGS["data"] = (sym, asset.market, df, levels, tech.style, decision)
+    if save_thesis and os.environ.get("SUPABASE_URL") and hasattr(db, "insert_check_history"):
+        try:
+            db.insert_check_history({
+                "market": asset.market,
+                "symbol": sym,
+                "tier": asset.tier,
+                "style": tech.style,
+                "decision": decision,
+                "conviction": conviction,
+                "available": available,
+                "quote_ccy": asset.quote_ccy or config.QUOTE_CCY[asset.market],
+                "venues": list(asset.venues),
+                "basis": list(setup_basis),
+                "levels": ({
+                    "entry_low": levels.entry_low, "entry_high": levels.entry_high,
+                    "sl": levels.sl, "tp1": levels.tp1, "tp2": levels.tp2, "rr": levels.rr, "atr": levels.atr,
+                } if levels else None),
+                "summary": summary,
+                "fund": fund.model_dump() if fund else None,
+                "tokenomics": tok.model_dump(exclude={"data"}) if tok else None,
+                "whale": ctx.get("whale"),
+                "bull": bull_arg,
+                "bear": bear_arg,
+                "thesis": pick.thesis if pick else None,
+                "sources": [_sources_line(asset, fund=bool(fund), tok=bool(tok), intel=bool(intel))],
+            })
+        except Exception as e:  # noqa: BLE001
+            log.warning("Simpan check_history gagal: %s", type(e).__name__)
     lines.append(_sources_line(asset, fund=bool(fund), tok=bool(tok), intel=bool(intel)))
     return "\n".join(lines)
 
 
 _LAST_CHECK_ASSET: tuple[str, str] | None = None
+_LAST_CHART_ARGS: dict = {}
 
 
 def _track_last_asset(text: str, symbol: str, market: str | None) -> tuple[str, str] | None:
@@ -443,7 +473,24 @@ def _track_last_asset(text: str, symbol: str, market: str | None) -> tuple[str, 
     return (market.upper(), symbol.upper()) if market else None
 
 
+def _send_chart_if_configured() -> None:
+    args = _LAST_CHART_ARGS.pop("data", None)
+    if not args or not (os.environ.get("TELEGRAM_BOT_TOKEN") and os.environ.get("TELEGRAM_CHAT_ID")):
+        return
+    sym, market, df, levels, style, decision = args
+    try:
+        from hedge.report.chart import render_candlestick
+
+        png = render_candlestick(sym, market, df, levels=levels, style=style)
+        if png:
+            cap = f"📊 <b>{esc(sym)}</b> ({MARKET_NAME.get(market, market)}) · {esc(decision)}"
+            telegram.send_photo(png, cap)
+    except Exception as e:  # noqa: BLE001
+        log.info("Kirim chart /cek gagal: %s", type(e).__name__)
+
+
 def run_check(symbol: str, market: str | None = None, *, dry_run: bool = False) -> str:
+    _LAST_CHART_ARGS.pop("data", None)
     try:
         with budget.job("cek"):
             text = build_check(symbol, market, save_thesis=not dry_run)
@@ -454,6 +501,7 @@ def run_check(symbol: str, market: str | None = None, *, dry_run: bool = False) 
         markup = (telegram.detail_buttons(target[0], target[1])
                   if target and ("Keputusan:" in text or "Teknikal" in text) else None)
         telegram.send(text, **({"reply_markup": markup} if markup else {}))
+        _send_chart_if_configured()
     return text
 
 

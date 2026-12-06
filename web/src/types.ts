@@ -1,0 +1,281 @@
+export type Market = "IDX" | "US" | "CRYPTO";
+export type TabId = "radar" | "screener" | "portofolio" | "intel" | "rapor";
+
+export interface CandidateLevels {
+  entry_low: number;
+  entry_high: number;
+  sl: number;
+  tp1: number;
+  tp2: number;
+  rr: number;
+  atr?: number;
+}
+
+export interface ScreenerCandidate {
+  symbol: string;
+  market: Market;
+  tier: string;
+  name?: string;
+  venues?: string[];
+  quote_ccy?: "IDR" | "USD";
+  strategy: string;
+  style?: string;
+  score: number;
+  levels: CandidateLevels;
+  metrics: Record<string, unknown>;
+  fund?: Record<string, unknown> | null;
+}
+
+export interface RrgItem {
+  symbol?: string;
+  name: string;
+  market?: Market;
+  quadrant: "Memimpin" | "Melemah" | "Tertinggal" | "Membaik" | string;
+  rs_ratio: number;
+  rs_momentum: number;
+  rel5?: number;
+  score?: number;
+  trail?: { rs_ratio: number; rs_momentum: number }[];
+}
+
+export interface ScreenerSnapshot {
+  updated_at?: string;
+  source?: string;
+  last_curated?: { market?: Market; strategy?: string; symbols?: string[]; notes?: string };
+  candidates: ScreenerCandidate[];
+  breadth?: Record<string, { ema20_pct?: number; ema50_pct?: number; nh_nl?: number; regime?: string }>;
+  hmm_regimes?: Record<string, { state?: string; label?: string; prob?: number }>;
+  rotation?: Record<string, RrgItem[]>;
+}
+
+export interface Recommendation {
+  id: string;
+  market: Market;
+  symbol: string;
+  tier: string;
+  style: string;
+  quote_ccy: "IDR" | "USD";
+  fx_at_entry: number;
+  entry_low: number;
+  entry_high: number;
+  sl: number;
+  tp1: number;
+  tp2: number;
+  rr: number;
+  atr: number;
+  conviction: number;
+  status: string;
+  stop_current: number;
+  last_price: number | null;
+  high_since?: number | null;
+  thesis_summary?: string | null;
+  created_at: string;
+  expires_at?: string;
+  reasons?: Record<string, unknown> | null;
+}
+
+export interface Position {
+  id: string;
+  source: "user" | "sim" | string;
+  rec_id?: string | null;
+  symbol: string;
+  market: Market;
+  tier?: string | null;
+  qty: number;
+  qty_open: number;
+  entry_price: number;
+  exit_price?: number | null;
+  quote_ccy: "IDR" | "USD";
+  fx_at_entry: number;
+  status: "aktif" | "ditutup" | string;
+  stop_current: number | null;
+  tp1_target?: number | null;
+  tp2_target?: number | null;
+  tp1_hit?: boolean;
+  last_price: number | null;
+  realized_pnl: number;
+  opened_at: string;
+  closed_at?: string | null;
+}
+
+export interface EventRow {
+  id: string;
+  type?: string;
+  market?: Market;
+  symbol?: string;
+  summary?: string;
+  message?: string;
+  created_at: string;
+}
+
+export interface IntelItem {
+  id: string;
+  title: string;
+  source?: string;
+  source_name?: string;
+  url?: string;
+  market?: Market | "GLOBAL";
+  symbol?: string;
+  sentiment?: "positif" | "netral" | "negatif" | string;
+  summary?: string;
+  published_at: string;
+}
+
+export interface CheckHistoryItem {
+  id: string;
+  symbol: string;
+  market: Market;
+  stance: string;
+  conviction?: number | null;
+  entry_low?: number | null;
+  entry_high?: number | null;
+  sl?: number | null;
+  tp1?: number | null;
+  tp2?: number | null;
+  rr?: number | null;
+  win_prob_pct?: number | null;
+  thesis?: string | null;
+  bull_case?: string | null;
+  bear_case?: string | null;
+  summary?: Record<string, unknown> | null;
+  created_at: string;
+}
+
+export interface ThesisRow {
+  id?: string;
+  market: Market;
+  symbol: string;
+  stance?: string;
+  conviction?: number;
+  status?: string;
+  body?: {
+    story?: string;
+    bull?: string;
+    bear?: string;
+    invalidations?: string[];
+  };
+  updated_at: string;
+}
+
+export interface ThesisHistoryRow {
+  id: string;
+  market: Market;
+  symbol: string;
+  note: string;
+  prev_stance?: string;
+  new_stance?: string;
+  created_at: string;
+}
+
+export interface CatalystRow {
+  id: string;
+  market: Market;
+  symbol: string;
+  title: string;
+  impact?: string;
+  event_date: string;
+}
+
+export interface EquitySnapshot {
+  date: string;
+  equity_idr: number;
+  ihsg_idx?: number | null;
+  sp500_idx?: number | null;
+  drawdown_pct?: number | null;
+}
+
+export interface RuleProposal {
+  id: string;
+  title: string;
+  rationale?: string;
+  diff_summary?: string;
+  expected_impact?: string;
+  status: "menunggu" | "disetujui" | "ditolak" | "kedaluwarsa" | string;
+  created_at: string;
+}
+
+export interface PortfolioRiskSnapshot {
+  updated_at?: string;
+  symbols?: string[];
+  corr_matrix?: number[][];
+  hrp_weights?: Record<string, number>;
+  current_weights?: Record<string, number>;
+  sharpe?: number;
+  sortino?: number;
+  calmar?: number;
+  tail_ratio?: number;
+  win_rate_pct?: number;
+  expectancy_r?: number;
+  avg_slippage_bps?: number;
+  top_agents?: { agent: string; hit_rate_pct: number; weight: number }[];
+  conviction_stats?: { tier: string; count: number; win_rate_pct: number; avg_r: number }[];
+}
+
+export interface DashboardSummary {
+  capital_idr: number;
+  open_count: number;
+  closed_count: number;
+  open_exposure_idr: number;
+  open_risk_idr: number;
+  open_risk_pct: number;
+  max_risk_pct: number;
+  micin_exposure_idr: number;
+  unrealized_pnl_idr: number;
+  realized_pnl_idr: number;
+}
+
+export interface DashboardPayload {
+  mode: "live" | "preview";
+  generated_at: string;
+  usd_idr: number;
+  user?: { email?: string | null };
+  summary: DashboardSummary;
+  settings: {
+    capital?: number;
+    watchlist?: [Market, string][];
+    screener_snapshot?: ScreenerSnapshot;
+    portfolio_risk?: PortfolioRiskSnapshot;
+    macro_view?: { stance?: string; summary?: string; fear_greed?: number; btc_dom_pct?: number; updated_at?: string };
+    deepseek_cost?: { month_rp?: number; target_rp?: number; cap_rp?: number; calls_month?: number };
+    system_health?: { monitor_ok?: boolean; last_heartbeat?: string; jobs?: { name: string; status: string; age_min: number }[] };
+    [k: string]: unknown;
+  };
+  recommendations: Recommendation[];
+  positions: Position[];
+  events: EventRow[];
+  intel_items: IntelItem[];
+  theses: ThesisRow[];
+  thesis_history: ThesisHistoryRow[];
+  catalysts: CatalystRow[];
+  check_history: CheckHistoryItem[];
+  equity_snapshots: EquitySnapshot[];
+  runs: Record<string, unknown>[];
+  rule_proposals: RuleProposal[];
+}
+
+export interface CandlePoint {
+  time: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+}
+
+export interface CandleSeriesResponse {
+  symbol: string;
+  market: Market;
+  range: string;
+  interval: string;
+  live?: boolean;
+  source?: string;
+  candles: CandlePoint[];
+  ema20: { time: number; value: number }[];
+  ema50: { time: number; value: number }[];
+}
+
+export interface ActionResult {
+  ok: boolean;
+  message: string;
+  warnings?: string[];
+}
