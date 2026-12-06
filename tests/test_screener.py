@@ -150,3 +150,45 @@ def test_screener_excludes_micin_by_default_and_enforces_5b_crypto_liquidity():
         include_micin=True,
     )
     assert {c.asset.symbol for c in out_micin} == {"LINK", "PEPE2"}
+
+
+def test_tier_priority_l1_before_l2_before_l3_and_strict_l3_guards():
+    closes = [1000.0 + i * 2.0 for i in range(79)] + [1165.0]
+    # Volume ratio 2.2x, CLV tinggi (>0.75), CMF > 0, turnover = 1000 * 3e6 = Rp3 M/hari (>= Rp2 M batas L3 IDX)
+    df_strong = _mk_df(closes, highs=[c + 3.0 for c in closes], lows=[c - 8.0 for c in closes],
+                       vols=[3e6] * 79 + [6.6e6])
+    # L3 dengan turnover Rp1,5 M/hari (lolos batas normal Rp1 M tapi di bawah batas ketat L3 Rp2 M)
+    df_thin_l3 = _mk_df(closes, highs=[c + 3.0 for c in closes], lows=[c - 8.0 for c in closes],
+                        vols=[1.5e6] * 79 + [3.3e6])
+    # L3 dengan volume spike lemah (1.3x < 1.8x) -> ditolak oleh penjaga L3
+    df_weak_l3 = _mk_df(closes, highs=[c + 3.0 for c in closes], lows=[c - 8.0 for c in closes],
+                        vols=[3e6] * 79 + [4.0e6])
+
+    l1 = Asset("BBCA", "IDX", "L1")
+    l2 = Asset("AKRA", "IDX", "L2")
+    l3_ok = Asset("L3OK", "IDX", "L3")
+    l3_thin = Asset("L3THIN", "IDX", "L3")
+    l3_weak = Asset("L3WEAK", "IDX", "L3")
+
+    out = screener.screen(
+        [l3_ok, l2, l1, l3_thin, l3_weak],
+        {l1.key: df_strong, l2.key: df_strong, l3_ok.key: df_strong, l3_thin.key: df_thin_l3, l3_weak.key: df_weak_l3},
+        "harian",
+    )
+    assert [c.asset.symbol for c in out] == ["BBCA", "AKRA", "L3OK"]
+
+    # L3 tidak boleh masuk strategi investasi
+    closes_inv = [1000.0 + i * 0.5 for i in range(219)] + [1115.0]
+    df_inv = _mk_df(closes_inv, highs=[c + 5.0 for c in closes_inv], lows=[c - 5.0 for c in closes_inv],
+                    vols=[5e6] * 220)
+    inv_out = screener.screen(
+        [l1, l3_ok], {l1.key: df_inv, l3_ok.key: df_inv}, "investasi",
+        fund_fetcher=lambda s, m: {"sektor": "Financial Services", "roe": 0.2, "per": 15.0, "der": 500.0},
+    )
+    assert [c.asset.symbol for c in inv_out] == ["BBCA"]
+
+    # Rezim bear -> L3 ditolak total dari shortlist_multi
+    bear_bench = _mk_df([2000.0 - i * 10.0 for i in range(80)])
+    sh = screener.shortlist_multi([l1, l3_ok], {l1.key: df_strong, l3_ok.key: df_strong}, set(),
+                                  benchmarks={"IDX": bear_bench})
+    assert "L3OK" not in {c.asset.symbol for c in sh}

@@ -57,9 +57,16 @@ US_L3_MCAP = 300e6
 CRYPTO_MAJORS = frozenset({"BTC", "ETH", "SOL", "BNB", "XRP"})
 CRYPTO_ALT_MCAP = 500e6
 
+# Prioritas lapisan (tier): lapis 1/major diutamakan di atas lapis 2/alt, lalu lapis 3/micin.
+TIER_RANK: dict[str, int] = {"L1": 3, "MAJOR": 3, "L2": 2, "ALT": 2, "L3": 1, "MICIN": 1}
+
 # Batas likuiditas pemindai: rata-rata nilai transaksi 20 hari, dalam quote_ccy.
 LIQUIDITY_MIN: dict[str, float] = {"IDX": 1e9, "US": 5e6, "CRYPTO": 5e9}
+# Lapis 3 saham harus minimal 2x likuiditas normal agar tidak mudah terjebak saham tidak likuid.
+L3_LIQUIDITY_MIN: dict[str, float] = {"IDX": 2e9, "US": 10e6}
 CRYPTO_MICIN_LIQUIDITY_MIN = 1e9
+L3_MIN_RR = 2.5
+L3_MIN_CONVICTION = 7
 
 QUOTE_CCY: dict[str, str] = {"IDX": "IDR", "US": "USD", "CRYPTO": "IDR"}
 

@@ -87,8 +87,11 @@ def lookup(symbol: str) -> list[Asset]:
     return out
 
 
-def _decide(available: bool, has_levels: bool, quality: int, conviction: int | None) -> str:
-    if available and has_levels and quality >= roles.MIN_QUALITY and (conviction or 0) >= config.MIN_CONVICTION:
+def _decide(available: bool, has_levels: bool, quality: int, conviction: int | None, *,
+            tier: str | None = None, rr: float | None = None) -> str:
+    min_conv = config.L3_MIN_CONVICTION if tier in ("L3", "MICIN") else config.MIN_CONVICTION
+    rr_ok = True if tier not in ("L3", "MICIN") else (rr or 0.0) >= config.L3_MIN_RR
+    if available and has_levels and quality >= roles.MIN_QUALITY and (conviction or 0) >= min_conv and rr_ok:
         return "Layak beli"
     if quality >= roles.MIN_QUALITY or (conviction or 0) >= config.MIN_CONVICTION:
         return "Tunggu"
@@ -370,11 +373,19 @@ def build_check(symbol: str, market: str | None = None, *, save_thesis: bool = T
         th = prev_thesis
 
     conviction = pick.conviction if pick else None
-    decision = _decide(available, levels is not None, tech.quality, conviction)
+    decision = _decide(
+        available, levels is not None, tech.quality, conviction,
+        tier=asset.tier, rr=levels.rr if levels else None,
+    )
     rr_head = f" · Rasio {fmt_rr(levels.rr)}" if levels else ""
     lines = [header, f"<b>Keputusan: {decision}</b> · keyakinan {conviction or '-'}/10{rr_head}"]
     if not available:
         lines.append(NOT_AVAILABLE)
+    if asset.tier in ("L3", "MICIN"):
+        lines.append(
+            "⚠️ Aset Lapis 3 / Micin: volatilitas tinggi & likuiditas tipis — "
+            "jaga ketat SL, porsi kecil, butuh keyakinan ≥ 7/10 & R:R ≥ 1:2,5."
+        )
     wk_txt = f" · Mingguan {summary['tren_mingguan']}" if summary.get("tren_mingguan") else ""
     ov_txt = " · ⚠️ Overextended" if summary.get("overextended") else ""
     p52 = summary.get("posisi_52m_pct") or {}

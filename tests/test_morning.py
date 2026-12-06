@@ -361,3 +361,28 @@ def test_morning_passes_idx_benchmark_and_caps_sector_at_2(fake, monkeypatch):
     # 3 bank sama sektor -> maks 2 per sektor
     assert len(fake.inserted) == 2
     assert "batas maks 2 rekomendasi per sektor" in text
+
+
+def test_morning_prioritizes_l1_over_l3_and_requires_higher_conviction_for_l3(fake, monkeypatch):
+    from hedge.analysis import fundamentals
+
+    idx = [
+        Asset(symbol="BBCA", market="IDX", tier="L1", venues=["sekuritas"]),
+        Asset(symbol="BBRI", market="IDX", tier="L1", venues=["sekuritas"]),
+        Asset(symbol="L3A", market="IDX", tier="L3", venues=["sekuritas"]),
+        Asset(symbol="L3B", market="IDX", tier="L3", venues=["sekuritas"]),
+    ]
+    monkeypatch.setattr(universe, "idx_universe", lambda cache_loader=None, warnings=None: idx)
+    monkeypatch.setattr(universe, "us_universe", lambda available=None, warnings=None: [])
+    monkeypatch.setattr(universe, "crypto_universe", lambda cl=None, warnings=None: [])
+    monkeypatch.setattr(prices, "fetch_many", lambda assets, days=400: (
+        {a.key: make_df([100.0] * 80) for a in assets}, []))
+    monkeypatch.setattr(fundamentals, "metrics", lambda sym, mkt, **k: {"sektor": f"Sec_{sym}"})
+    fake.conviction = {"BBCA": 7, "BBRI": 7, "L3A": 6, "L3B": 9}  # L3A keyakinan 6 < 7 harus ditolak; L1 menang vs L3B kalau slot penuh
+    fake.settings["capital"] = 100_000_000
+
+    text = morning.run_morning(NOW)
+    syms = [p.asset.symbol for p, *_ in fake.inserted]
+    assert "L3A" not in syms
+    assert "BBCA" in syms and "BBRI" in syms and "L3B" in syms
+    assert "lapis 3 butuh keyakinan" in text.lower()

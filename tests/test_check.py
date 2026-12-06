@@ -165,3 +165,16 @@ def test_check_compact_layout_and_sends_action_buttons(ai, monkeypatch):
     # Tombol inline detail dikirim agar layar /cek tetap ringkas
     btns = [b["text"] for row in markups[-1]["inline_keyboard"] for b in row]
     assert any("Berita" in b for b in btns) and any("Whale" in b for b in btns)
+
+
+def test_check_l3_shows_warning_and_blocks_low_conviction(ai, monkeypatch):
+    monkeypatch.setattr(check, "lookup", lambda symbol: [Asset(symbol="L3X", market="IDX", tier="L3",
+                                                                venues=["aplikasi sekuritas"])])
+    monkeypatch.setattr(roles, "check_verdict", lambda m, stance, payload, *, use_pro=False: (
+        "Momentum",
+        roles.CioPick(symbol="L3X", conviction=6, thesis="Cukup baik", reasons=[{"kind": "teknikal", "ref": "tren"}]),
+        None,
+    ))
+    text = check.run_check("L3X")
+    assert "Aset Lapis 3" in text
+    assert "Layak beli" not in text  # L3 dengan keyakinan 6 (< 7) tidak boleh Layak beli

@@ -378,6 +378,9 @@ def run_morning(now: datetime, *, dry_run: bool = False) -> str:
         for r in analyzed[m]:
             if r.conviction < config.MIN_CONVICTION:
                 continue
+            if r.asset.tier in ("L3", "MICIN") and r.conviction < config.L3_MIN_CONVICTION:
+                notes.append(f"{r.asset.symbol} dilewati: aset lapis 3 butuh keyakinan ≥ {config.L3_MIN_CONVICTION}/10")
+                continue
             fx = float(fx_usd) if r.asset.quote_ccy == "USD" else 1.0
             s = size_position(capital, r.asset.market, r.asset.tier, r.conviction, r.levels.entry_mid,
                               r.levels.sl, fx, risk_scale=dd_scale)
@@ -395,7 +398,9 @@ def run_morning(now: datetime, *, dry_run: bool = False) -> str:
     # Batas konsentrasi sektor (maks 2 per sektor untuk saham agar risiko tidak menumpuk di satu tema).
     sector_counts: dict[str, int] = {}
     sector_drop: set[tuple[str, str]] = set()
-    for p, _ in sorted(flat, key=lambda ps: (ps[0].conviction, ps[0].levels.rr), reverse=True):
+    for p, _ in sorted(
+        flat, key=lambda ps: (config.TIER_RANK.get(ps[0].asset.tier, 0), ps[0].conviction, ps[0].levels.rr), reverse=True,
+    ):
         if p.asset.market == "CRYPTO":
             continue
         f_info = _safe(lambda p=p: fundamentals.metrics(p.asset.symbol, p.asset.market), {}, "Cek sektor") or {}
@@ -413,8 +418,13 @@ def run_morning(now: datetime, *, dry_run: bool = False) -> str:
         flat = [x for m in active_markets for x in picks_by_market[m]]
 
     if len(flat) > config.MAX_PICKS_PER_DAY:
-        keep = {p.asset.key for p, _ in sorted(flat, key=lambda ps: (ps[0].conviction, ps[0].levels.rr),
-                                               reverse=True)[:config.MAX_PICKS_PER_DAY]}
+        keep = {
+            p.asset.key for p, _ in sorted(
+                flat,
+                key=lambda ps: (config.TIER_RANK.get(ps[0].asset.tier, 0), ps[0].conviction, ps[0].levels.rr),
+                reverse=True,
+            )[:config.MAX_PICKS_PER_DAY]
+        }
         for m in active_markets:
             dropped = [p.asset.symbol for p, _ in picks_by_market[m] if p.asset.key not in keep]
             if dropped:

@@ -9,7 +9,9 @@ from typing import Any, Literal
 import pandas as pd
 
 from hedge.analysis import basis, fundamentals, indicators, scanner
-from hedge.config import CRYPTO_MICIN_LIQUIDITY_MIN, LIQUIDITY_MIN, Market, Style
+from hedge.config import (
+    CRYPTO_MICIN_LIQUIDITY_MIN, L3_LIQUIDITY_MIN, L3_MIN_RR, LIQUIDITY_MIN, TIER_RANK, Market, Style,
+)
 from hedge.models import Asset, Levels
 from hedge.risk.levels import compute_levels
 from hedge.rules import Rules, load_rules
@@ -102,7 +104,12 @@ def _snap(df: pd.DataFrame, market: Market, benchmark: pd.DataFrame | None = Non
           tier: str | None = None) -> dict[str, Any] | None:
     if len(df) < 51:
         return None
-    min_liq = CRYPTO_MICIN_LIQUIDITY_MIN if (market == "CRYPTO" and tier == "MICIN") else LIQUIDITY_MIN[market]
+    if market == "CRYPTO" and tier == "MICIN":
+        min_liq = CRYPTO_MICIN_LIQUIDITY_MIN
+    elif tier == "L3" and market in L3_LIQUIDITY_MIN:
+        min_liq = L3_LIQUIDITY_MIN[market]
+    else:
+        min_liq = LIQUIDITY_MIN[market]
     turnover = (df["close"] * df["volume"]).iloc[-20:].mean()
     if pd.isna(turnover) or turnover < min_liq:
         return None
@@ -304,6 +311,8 @@ def screen(
             continue
         if not include_micin and a.market == "CRYPTO" and a.tier == "MICIN":
             continue
+        if a.tier in ("L3", "MICIN") and (strategy == "investasi" or regimes.get(a.market) == "bear"):
+            continue
         if a.key in blocked or a.key not in frames:
             continue
         df = frames[a.key]
@@ -313,6 +322,9 @@ def screen(
                 continue
         s = _snap(df, a.market, bench, tier=a.tier)
         if s is None:
+            continue
+        # Jaga ketat lapis 3: wajib lonjakan volume, penutupan kuat (CLV), dan akumulasi (CMF > 0).
+        if a.tier == "L3" and (s["vol_ratio"] < 1.8 or s["clv"] < 0.70 or s["cmf20"] <= 0):
             continue
         prof = MARKET_PROFILES[a.market]
         for st in strats:
@@ -330,6 +342,8 @@ def screen(
             lv = compute_levels(df, a.market, a.tier, style, rules)
             if lv is None:
                 continue
+            if a.tier == "L3" and lv.rr < L3_MIN_RR:
+                continue
             sc = _rs_adjust(base, s)
             pre.append((a, st, style, sc, lv, s, df))
 
@@ -339,7 +353,7 @@ def screen(
         k = row[0].key
         if k not in best_by_key or row[3] > best_by_key[k][3]:
             best_by_key[k] = row
-    ordered = sorted(best_by_key.values(), key=lambda x: x[3], reverse=True)
+    ordered = sorted(best_by_key.values(), key=lambda x: (TIER_RANK.get(x[0].tier, 0), x[3]), reverse=True)
 
     out: list[ScreenCandidate] = []
     if strategy == "investasi":
@@ -352,7 +366,7 @@ def screen(
                     continue
                 sc = round(min(1.0, sc + _fund_bonus(fund)), 4)
             out.append(ScreenCandidate(asset=a, strategy=st, style=style, score=sc, levels=lv, metrics=s, fund=fund))
-        out.sort(key=lambda c: c.score, reverse=True)
+        out.sort(key=lambda c: (TIER_RANK.get(c.asset.tier, 0), c.score), reverse=True)
         return out[:limit]
 
     for a, st, style, sc, lv, s, _ in ordered[:limit]:
@@ -398,11 +412,13 @@ def shortlist_multi(
             for c in cands:
                 if len(m_out) >= cap or taken >= q:
                     break
-                if tier_cnt[c.asset.tier] >= scanner.MAX_PER_TIER:
+                max_for_tier = 1 if c.asset.tier == "L3" else scanner.MAX_PER_TIER
+                if tier_cnt[c.asset.tier] >= max_for_tier:
                     continue
                 picked_keys.add(c.asset.key)
                 tier_cnt[c.asset.tier] += 1
                 m_out.append(c)
                 taken += 1
+        m_out.sort(key=lambda c: (TIER_RANK.get(c.asset.tier, 0), c.score), reverse=True)
         out.extend(m_out)
     return out
