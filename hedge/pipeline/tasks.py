@@ -617,18 +617,23 @@ def _screen_candidates(market: str, strategy: str):
             assets = universe.us_universe()
         else:
             assets = universe.crypto_universe()
-    frames, _ = prices.fetch_many(assets, days=260)
+    days = 260 if strategy == "investasi" else 120
+    frames, _ = prices.fetch_many(assets, days=days)
     benches: dict = {}
     if market == "IDX":
-        bm = prices.fetch_idx_benchmark(days=260)
+        bm = prices.fetch_idx_benchmark(days=days)
         if bm is not None:
             benches["IDX"] = bm
     elif market == "US":
-        bm = frames.get(("US", "SPY")) or prices.fetch_daily(Asset("SPY", "US", "L1"), days=260)
+        bm = frames.get(("US", "SPY"))
+        if bm is None:
+            bm = prices.fetch_daily(Asset("SPY", "US", "L1"), days=days)
         if bm is not None:
             benches["US"] = bm
     elif market == "CRYPTO":
-        bm = frames.get(("CRYPTO", "BTC")) or prices.fetch_daily(Asset("BTC", "CRYPTO", "MAJOR"), days=260)
+        bm = frames.get(("CRYPTO", "BTC"))
+        if bm is None:
+            bm = prices.fetch_daily(Asset("BTC", "CRYPTO", "MAJOR"), days=days)
         if bm is not None:
             benches["CRYPTO"] = bm
     open_k = check._safe_list(db.open_keys, "Rekomendasi terbuka")
@@ -636,10 +641,11 @@ def _screen_candidates(market: str, strategy: str):
     blocked = set(open_k) | set(held_k)
     cands = screener.screen(assets, frames, strategy, market=market, open_keys=blocked, benchmarks=benches or None, limit=8)  # type: ignore[arg-type]
     rot = None
-    try:
-        rot = rotation.rotation_snapshot()
-    except Exception:  # noqa: BLE001
-        pass
+    if strategy != "harian":
+        try:
+            rot = rotation.rotation_snapshot()
+        except Exception:  # noqa: BLE001
+            pass
     return cands, rot
 
 
@@ -704,8 +710,7 @@ def _screen(strategy: str, market: str | None) -> str:
     curated = None
     ai_err = None
     try:
-        snap = macro.snapshot()
-        mv = roles.macro_view(snap)
+        _, mv = macro.cached_macro_view(save=True)
         curated = roles.curate_screener(mkt, strat, mv.stance, cands, context=ctx, max_picks_out=3)
     except budget.BudgetExhausted:
         ai_err = check.QUOTA_TEXT

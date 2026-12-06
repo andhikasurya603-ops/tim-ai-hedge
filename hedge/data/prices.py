@@ -11,7 +11,9 @@ Kegagalan tidak pernah raise: kembalikan None dan catat warning.
 from __future__ import annotations
 
 import logging
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 
@@ -38,6 +40,14 @@ BINANCE_API = "https://data-api.binance.vision/api/v3"
 YF_BATCH = 200
 
 _last_source: dict[tuple[str, str], str] = {}
+_SOURCE_LOCK = threading.Lock()
+_CCXT_LOCKS: dict[str, threading.Lock] = {}
+_CCXT_LOCK_GUARD = threading.Lock()
+
+
+def _ex_lock(eid: str) -> threading.Lock:
+    with _CCXT_LOCK_GUARD:
+        return _CCXT_LOCKS.setdefault(eid, threading.Lock())
 
 SRC_YAHOO = "Yahoo Finance (delay ±15 mnt)"
 SRC_TOKO = "Tokocrypto"
@@ -217,25 +227,26 @@ def _global_ohlcv(base: str, timeframe: str, n: int) -> pd.DataFrame | None:
     ms = 86_400_000 if timeframe == "1d" else 3_600_000
     pair = f"{base}/USDT"
     for eid in GLOBAL_EXCHANGES:
-        ex = _exchange(eid)
-        if ex is None or pair not in ex.markets:
-            continue
-        try:
-            since = ex.milliseconds() - n * ms
-            rows: list = []
-            while True:
-                batch = ex.fetch_ohlcv(pair, timeframe, since=since, limit=1000)
-                if not batch:
-                    break
-                rows.extend(batch)
-                if len(batch) < 2 or batch[-1][0] >= ex.milliseconds() - ms:
-                    break
-                since = batch[-1][0] + ms
-            if rows:
-                df = _from_ms_rows(rows)
-                return df[~df.index.duplicated(keep="last")].tail(n)
-        except Exception as e:  # noqa: BLE001
-            log.warning("%s: satu pasangan /USDT gagal: %s", eid, type(e).__name__)
+        with _ex_lock(eid):
+            ex = _exchange(eid)
+            if ex is None or pair not in ex.markets:
+                continue
+            try:
+                since = ex.milliseconds() - n * ms
+                rows: list = []
+                while True:
+                    batch = ex.fetch_ohlcv(pair, timeframe, since=since, limit=1000)
+                    if not batch:
+                        break
+                    rows.extend(batch)
+                    if len(batch) < 2 or batch[-1][0] >= ex.milliseconds() - ms:
+                        break
+                    since = batch[-1][0] + ms
+                if rows:
+                    df = _from_ms_rows(rows)
+                    return df[~df.index.duplicated(keep="last")].tail(n)
+            except Exception as e:  # noqa: BLE001
+                log.warning("%s: satu pasangan /USDT gagal: %s", eid, type(e).__name__)
     return None
 
 
@@ -414,14 +425,31 @@ def fetch_many(assets: list[Asset], days: int = 400) -> tuple[dict[tuple[str, st
             else:
                 frames[a.key] = df
                 _last_source[a.key] = SRC_YAHOO
-    for a in assets:
-        if a.market != "CRYPTO":
-            continue
-        df = fetch_daily(a, days)
-        if df is None:
-            failed.append(a.key)
+    cryptos = [a for a in assets if a.market == "CRYPTO"]
+    if cryptos:
+        # Hangatkan cache bersama sekali sebelum worker paralel jalan.
+        for warm in (_indodax_bases, _toko_idr_bases, _binance_symbols):
+            try:
+                warm()
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            _usd_idr_series(max(days, 30))
+        except Exception:  # noqa: BLE001
+            pass
+        if len(cryptos) == 1:
+            df = fetch_daily(cryptos[0], days)
+            if df is None:
+                failed.append(cryptos[0].key)
+            else:
+                frames[cryptos[0].key] = df
         else:
-            frames[a.key] = df
+            with ThreadPoolExecutor(max_workers=min(8, len(cryptos))) as pool:
+                for a, df in zip(cryptos, pool.map(lambda item: fetch_daily(item, days), cryptos)):
+                    if df is None:
+                        failed.append(a.key)
+                    else:
+                        frames[a.key] = df
     return frames, failed
 
 

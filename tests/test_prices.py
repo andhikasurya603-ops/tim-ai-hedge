@@ -125,3 +125,14 @@ def test_crypto_tokocrypto_error_falls_back_to_global(monkeypatch):
     monkeypatch.setattr(prices, "_to_idr", lambda df, n, daily: df * 16000)
     df = prices.fetch_daily(Asset("GRAM", "CRYPTO", "MICIN"))
     assert df is not None and len(df) == 70
+
+
+def test_fetch_many_crypto_parallel_collects_results_and_failures(monkeypatch):
+    monkeypatch.setattr(prices, "_indodax_bases", lambda: frozenset())
+    monkeypatch.setattr(prices, "_toko_idr_bases", lambda: frozenset())
+    monkeypatch.setattr(prices, "_binance_symbols", lambda: frozenset())
+    monkeypatch.setattr(prices, "_usd_idr_series", lambda days: pd.Series(dtype=float))
+    monkeypatch.setattr(prices, "fetch_daily", lambda a, days=400: None if a.symbol == "BAD" else make_df([10.0] * 70))
+    frames, failed = prices.fetch_many([coin("SOL"), coin("ETH"), coin("BAD")], days=120)
+    assert set(frames) == {("CRYPTO", "SOL"), ("CRYPTO", "ETH")}
+    assert failed == [("CRYPTO", "BAD")]

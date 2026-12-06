@@ -213,3 +213,22 @@ def test_screen_task_curates_with_cio_and_falls_back_on_quota(ai, monkeypatch):
     monkeypatch.setattr(roles, "curate_screener", lambda *a, **k: (_ for _ in ()).throw(budget.BudgetExhausted("cek")))
     fallback = tasks.build_task("screen", "pullback", "IDX")
     assert "BBCA" in fallback and "1:2,8" in fallback
+
+
+def test_screen_candidates_crypto_when_btc_in_frames(monkeypatch):
+    from hedge.data import prices
+    from tests.conftest import make_df
+
+    btc = Asset("BTC", "CRYPTO", "MAJOR")
+    sol = Asset("SOL", "CRYPTO", "MAJOR")
+    closes = [100.0 + i * 0.4 for i in range(79)] + [132.5]
+    df = make_df(closes, highs=[c + 0.5 for c in closes],
+                 lows=[c - 1.5 for c in closes], volumes=[1e8] * 79 + [3e8])
+    monkeypatch.setattr(db, "load_assets", lambda m: [btc, sol])
+    monkeypatch.setattr(prices, "fetch_many", lambda assets, days=400: ({btc.key: df, sol.key: df}, []))
+    monkeypatch.setattr(db, "open_keys", lambda: set())
+    monkeypatch.setattr(db, "user_position_keys", lambda: set())
+    # Sebelumnya crash: ValueError: The truth value of a DataFrame is ambiguous
+    cands, rot = tasks._screen_candidates("CRYPTO", "harian")
+    assert rot is None
+    assert any(c.asset.symbol == "SOL" for c in cands)
