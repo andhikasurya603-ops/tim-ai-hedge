@@ -23,6 +23,7 @@ FALLBACK_ALERT_EVERY = timedelta(hours=6)
 FLASH_KEY = "listing_flash_sent"
 FALLBACK_KEY = "listing_fallback_alert"
 SUSPECT_KEY = "listing_suspect_alert"
+SILENT_NEW_EXCHANGES = frozenset({"Triv"})  # koin baru tetap disimpan di DB, tapi tanpa notif Telegram
 EXCHANGE_URL = {"Tokocrypto": "https://www.tokocrypto.com/id/markets", "Pintu": "https://pintu.co.id/market",
                 "Triv": "https://triv.co.id/id/markets", "FLOQ": "https://floq.co.id/pasar"}
 
@@ -93,15 +94,19 @@ def _flash_new(changes: list[ListingChange], prev: dict, now: datetime) -> None:
     active_before = {sym for (_, sym), r in prev.items() if r.get("status") == "aktif"}
     sent = dict(db.get_setting(FLASH_KEY) or {})
     sent = {s: t for s, t in sent.items() if now - datetime.fromisoformat(t) < FLASH_DEDUP}
-    for c in changes:
-        if c.seeded or not c.transition or c.to_status != "aktif":
-            continue
-        if c.symbol in active_before or c.symbol in sent:
-            continue  # sudah bisa dibeli di aplikasi lain / sudah dikabari 24 jam terakhir
-        sent[c.symbol] = now.isoformat()
-        telegram.send(f"🆕 Koin baru di {esc(c.exchange)}: <b>{esc(c.symbol)}</b> — sudah bisa dibeli; "
-                      "akan dinilai di rapat pagi bila layak.")
-    db.set_setting(FLASH_KEY, sent)
+    try:
+        for c in changes:
+            if c.seeded or not c.transition or c.to_status != "aktif":
+                continue
+            if c.exchange in SILENT_NEW_EXCHANGES:
+                continue
+            if c.symbol in active_before or c.symbol in sent:
+                continue  # sudah bisa dibeli di aplikasi lain / sudah dikabari 24 jam terakhir
+            telegram.send(f"🆕 Koin baru di {esc(c.exchange)}: <b>{esc(c.symbol)}</b> — sudah bisa dibeli; "
+                          "akan dinilai di rapat pagi bila layak.")
+            sent[c.symbol] = now.isoformat()
+    finally:
+        db.set_setting(FLASH_KEY, sent)
 
 
 def _delist(c: ListingChange, per_ex: dict[str, set[str]], live: dict[str, bool], rows: dict) -> None:

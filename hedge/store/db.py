@@ -413,7 +413,14 @@ def listing_status(exchange: str, symbol: str) -> dict | None:
 
 
 def all_listings() -> list[dict]:
-    return client().table("listings").select("*").execute().data
+    out, start = [], 0
+    while True:
+        rows = (client().table("listings").select("*")
+                .order("exchange").order("symbol").range(start, start + 999).execute().data or [])
+        out += rows
+        if len(rows) < 1000:
+            return out
+        start += 1000
 
 
 def upsert_wallet(chain: str, address: str, label: str, *, score: float | None = None,

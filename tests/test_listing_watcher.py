@@ -127,6 +127,76 @@ def test_new_coin_on_any_app_alerts_info_only_once(env, monkeypatch):
     assert len(env["sent"]) == n_sent
 
 
+def test_triv_new_coin_recorded_silently(env, monkeypatch):
+    fdb = FakeDb([row("Triv", "BTC"), row("Pintu", "BTC")])
+    monkeypatch.setattr(listing, "db", fdb)
+    all_live(env, {"Triv": {"BTC", "NEWTRIV"}, "Pintu": {"BTC"}})
+    ch = listing.run_listing(NOW)
+    assert any(c.exchange == "Triv" and c.symbol == "NEWTRIV" and c.to_status == "aktif" for c in ch)
+    saved = fdb.rows[("Triv", "NEWTRIV")]
+    assert saved["status"] == "aktif" and saved["live_at"] == NOW and not saved["seeded"]
+    assert env["sent"] == []
+
+
+def test_triv_silent_does_not_block_other_exchange_same_run(env, monkeypatch):
+    fdb = FakeDb([row("Triv", "BTC"), row("Pintu", "BTC")])
+    monkeypatch.setattr(listing, "db", fdb)
+    all_live(env, {"Triv": {"BTC", "NEWC"}, "Pintu": {"BTC", "NEWC"}})
+    listing.run_listing(NOW)
+    assert len(env["sent"]) == 1 and "Koin baru di Pintu: <b>NEWC</b>" in env["sent"][0]
+    assert fdb.rows[("Triv", "NEWC")]["status"] == "aktif"
+
+
+def test_flash_new_persists_sent_when_telegram_fails_midway(env, monkeypatch):
+    fdb = FakeDb([row("Pintu", "BTC")])
+    monkeypatch.setattr(listing, "db", fdb)
+    all_live(env, {"Pintu": {"BTC", "AAA", "BBB"}})
+
+    def flaky_send(t, **k):
+        if "BBB" in t:
+            raise RuntimeError("connection reset")
+        env["sent"].append(t)
+
+    monkeypatch.setattr(listing.telegram, "send", flaky_send)
+    with pytest.raises(RuntimeError, match="connection reset"):
+        listing.run_listing(NOW)
+    assert "AAA" in (fdb.get_setting(listing.FLASH_KEY) or {})
+    assert "BBB" not in (fdb.get_setting(listing.FLASH_KEY) or {})
+
+
+def test_all_listings_paginates_past_1000(monkeypatch):
+    from hedge.store import db
+
+    ranges = []
+    total = [{"exchange": "Triv", "symbol": f"C{i}"} for i in range(1200)]
+
+    class Q:
+        def select(self, *_a):
+            return self
+
+        def order(self, *_a, **_k):
+            return self
+
+        def range(self, a, b):
+            self._slice = (a, b)
+            ranges.append((a, b))
+            return self
+
+        def execute(self):
+            a, b = self._slice
+            return type("R", (), {"data": total[a : b + 1]})()
+
+    class C:
+        def table(self, name):
+            assert name == "listings"
+            return Q()
+
+    monkeypatch.setattr(db, "client", lambda: C())
+    got = db.all_listings()
+    assert len(got) == 1200
+    assert ranges == [(0, 999), (1000, 1999)]
+
+
 def test_announced_never_triggers_flash(env, monkeypatch):
     fdb = FakeDb([row("Pintu", "BTC")])
     monkeypatch.setattr(listing, "db", fdb)
