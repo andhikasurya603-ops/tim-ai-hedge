@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 from typing import Literal
 
 from hedge.onchain.quota import Transfer
-from hedge.report.format import fmt_num
+from hedge.report.format import fmt_big, fmt_num
 from hedge.rules import Rules, load_rules
 
 Direction = Literal["beli", "jual", "ke_exchange", "dari_exchange", "transfer"]
@@ -51,6 +51,7 @@ class Signal:
     summary: str
     strength: float
     chain: str = ""
+    value_idr: float = 0.0
 
 
 def classify(transfers: list[Transfer], labels: LabelFn, symbol: str = "") -> list[Activity]:
@@ -97,12 +98,22 @@ def detect(symbol: str, activities: list[Activity], volume_24h: float | None, ci
            now: datetime, labels: LabelFn,
            wallet_age: Callable[[str, str], "timedelta | None"] | None = None,
            rules: Rules | None = None,
-           who: WhoFn | None = None) -> list[Signal]:
+           who: WhoFn | None = None,
+           price_idr: float | None = None,
+           min_value_idr: float | None = None,
+           min_share_of_volume: float | None = None) -> list[Signal]:
     """`volume_24h` dan `circulating` dalam unit token. `wallet_age(chain, alamat)` → umur dompet (None = tidak tahu)."""
     A = (rules or load_rules()).anomaly
+    min_share = min_share_of_volume if min_share_of_volume is not None else A["repeat_min_share_of_volume"]
     actor = who or _default_who
     acts = [a for a in activities if labels(a.chain, a.address) not in EXCLUDED]
     out: list[Signal] = []
+
+    def _val_txt(total_amt: float) -> tuple[float, str]:
+        if price_idr and price_idr > 0:
+            v = total_amt * price_idr
+            return v, f" · ±{fmt_big(v)}"
+        return 0.0, ""
 
     # akumulasi berulang & distribusi berulang (simetris)
     since = now - timedelta(hours=A["repeat_window_h"])
@@ -119,20 +130,26 @@ def detect(symbol: str, activities: list[Activity], volume_24h: float | None, ci
         for (chain, address), lst in sorted(buys.items()):
             total = sum(a.amount for a in lst)
             share = total / volume_24h
-            if len(lst) >= A["repeat_buys"] and share >= A["repeat_min_share_of_volume"]:
+            val_idr, vtxt = _val_txt(total)
+            if min_value_idr is not None and price_idr is not None and val_idr < min_value_idr:
+                continue
+            if len(lst) >= A["repeat_buys"] and share >= min_share:
                 out.append(Signal("akumulasi_berulang", [address],
                                   f"{actor(chain, address)} membeli {len(lst)} kali dalam {A['repeat_window_h']} jam, "
-                                  f"total {_amt(total, symbol)} ({fmt_num(share * 100, 1)}% volume 24 jam)",
-                                  share, chain))
+                                  f"total {_amt(total, symbol)}{vtxt} ({fmt_num(share * 100, 1)}% volume 24 jam)",
+                                  share, chain, val_idr))
         for (chain, address), lst in sorted(sells.items()):
             total = sum(a.amount for a in lst)
             share = total / volume_24h
-            if len(lst) >= A["repeat_buys"] and share >= A["repeat_min_share_of_volume"]:
+            val_idr, vtxt = _val_txt(total)
+            if min_value_idr is not None and price_idr is not None and val_idr < min_value_idr:
+                continue
+            if len(lst) >= A["repeat_buys"] and share >= min_share:
                 out.append(Signal("distribusi_berulang", [address],
                                   f"{actor(chain, address)} menjual/distribusi {len(lst)} kali dalam "
-                                  f"{A['repeat_window_h']} jam, total {_amt(total, symbol)} "
+                                  f"{A['repeat_window_h']} jam, total {_amt(total, symbol)}{vtxt} "
                                   f"({fmt_num(share * 100, 1)}% volume 24 jam)",
-                                  share, chain))
+                                  share, chain, val_idr))
 
     # dompet baru membeli serempak
     fresh_since = now - timedelta(hours=A["fresh_window_h"])
@@ -167,8 +184,11 @@ def detect(symbol: str, activities: list[Activity], volume_24h: float | None, ci
                 inflow[(a.chain, a.address)] += a.amount
         limit = A["exchange_inflow_min_share"] * circulating
         for (chain, address), total in sorted(inflow.items()):
+            val_idr, vtxt = _val_txt(total)
+            if min_value_idr is not None and price_idr is not None and val_idr < min_value_idr:
+                continue
             if total >= limit:
                 out.append(Signal("whale_ke_exchange", [address],
-                                  f"{actor(chain, address)} mengirim {_amt(total, symbol)} ke exchange "
-                                  f"({fmt_num(total / circulating * 100, 2)}% suplai beredar)", total / limit, chain))
+                                  f"{actor(chain, address)} mengirim {_amt(total, symbol)}{vtxt} ke exchange "
+                                  f"({fmt_num(total / circulating * 100, 2)}% suplai beredar)", total / limit, chain, val_idr))
     return out

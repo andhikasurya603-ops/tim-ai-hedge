@@ -31,9 +31,9 @@ log = logging.getLogger(__name__)
 
 QUOTA_TEXT = "Kuota analisis hari ini habis, coba lagi besok setelah 07.00 WIB"
 FALLBACK_STYLE = "swing"
-INTEL_MAX = 5
-RUMOR_MAX = 3
-CATALYST_MAX = 5
+INTEL_MAX = 2
+RUMOR_MAX = 1
+CATALYST_MAX = 2
 NOT_AVAILABLE = "⚠️ Tidak tersedia di aplikasimu, tidak direkomendasikan."
 MARKET_LABEL = {"IDX": "saham Indo", "US": "saham US", "CRYPTO": "crypto"}
 MARKET_ARG = {"IDX": "saham", "US": "us", "CRYPTO": "crypto"}
@@ -104,29 +104,34 @@ def _safe_list(fn, what: str) -> list:
 
 
 def _intel_sections(intel: list, cats: list[dict]) -> list[str]:
-    """Seksi tanpa AI: berita & keterbukaan informasi, rumor (dengan skor), katalis."""
+    """Seksi ringkas tanpa AI: berita & keterbukaan teratas, rumor (jika ada), katalis dekat."""
     news = [it for it in thesis.top_intel(intel) if it.kind != "rumor"][:INTEL_MAX]
     rumors = [it for it in thesis.top_intel(intel) if it.kind == "rumor"][:RUMOR_MAX]
     lines = ["", "<b>Berita & keterbukaan informasi</b> (7 hari)"]
     lines += [fmt_intel_line(it) for it in news] or ["• belum ada"]
-    lines += ["<b>Rumor</b> (skor kredibilitas 0–1; rumor tidak pernah jadi satu-satunya alasan)"]
-    lines += [fmt_intel_line(it) for it in rumors] or ["• belum ada"]
-    lines += ["<b>Katalis</b> (30 hari)"]
-    lines += [fmt_catalyst_line(c) for c in cats[:CATALYST_MAX]] or ["• belum ada yang terjadwal"]
+    if rumors:
+        lines.append("<b>Rumor</b> (skor kredibilitas 0–1; bukan alasan tunggal)")
+        lines += [fmt_intel_line(it) for it in rumors]
+    if cats:
+        lines.append("<b>Katalis</b> (30 hari)")
+        lines += [fmt_catalyst_line(c) for c in cats[:CATALYST_MAX]]
     return lines
 
 
 def _thesis_lines(t: dict | None, saved: bool) -> list[str]:
     if not t or not t.get("story"):
         return ["<b>Tesis</b>: belum ada"]
-    lines = [f"<b>Tesis</b>{'' if saved else ' (tersimpan, belum diperbarui)'}: {esc(t['story'])}"]
+    lines = [f"<b>Tesis</b>{'' if saved else ' (tersimpan)'}: {esc(t['story'])}"]
+    extra = []
     if t.get("catalysts"):
-        lines.append(f"• Katalis: {esc('; '.join(t['catalysts']))}")
+        extra.append("Katalis: " + "; ".join(t["catalysts"][:2]))
     if t.get("risks"):
-        lines.append(f"• Risiko: {esc('; '.join(t['risks']))}")
+        extra.append("Risiko: " + "; ".join(t["risks"][:2]))
+    if extra:
+        lines.append("• " + esc(" · ".join(extra)))
     rules = [r.get("description") or thesis.RULE_NAME.get(r.get("kind"), r.get("kind")) for r in t.get("invalidation") or []]
     if rules:
-        lines.append(f"• Syarat gugur: {esc('; '.join(rules))}")
+        lines.append(f"• Syarat gugur: {esc('; '.join(rules[:2]))}")
     return lines
 
 
@@ -366,25 +371,27 @@ def build_check(symbol: str, market: str | None = None, *, save_thesis: bool = T
 
     conviction = pick.conviction if pick else None
     decision = _decide(available, levels is not None, tech.quality, conviction)
-    lines = [header, f"<b>Keputusan: {decision}</b> · keyakinan {conviction or '-'}/10"]
+    rr_head = f" · Rasio {fmt_rr(levels.rr)}" if levels else ""
+    lines = [header, f"<b>Keputusan: {decision}</b> · keyakinan {conviction or '-'}/10{rr_head}"]
     if not available:
         lines.append(NOT_AVAILABLE)
-    wk_txt = f" · Tren mingguan: {summary['tren_mingguan']}" if summary.get("tren_mingguan") else ""
+    wk_txt = f" · Mingguan {summary['tren_mingguan']}" if summary.get("tren_mingguan") else ""
     ov_txt = " · ⚠️ Overextended" if summary.get("overextended") else ""
     p52 = summary.get("posisi_52m_pct") or {}
     lines += ["", f"<b>Dasar setup</b>: {esc(basis.basis_text(setup_basis))}",
-              f"<b>Teknikal</b> (gaya {STYLE_NAME[tech.style]}, kualitas {tech.quality}/10{wk_txt}{ov_txt}): {esc(tech.notes)}",
-              f"RSI {summary['rsi14']} · rasio volume {summary['rasio_volume']} · "
-              f"5 hari {summary['chg_5h_pct']}% · 52 minggu: {p52.get('dari_puncak_pct', 0)}% dr puncak / "
-              f"+{p52.get('dari_dasar_pct', 0)}% dr dasar"]
+              f"<b>Teknikal</b> ({STYLE_NAME[tech.style]}, {tech.quality}/10{wk_txt}{ov_txt}): {esc(tech.notes)}",
+              f"• RSI {summary['rsi14']} · RVOL {summary['rasio_volume']} · 5h {summary['chg_5h_pct']}% · "
+              f"52m: {p52.get('dari_puncak_pct', 0)}% dr puncak / +{p52.get('dari_dasar_pct', 0)}% dr dasar"]
     if asset.market != "CRYPTO":
         if fund:
-            lines.append(f"<b>Fundamental</b> (skor {fund.score}/10): {esc(fund.notes)}")
-            for k, name in (("buffett", "Buffett"), ("graham", "Graham"), ("lynch", "Lynch")):
-                if fund.personas.get(k):
-                    lines.append(f"• {name}: {esc(fund.personas[k])}")
+            lines.append(f"<b>Fundamental</b> ({fund.score}/10): {esc(fund.notes)}")
+            p_parts = [f"{name}: {esc(fund.personas[k])}"
+                       for k, name in (("buffett", "Buffett"), ("graham", "Graham"), ("lynch", "Lynch"))
+                       if fund.personas.get(k)]
+            if p_parts:
+                lines.append("• " + " · ".join(p_parts))
         elif not basis.needs_fundamental(asset.market, tech.style, setup_basis):
-            lines.append("<b>Fundamental</b>: tidak dinilai, setup ini tidak bergantung pada fundamental")
+            lines.append("<b>Fundamental</b>: tidak dinilai (setup tidak bergantung fundamental)")
         else:
             lines.append("<b>Fundamental</b>: data tidak tersedia")
     elif tok:
@@ -395,15 +402,15 @@ def build_check(symbol: str, market: str | None = None, *, save_thesis: bool = T
         lines.append("<b>Tokenomics & whitepaper</b>: data tidak tersedia saat ini")
     lines += hl
     lines += wl
-    lines += [f"<b>Makro</b>: sikap {esc(mv.stance)}: {esc(mv.notes)}",
-              f"🐂 Bull: {esc(bull_arg)}", f"🐻 Bear: {esc(bear_arg)}"]
+    lines += ["", f"<b>Makro</b> ({esc(mv.stance)}): {esc(mv.notes)}",
+              f"🐂 <b>Bull:</b> {esc(bull_arg)}", f"🐻 <b>Bear:</b> {esc(bear_arg)}"]
     lines += _intel_sections(intel, cats)
     lines += [""] + _thesis_lines(th, saved)
     if pick:
-        lines.append(f"Pendapat CIO: {esc(pick.thesis)}")
+        lines.append(f"<b>CIO:</b> {esc(pick.thesis)}")
         if pick.reasons:
-            lines.append("Alasan: " + esc("; ".join(f"{r.kind.replace('_', ' ')} ({r.ref})" if r.ref else r.kind
-                                                    for r in pick.reasons)))
+            lines.append("• Alasan: " + esc("; ".join(f"{r.kind.replace('_', ' ')} ({r.ref})" if r.ref else r.kind
+                                                      for r in pick.reasons[:3])))
     if levels:
         lines += _levels_lines(asset, levels, conviction or 5, snap.get("fx_to_idr"))
     else:
@@ -413,6 +420,16 @@ def build_check(symbol: str, market: str | None = None, *, save_thesis: bool = T
     return "\n".join(lines)
 
 
+_LAST_CHECK_ASSET: tuple[str, str] | None = None
+
+
+def _track_last_asset(text: str, symbol: str, market: str | None) -> tuple[str, str] | None:
+    if f"/{symbol.upper()}" not in text and symbol.upper() not in text:
+        return None
+    for m, label in MARKET_NAME.items():
+        if label in text:
+            return (m, symbol.upper())
+    return (market.upper(), symbol.upper()) if market else None
 
 
 def run_check(symbol: str, market: str | None = None, *, dry_run: bool = False) -> str:
@@ -422,7 +439,10 @@ def run_check(symbol: str, market: str | None = None, *, dry_run: bool = False) 
     except budget.BudgetExhausted:
         text = QUOTA_TEXT
     if not dry_run:
-        telegram.send(text)
+        target = _track_last_asset(text, symbol, market)
+        markup = (telegram.detail_buttons(target[0], target[1])
+                  if target and ("Keputusan:" in text or "Teknikal" in text) else None)
+        telegram.send(text, **({"reply_markup": markup} if markup else {}))
     return text
 
 

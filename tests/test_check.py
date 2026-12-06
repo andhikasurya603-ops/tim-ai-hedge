@@ -151,3 +151,17 @@ def test_check_budget_exhausted_reply(ai, monkeypatch):
     text = check.run_check("BBCA")
     assert "Kuota analisis hari ini habis" in text
     assert seen == ["cek"]
+
+
+def test_check_compact_layout_and_sends_action_buttons(ai, monkeypatch):
+    markups = []
+    monkeypatch.setattr(telegram, "send", lambda text, reply_markup=None, **k: (ai.append(text), markups.append(reply_markup)))
+    monkeypatch.setattr(check, "lookup", lambda symbol: [Asset(symbol="BBCA", market="IDX", tier="L1",
+                                                                venues=["aplikasi sekuritas"])])
+    text = check.run_check("BBCA")
+    # Persona Buffett/Graham/Lynch diringkas dalam 1 baris, bukan 3 baris terpisah
+    persona_line = next(ln for ln in text.splitlines() if "Buffett" in ln)
+    assert "Graham" in persona_line and "Lynch" in persona_line
+    # Tombol inline detail dikirim agar layar /cek tetap ringkas
+    btns = [b["text"] for row in markups[-1]["inline_keyboard"] for b in row]
+    assert any("Berita" in b for b in btns) and any("Whale" in b for b in btns)

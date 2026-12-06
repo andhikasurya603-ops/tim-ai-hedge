@@ -451,6 +451,11 @@ def contracts_for(symbols: list[str]) -> list[dict]:
     return client().table("token_contracts").select("*").in_("symbol", list(symbols)).execute().data
 
 
+def all_contracts() -> list[dict]:
+    """Semua kontrak token tersimpan di `token_contracts` untuk rotasi pemantauan on-chain."""
+    return client().table("token_contracts").select("*").limit(1000).execute().data
+
+
 def set_contract_monitored(symbol: str, chain: str, monitored: bool) -> None:
     (client().table("token_contracts").update({"monitored": monitored, "updated_at": _now()})
      .eq("symbol", symbol).eq("chain", chain).execute())

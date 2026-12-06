@@ -186,6 +186,15 @@ def action_buttons(market: str, symbol: str) -> dict:
     ]]}
 
 
+def detail_buttons(market: str, symbol: str) -> dict:
+    """Tombol inline detail [📰 Berita] dan [🐋 Whale] untuk ringkasan /cek."""
+    m, s = market.upper(), symbol.upper()
+    return {"inline_keyboard": [[
+        {"text": f"📰 Berita {s}", "callback_data": f"act:berita:{m}:{s}"},
+        {"text": f"🐋 Whale {s}", "callback_data": f"act:whale:{m}:{s}"},
+    ]]}
+
+
 def set_my_commands(client: httpx.Client | None = None) -> None:
     """Daftarkan daftar perintah ke menu autocomplete Telegram."""
     token = os.environ["TELEGRAM_BOT_TOKEN"]

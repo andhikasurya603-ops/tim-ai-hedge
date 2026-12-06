@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
-from hedge import runlog
+from hedge import config, runlog
 from hedge.data import prices
 from hedge.intel.normalize import IntelItem
 from hedge.models import Asset
@@ -36,6 +36,8 @@ NEW_LISTING_DAYS = 7
 FLASH_PER_DAY = 2
 MAX_AI_READS_PER_DAY = 5
 MAX_CONTRACT_LOOKUPS = 10  # koin tanpa data kontrak yang dicari ke CoinGecko per run
+ROLLING_SCAN_COINS = 15  # koin tambahan bergilir per run di luar shortlist agar cakupan merata
+ALERT_COOLDOWN = timedelta(hours=12)
 FAIL_ALERT_EVERY = timedelta(hours=6)
 EXPLORER = {"ethereum": "https://etherscan.io", "base": "https://basescan.org", "binance-smart-chain": "https://bscscan.com",
             "arbitrum-one": "https://arbiscan.io", "polygon-pos": "https://polygonscan.com", "solana": "https://solscan.io"}
@@ -91,7 +93,72 @@ def _report_failures(failures: list[str], now: datetime) -> None:
 
 # ---------- daftar koin ----------
 
-def _watch(now: datetime) -> tuple[set[str], set[str]]:
+def _coin_tiers() -> dict[str, str]:
+    tiers: dict[str, str] = {s: "MAJOR" for s in config.CRYPTO_MAJORS}
+    if hasattr(db, "load_assets"):
+        try:
+            for a in db.load_assets("CRYPTO") or []:
+                tiers[a.symbol.upper()] = a.tier
+        except Exception as e:  # noqa: BLE001
+            log.info("Muat tier koin gagal: %s", type(e).__name__)
+    return tiers
+
+
+def _allow_alert_cooldown(symbol: str, side: str, value_idr: float, now: datetime, *, save: bool = True) -> bool:
+    """Cooldown 12 jam per (koin, arah), kecuali nilainya melonjak ≥ 2x dari alert sebelumnya."""
+    raw = db.get_setting("onchain_alert_cd")
+    cd = dict(raw) if isinstance(raw, dict) else {}
+    fresh: dict[str, dict] = {}
+    for k, v in cd.items():
+        if not isinstance(v, dict) or not v.get("at"):
+            continue
+        try:
+            at = datetime.fromisoformat(str(v["at"]).replace("Z", "+00:00"))
+            if now - at < timedelta(hours=24):
+                fresh[k] = v
+        except ValueError:
+            continue
+    key = f"{symbol.upper()}:{side}"
+    prev = fresh.get(key)
+    if prev:
+        at = datetime.fromisoformat(str(prev["at"]).replace("Z", "+00:00"))
+        prev_val = float(prev.get("val") or 0.0)
+        if now - at < ALERT_COOLDOWN and not (value_idr > 0 and prev_val > 0 and value_idr >= 2.0 * prev_val):
+            return False
+    fresh[key] = {"at": now.isoformat(), "val": float(value_idr)}
+    if save:
+        db.set_setting("onchain_alert_cd", fresh)
+    return True
+
+
+def _rolling_coins(base: set[str], now: datetime, *, save: bool = True) -> set[str]:
+    """Ambil koin bergilir di luar watchlist/shortlist agar notifikasi tidak berhenti di koin itu-itu saja."""
+    pool: set[str] = set()
+    if hasattr(db, "all_contracts"):
+        try:
+            for r in db.all_contracts() or []:
+                if r.get("chain") in contracts.SUPPORTED and r.get("monitored", True) is not False and r.get("symbol"):
+                    pool.add(str(r["symbol"]).upper())
+        except Exception as e:  # noqa: BLE001
+            log.info("Daftar kontrak rotasi gagal: %s", type(e).__name__)
+    if hasattr(db, "load_assets"):
+        try:
+            for a in db.load_assets("CRYPTO") or []:
+                if a.tier in ("MAJOR", "ALT"):
+                    pool.add(a.symbol.upper())
+        except Exception as e:  # noqa: BLE001
+            log.info("Daftar aset crypto rotasi gagal: %s", type(e).__name__)
+    candidates = sorted(pool - base)
+    if not candidates:
+        return set()
+    offset = int(db.get_setting("onchain_scan_offset") or 0) % len(candidates)
+    picked = [candidates[(offset + i) % len(candidates)] for i in range(min(ROLLING_SCAN_COINS, len(candidates)))]
+    if save:
+        db.set_setting("onchain_scan_offset", (offset + len(picked)) % len(candidates))
+    return set(picked)
+
+
+def _watch(now: datetime, *, include_rolling: bool = True, save: bool = True) -> tuple[set[str], set[str]]:
     """(semua koin yang dipantau, koin yang direkomendasikan/dipegang)."""
     held = {s for m, s in db.user_position_keys() if m == "CRYPTO"}
     watch = {s for m, s in (db.watchlist_keys() if hasattr(db, "watchlist_keys") else set()) if m == "CRYPTO"}
@@ -105,7 +172,9 @@ def _watch(now: datetime) -> tuple[set[str], set[str]]:
         if r.get("status") == "aktif" and live and \
                 now - datetime.fromisoformat(str(live).replace("Z", "+00:00")) <= timedelta(days=NEW_LISTING_DAYS):
             fresh.add(r["symbol"])
-    return held | watch | open_ | short | fresh, held | watch | open_
+    base = held | watch | open_ | short | fresh
+    extra = _rolling_coins(base, now, save=save) if include_rolling else set()
+    return base | extra, held | watch | open_
 
 
 def _contracts(symbols: set[str]) -> list[dict]:
@@ -372,9 +441,10 @@ def run_onchain(now: datetime, *, dry_run: bool = False) -> OnchainResult:
         except Exception as e:  # noqa: BLE001
             f.append(f"Daftar smart money: {type(e).__name__}")
 
-    symbols, important = _watch(now)
+    symbols, important = _watch(now, include_rolling=not slow, save=not dry_run)
     if not symbols:
         return res
+    tiers = _coin_tiers()
     try:
         cs = _contracts(symbols)
     except Exception as e:  # noqa: BLE001
@@ -383,7 +453,7 @@ def run_onchain(now: datetime, *, dry_run: bool = False) -> OnchainResult:
     st: dict = {}
     signals: list[tuple[str, anomaly.Signal]] = []
     smart: dict[str, bool] = {}
-    smart_moves: list[tuple[str, str, list[str], float, str]] = []  # koin, chain, dompet, jumlah, beli/jual
+    smart_moves: list[tuple[str, str, list[str], float, str, float]] = []  # koin, chain, dompet, jumlah, beli/jual, nilai_idr
     by_sym: dict[str, list[dict]] = {}
     for c in cs:
         by_sym.setdefault(c["symbol"], []).append(c)
@@ -412,26 +482,33 @@ def run_onchain(now: datetime, *, dry_run: bool = False) -> OnchainResult:
             hist = [anomaly.Activity.from_row(r) for r in db.activity(sym, now - timedelta(hours=24))]
             seen = {(a.chain, a.tx_hash, a.address) for a in hist}
             allacts = hist + [a for a in acts if (a.chain, a.tx_hash, a.address) not in seen]
+            tier = tiers.get(sym.upper(), "ALT")
+            min_val = config.ONCHAIN_MIN_VALUE_IDR.get(tier, config.ONCHAIN_MIN_VALUE_IDR["ALT"])
+            min_share = config.ONCHAIN_MIN_SHARE.get(tier, 0.03)
             sig = anomaly.detect(sym, allacts, vol, circ, now=now, labels=labels.label_of,
-                                 wallet_age=lambda ch, ad: _wallet_age(ch, ad, now), who=labels.entity_name)
+                                 wallet_age=lambda ch, ad: _wallet_age(ch, ad, now), who=labels.entity_name,
+                                 price_idr=price, min_value_idr=min_val, min_share_of_volume=min_share)
             smart[sym] = any(a.direction == "beli" and labels.label_of(a.chain, a.address) == "smart_money"
                              for a in allacts)
             sm_new = [a for a in acts if a.direction == "beli" and labels.label_of(a.chain, a.address) == "smart_money"]
             if sm_new:
-                smart_moves.append((sym, sm_new[0].chain, sorted({a.address for a in sm_new}),
-                                    sum(a.amount for a in sm_new), "beli"))
+                tot = sum(a.amount for a in sm_new)
+                val_idr = tot * price if price else 0.0
+                smart_moves.append((sym, sm_new[0].chain, sorted({a.address for a in sm_new}), tot, "beli", val_idr))
             sm_sell = [a for a in acts if a.direction in ("jual", "ke_exchange")
                        and labels.label_of(a.chain, a.address) == "smart_money"]
             if sm_sell:
-                smart_moves.append((sym, sm_sell[0].chain, sorted({a.address for a in sm_sell}),
-                                    sum(a.amount for a in sm_sell), "jual"))
+                tot = sum(a.amount for a in sm_sell)
+                val_idr = tot * price if price else 0.0
+                smart_moves.append((sym, sm_sell[0].chain, sorted({a.address for a in sm_sell}), tot, "jual", val_idr))
             signals += [(sym, s) for s in sig]
         except Exception as e:  # noqa: BLE001  — satu koin gagal tidak menghentikan koin lain
             f.append(f"Koin on-chain: {type(e).__name__}")
     res.signals = len(signals)
 
     items = [(sym, s, _intel(sym, s, sym in important, now)) for sym, s in signals]
-    sm_items = _smart_items(smart_moves, now, f)
+    sm_items = _smart_items([(s, c, a, t, sd) for s, c, a, t, sd, _ in smart_moves], now, f)
+    sm_val = {(s, sd): val for s, _, _, _, sd, val in smart_moves}
     if dry_run:
         for sym, s, it in items:
             print(format_alert(it, [sym], it.summary, emergency=s.kind in EMERGENCY and sym in important))
@@ -442,6 +519,10 @@ def run_onchain(now: datetime, *, dry_run: bool = False) -> OnchainResult:
         new_sm = {it.hash for it in db.upsert_intel([it for _, it in sm_items])}
         for text, it in sm_items:
             if it.hash in new_sm:
+                sym_sm = it.assets[0][1] if it.assets else ""
+                side_sm = "beli" if (it.data or {}).get("jenis") == "smart_money_beli" else "jual"
+                if not _allow_alert_cooldown(sym_sm, f"smart_{side_sm}", sm_val.get((sym_sm, side_sm), 0.0), now):
+                    continue
                 try:
                     telegram.send(text)
                     res.alerts += 1
@@ -464,6 +545,9 @@ def run_onchain(now: datetime, *, dry_run: bool = False) -> OnchainResult:
             continue  # dompet tim / whale ke exchange pada koin lain: cukup jadi intel
         if not emergency and quiet:
             continue  # sinyal non-darurat malam hari (22.00-06.00 WIB): masuk ringkasan pagi saja
+        if not (emergency and sym in important):
+            if not _allow_alert_cooldown(sym, s.kind, s.value_idr, now):
+                continue
         text = format_alert(it, [sym], it.summary, emergency=emergency)
         if sym not in flashed:
             ai_note = read_anomaly_ai(sym, s, smart_present=bool(smart.get(sym)), now=now)

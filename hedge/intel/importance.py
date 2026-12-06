@@ -48,7 +48,10 @@ def _form4_trade(data: dict | None) -> tuple[float, float]:
     """(nilai beli pasar, nilai jual pasar) dalam US$ dari Form 4."""
     buy = sell = 0.0
     for t in (data or {}).get("transactions") or []:
-        v = t.get("value") or 0
+        v = t.get("value")
+        if v is None and t.get("shares") is not None and t.get("price") is not None:
+            v = float(t["shares"]) * float(t["price"])
+        v = float(v or 0)
         if t.get("code") == "P":
             buy += v
         elif t.get("code") == "S":

@@ -77,5 +77,16 @@ ANOMALY = {
     "fresh_wallets": 5, "fresh_age_days": 7, "fresh_window_h": 1,
     "exchange_inflow_min_share": 0.005,  # bagian dari suplai beredar
 }
+# Ambang nilai minimum (Rp) & porsi volume 24j adaptif per tier koin untuk menekan spam alert on-chain.
+ONCHAIN_MIN_VALUE_IDR: dict[str, float] = {
+    "MAJOR": 5_000_000_000,
+    "ALT": 1_000_000_000,
+    "MICIN": 250_000_000,
+}
+ONCHAIN_MIN_SHARE: dict[str, float] = {
+    "MAJOR": 0.02,
+    "ALT": 0.03,
+    "MICIN": 0.03,
+}
 # Nilai monitor dibaca dari settings.market_alert (di-seed 0004); ini salinan default untuk Python.
 MARKET_ALERT = {"btc_drop_1h": -0.05, "cooldown_h": 6}

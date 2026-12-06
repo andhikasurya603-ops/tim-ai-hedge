@@ -30,6 +30,9 @@ FIRST_RUN = timedelta(hours=24)
 EMERGENCY_RUMOR_MIN = 0.6
 INTEL_RUMOR_MIN = 0.7
 INTEL_ALERTS_PER_DAY = 10
+US_FLOW_FOCUS_LIMIT = 40
+US_FORM4_BUY_MIN_USD = 250_000.0
+US_FORM4_SELL_MIN_USD = 2_000_000.0
 MAX_PRICE_CHECKS = 20
 DEDUP_KEEP = timedelta(days=7)
 ALERT_RETRY = timedelta(hours=2)  # alert yang gagal terkirim dicoba lagi di job berikutnya selama 2 jam
@@ -145,13 +148,32 @@ def _pruned(m: dict | None, now: datetime) -> dict:
     return out
 
 
-def _focus_us(open_keys: set, held: set, thesis: set) -> set[str]:
+def us_flow_alert_ok(it: IntelItem) -> bool:
+    """True bila Form 4 saham US cukup besar (beli ≥ US$250 rb atau jual ≥ US$2 jt) untuk alert umum."""
+    d = it.data or {}
+    if not (d.get("owner") and (str(d.get("form") or "").upper().removesuffix("/A") == "4" or d.get("transactions"))):
+        return False
+    from hedge.intel.importance import _form4_trade
+
+    buy, sell = _form4_trade(d)
+    return buy >= US_FORM4_BUY_MIN_USD or sell >= US_FORM4_SELL_MIN_USD
+
+
+def _focus_us(open_keys: set, held: set, thesis: set, us_assets: list[Asset] | None = None) -> set[str]:
     short = set()
     try:
         short = {s for m, s in (db.get_setting("shortlist_today") or []) if m == "US"}
     except Exception:  # noqa: BLE001
         pass
-    return {s for m, s in (open_keys | held | thesis) if m == "US"} | short
+    core = {s for m, s in (open_keys | held | thesis) if m == "US"} | short
+    if us_assets:
+        l1 = sorted(
+            (a for a in us_assets if a.tier == "L1" and a.symbol not in core),
+            key=lambda a: float(a.mcap or 0.0),
+            reverse=True,
+        )
+        core |= {a.symbol for a in l1[:US_FLOW_FOCUS_LIMIT]}
+    return core
 
 
 def run_intel(now: datetime, *, dry_run: bool = False) -> IntelRunResult:
@@ -209,7 +231,7 @@ def _run_intel(now: datetime, *, dry_run: bool) -> IntelRunResult:
     items: list[IntelItem] = []
     warnings: list[str] = []
     items += _safe(lambda: official.collect_idx(now), [], "BEI", f)
-    items += _safe(lambda: official.sec_filings(_focus_us(open_keys, held, thesis_keys), since,
+    items += _safe(lambda: official.sec_filings(_focus_us(open_keys, held, thesis_keys, assets.get("US")), since,
                                                 universe=set(universe.get("US", {})), now=now), [], "SEC", f)
     local = now.astimezone(WIB)
     if local.month in (2, 5, 8, 11) and local.hour == 6 and local.minute < 30:  # 13F: sekali sehari di bulan lapor
@@ -308,6 +330,15 @@ def _run_intel(now: datetime, *, dry_run: bool) -> IntelRunResult:
             continue
         local_h = now.astimezone(WIB).hour
         quiet = local_h >= 22 or local_h < 6
+        if it.assets and us_flow_alert_ok(it) and not quiet and daily < INTEL_ALERTS_PER_DAY:
+            keys = [f"{it.story_id}|{m}|{s}" for m, s in it.assets]
+            fresh_keys = [k for k in keys if k not in alerted_keys and k not in claimed]
+            if fresh_keys:
+                claimed.update(fresh_keys)
+                daily += 1
+                syms = [s for (m, s), k in zip(it.assets, keys) if k in fresh_keys]
+                pending.append((format_alert(it, syms, it.summary, emergency=False), fresh_keys, None, it.id))
+            continue
         if (not quiet and it.kind == "rumor" and (it.credibility or 0) >= INTEL_RUMOR_MIN and it.assets
                 and it.story_id not in alerted_stories and it.story_id not in claimed
                 and daily < INTEL_ALERTS_PER_DAY):

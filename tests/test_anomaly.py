@@ -214,3 +214,44 @@ def test_one_chain_failing_does_not_drop_other_chains(job, monkeypatch):
     assert r.signals == 1  # transfer jaringan ethereum tetap dinilai
     assert r.failures and all("NEWC" not in f for f in r.failures)
     assert any("arbitrum-one" in f for f in r.failures)
+
+
+def test_adaptive_min_value_idr_filters_small_trades():
+    acts = anomaly.classify([tr(POOL, addr(1), 500, m) for m in (10, 200, 600)], label, symbol="SOL")
+    # 1.500 SOL * Rp10.000 = Rp15 jt -> lolos porsi volume (1.5%), tapi jauh di bawah batas MAJOR (Rp5 M)
+    small = anomaly.detect(
+        "SOL", acts, volume_24h=100_000, circulating=1e9, now=NOW, labels=label,
+        price_idr=10_000.0, min_value_idr=5_000_000_000.0, min_share_of_volume=0.02,
+    )
+    assert small == []
+
+    # 600_000 SOL * Rp10.000 = Rp6 M dan 6% volume -> lolos
+    big_acts = anomaly.classify([tr(POOL, addr(1), 200_000, m) for m in (10, 200, 600)], label, symbol="SOL")
+    big = anomaly.detect(
+        "SOL", big_acts, volume_24h=10_000_000, circulating=1e9, now=NOW, labels=label,
+        price_idr=10_000.0, min_value_idr=5_000_000_000.0, min_share_of_volume=0.02,
+    )
+    assert len(big) == 1 and big[0].kind == "akumulasi_berulang" and big[0].value_idr == 6_000_000_000.0
+
+
+def test_onchain_alert_cooldown_and_rolling_scan(job, monkeypatch):
+    db, sent, _ = job
+    # Tambah kontrak lain untuk rolling scan di luar shortlist
+    monkeypatch.setattr(db, "all_contracts", lambda: [
+        {"symbol": "NEWC", "chain": "ethereum", "address": "0xabc", "decimals": 18, "monitored": True},
+        {"symbol": "PENDLE", "chain": "ethereum", "address": "0xpen", "decimals": 18, "monitored": True},
+    ], raising=False)
+    monkeypatch.setattr(db, "contracts_for", lambda symbols: [
+        {"symbol": s, "chain": "ethereum", "address": "0xabc" if s == "NEWC" else "0xpen", "decimals": 18,
+         "monitored": True}
+        for s in sorted(symbols) if s in ("NEWC", "PENDLE")
+    ])
+    # Cek _watch menyertakan koin rotasi PENDLE
+    all_syms, _ = onchain._watch(NOW)
+    assert "PENDLE" in all_syms
+
+    # Uji cooldown 12 jam: alert pertama terkirim, kedua dengan nilai sama dalam 2 jam ditahan,
+    # ketiga dengan nilai 2.5x tetap tembus.
+    assert onchain._allow_alert_cooldown("NEWC", "akumulasi", 1_000_000_000.0, NOW) is True
+    assert onchain._allow_alert_cooldown("NEWC", "akumulasi", 1_100_000_000.0, NOW + timedelta(hours=2)) is False
+    assert onchain._allow_alert_cooldown("NEWC", "akumulasi", 2_500_000_000.0, NOW + timedelta(hours=3)) is True

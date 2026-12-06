@@ -357,3 +357,34 @@ def test_sentiment_alert_gets_recent_and_new_items(env):
     titles, keys, dry = db.sentiment_calls[-1]
     assert "BBCA: laba naik" in titles and "TLKM: kontrak besar" in titles
     assert ("IDX", "BBCA") in keys and dry is False
+
+
+def test_us_form4_accumulation_and_distribution_alerts_outside_watchlist(env):
+    db, sent, col = env
+    # AAPL tidak ada di open_keys atau user_position_keys, tapi beli insider >= US$250k tetap mengirim alert
+    buy_big = IntelItem(
+        kind="fakta_resmi", source="sec", source_market="US", source_url="https://sec.gov/1",
+        title="AAPL: Form 4 Tim Cook beli", published_at=NOW, assets=[("US", "AAPL")],
+        data={"form": "4", "owner": "Tim Cook", "owner_title": "CEO",
+              "transactions": [{"code": "P", "shares": 2000, "price": 200}]},
+    )
+    # Jual kecil < US$2jt pada saham di luar watchlist tidak memicu spam alert
+    sell_small = IntelItem(
+        kind="fakta_resmi", source="sec", source_market="US", source_url="https://sec.gov/2",
+        title="AAPL: Form 4 jual rutin", published_at=NOW, assets=[("US", "AAPL")],
+        data={"form": "4", "owner": "VP", "owner_title": "VP",
+              "transactions": [{"code": "S", "shares": 1000, "price": 200}]},
+    )
+    # Jual besar >= US$2jt pada saham di luar watchlist memicu alert distribusi
+    sell_big = IntelItem(
+        kind="fakta_resmi", source="sec", source_market="US", source_url="https://sec.gov/3",
+        title="NVDA: Form 4 Jensen jual", published_at=NOW, assets=[("US", "NVDA")],
+        data={"form": "4", "owner": "Jensen Huang", "owner_title": "CEO",
+              "transactions": [{"code": "S", "shares": 20000, "price": 150}]},
+    )
+    col["sec"] = [buy_big, sell_small, sell_big]
+    res = intel.run_intel(NOW)
+    assert res.alerts == 2
+    assert any("Akumulasi orang dalam" in s and "AAPL" in s for s in sent)
+    assert any("Distribusi orang dalam" in s and "NVDA" in s for s in sent)
+    assert not any("jual rutin" in s for s in sent)
