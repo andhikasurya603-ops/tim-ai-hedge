@@ -223,7 +223,7 @@ export function App() {
         />
       )}
 
-      {activeTab === "rapor" && <TrackRecordView data={data} onAction={handleAction} />}
+      {activeTab === "rapor" && <TrackRecordView data={data} onAction={handleAction} onInspectSymbol={handleInspectSymbol} />}
 
       {toast && (
         <div className="toast" role="status" style={{ borderColor: toast.isErr ? "var(--down)" : "var(--up)" }}>

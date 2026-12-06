@@ -228,7 +228,7 @@ def fmt_deadline(dt, style: str) -> str:
     if style == "harian":
         return f"{base} {wib:%H.%M} WIB (harian)"
     if style == "swing":
-        return f"{base} (10 hari bursa)"
+        return f"{base} (maks 3 minggu)"
     return f"{base} (90 hari)"
 
 

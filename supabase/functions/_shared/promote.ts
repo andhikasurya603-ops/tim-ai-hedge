@@ -24,7 +24,7 @@ export interface PromoteResult {
 const TRAIL_MULT: Record<string, number> = { harian: 1.0, swing: 1.5, investasi: 2.5 };
 
 function computeExpiresAt(style: string, now: Date): string {
-  const days = style === "investasi" ? 90 : style === "harian" ? 1 : 14;
+  const days = style === "investasi" ? 90 : style === "harian" ? 1 : 21;
   return new Date(now.getTime() + days * 86400_000).toISOString();
 }
 

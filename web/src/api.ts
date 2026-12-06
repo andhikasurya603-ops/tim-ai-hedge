@@ -230,12 +230,14 @@ export function applyPreviewAction(
     if (!lv) {
       return { next, result: { ok: false, message: `Data level ${sym} tidak ditemukan untuk dipromosikan.` } };
     }
+    const style = chk?.style ?? cand?.style ?? "swing";
+    const expDays = style === "investasi" ? 90 : style === "harian" ? 1 : 21;
     next.recommendations.unshift({
       id: `rec-${Date.now()}`,
       market: payload.market,
       symbol: sym,
       tier: chk?.tier ?? cand?.tier ?? "L2",
-      style: chk?.style ?? cand?.style ?? "swing",
+      style,
       origin: payload.origin,
       quote_ccy: payload.market === "US" ? "USD" : "IDR",
       fx_at_entry: payload.market === "US" ? next.usd_idr : 1,
@@ -248,10 +250,15 @@ export function applyPreviewAction(
       atr: lv.atr ?? 0,
       conviction: chk?.conviction ?? 7,
       status: "menunggu",
+      status_at: new Date().toISOString(),
       stop_current: lv.sl,
       last_price: Number(cand?.metrics.close ?? lv.entry_high),
+      risk_pct: 0.015,
       thesis: chk?.thesis ?? `Setup ${cand?.strategy ?? "swing"} dipromosikan dari /${payload.origin}.`,
+      bull: chk?.bull ?? chk?.bull_case ?? null,
+      bear: chk?.bear ?? chk?.bear_case ?? null,
       created_at: new Date().toISOString(),
+      expires_at: new Date(Date.now() + expDays * 86400_000).toISOString(),
     });
     return { next, result: { ok: true, message: `${sym} (${payload.market}) dipromosikan ke Rekomendasi Aktif.` } };
   }

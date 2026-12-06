@@ -1,19 +1,57 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type { WebActionPayload } from "../api";
 import { EquityChart } from "../components/EquityChart";
-import { fmtDateTime, fmtNum } from "../format";
-import type { DashboardPayload } from "../types";
+import { fmtDateTime, fmtNum, fmtPrice, fmtSignedPct } from "../format";
+import { horizonMeta, isOpenRec, outcomeMeta, recOutcomeMetrics } from "../recHelpers";
+import type { DashboardPayload, Market } from "../types";
 
 interface Props {
   data: DashboardPayload;
   onAction: (payload: WebActionPayload) => Promise<void>;
+  onInspectSymbol: (symbol: string, market: Market) => void;
 }
 
-export function TrackRecordView({ data, onAction }: Props) {
+type OutcomeFilter = "semua" | "profit" | "rugi" | "kedaluwarsa" | "tidak_terisi";
+
+export function TrackRecordView({ data, onAction, onInspectSymbol }: Props) {
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [outcomeFilter, setOutcomeFilter] = useState<OutcomeFilter>("semua");
+  const [originFilter, setOriginFilter] = useState<"semua" | "morning" | "manual">("semua");
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+
   const risk = data.settings.portfolio_risk;
   const snapshots = data.equity_snapshots;
   const proposals = data.rule_proposals;
+
+  const closedRecs = useMemo(
+    () =>
+      data.recommendations
+        .filter((r) => !isOpenRec(r))
+        .sort((a, b) => String(b.status_at ?? b.created_at).localeCompare(String(a.status_at ?? a.created_at))),
+    [data.recommendations],
+  );
+
+  const outcomeCounts = useMemo(() => {
+    const c = { profit: 0, rugi: 0, kedaluwarsa: 0, tidak_terisi: 0 };
+    for (const r of closedRecs) {
+      const b = outcomeMeta(r).bucket;
+      if (b !== "aktif") c[b] += 1;
+    }
+    return c;
+  }, [closedRecs]);
+
+  const filteredClosed = useMemo(
+    () =>
+      closedRecs
+        .filter((r) => (outcomeFilter === "semua" ? true : outcomeMeta(r).bucket === outcomeFilter))
+        .filter((r) => {
+          const org = r.origin ?? "morning";
+          if (originFilter === "morning") return org === "morning";
+          if (originFilter === "manual") return org !== "morning";
+          return true;
+        }),
+    [closedRecs, outcomeFilter, originFilter],
+  );
 
   async function handleProposal(id: string, ok: boolean) {
     setBusyId(id);
@@ -168,6 +206,126 @@ export function TrackRecordView({ data, onAction }: Props) {
           )}
         </section>
       </div>
+
+      <section className="card">
+        <div className="card-header">
+          <div>
+            <h2 className="card-title">Log Audit Rekomendasi Selesai ({closedRecs.length})</h2>
+            <div className="card-subtitle">
+              Setiap rekomendasi yang kena SL, TP2, Trailing, Kedaluwarsa, atau Tidak Terisi tersimpan permanen untuk evaluasi kekurangan tim
+            </div>
+          </div>
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+            <span className="badge badge-up">Profit: {outcomeCounts.profit}</span>
+            <span className="badge badge-down">Kena SL: {outcomeCounts.rugi}</span>
+            <span className="badge badge-warn">Kedaluwarsa: {outcomeCounts.kedaluwarsa}</span>
+            <span className="badge">Tidak Terisi: {outcomeCounts.tidak_terisi}</span>
+          </div>
+        </div>
+
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 12 }}>
+          <div className="filter-row" role="group" aria-label="Filter hasil audit">
+            {([
+              { id: "semua", label: "Semua Hasil" },
+              { id: "profit", label: "Profit (TP2/Trail)" },
+              { id: "rugi", label: "Kena SL" },
+              { id: "kedaluwarsa", label: "Kedaluwarsa" },
+              { id: "tidak_terisi", label: "Tidak Terisi" },
+            ] as const).map((f) => (
+              <button key={f.id} type="button" className="chip" aria-pressed={outcomeFilter === f.id} onClick={() => setOutcomeFilter(f.id)}>
+                {f.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="filter-row" role="group" aria-label="Filter asal rekomendasi">
+            {([
+              { id: "semua", label: "Semua Asal" },
+              { id: "morning", label: "Otomatis (Audit)" },
+              { id: "manual", label: "Promosi /cek & /screen" },
+            ] as const).map((o) => (
+              <button key={o.id} type="button" className="chip" aria-pressed={originFilter === o.id} onClick={() => setOriginFilter(o.id)}>
+                {o.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {!filteredClosed.length ? (
+          <div className="empty-state">Belum ada rekomendasi selesai pada filter ini.</div>
+        ) : (
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            {filteredClosed.map((rec) => {
+              const out = outcomeMeta(rec);
+              const hor = horizonMeta(rec.style);
+              const m = recOutcomeMetrics(rec);
+              const expanded = expandedId === rec.id;
+              return (
+                <div key={rec.id} style={{ padding: 12, borderRadius: 8, border: "1px solid var(--border)", backgroundColor: "var(--bg)" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 6 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                      <button
+                        type="button"
+                        className="btn"
+                        style={{ padding: "2px 8px", minHeight: 28, fontWeight: 700 }}
+                        onClick={() => onInspectSymbol(rec.symbol, rec.market)}
+                      >
+                        {rec.symbol}
+                      </button>
+                      <span className="badge">{rec.market} | {rec.tier}</span>
+                      <span className={`badge ${hor.badgeClass}`}>{hor.shortLabel}</span>
+                      <span className={`badge ${out.badgeClass}`}>{out.label}</span>
+                      <span className="badge">{rec.origin && rec.origin !== "morning" ? `/${rec.origin}` : "Otomatis"}</span>
+                    </div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8 }} className="mono">
+                      {m.filled && m.pct != null ? (
+                        <span style={{ color: m.pct >= 0 ? "var(--up)" : "var(--down)", fontWeight: 700 }}>
+                          {fmtSignedPct(m.pct, 1)}
+                          {m.estR != null ? ` (${m.estR >= 0 ? "+" : ""}${fmtNum(m.estR, 2)}R)` : ""}
+                        </span>
+                      ) : (
+                        <span style={{ color: "var(--text-muted)", fontSize: 12 }}>Tidak terisi</span>
+                      )}
+                      <button
+                        type="button"
+                        className="btn"
+                        style={{ minHeight: 28, padding: "2px 8px", fontSize: 12 }}
+                        onClick={() => setExpandedId(expanded ? null : rec.id)}
+                      >
+                        {expanded ? "Tutup" : "Post-Mortem"}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap", fontSize: 12 }}>
+                    <span style={{ color: "var(--text-secondary)" }}>{out.reason}</span>
+                    <span className="mono" style={{ color: "var(--text-muted)" }}>
+                      {m.filled && m.entryRef ? `Masuk ${fmtPrice(m.entryRef, rec.quote_ccy)} → ` : ""}
+                      {m.exitRef ? `Tutup ${fmtPrice(m.exitRef, rec.quote_ccy)} | ` : ""}
+                      {fmtDateTime(rec.created_at)} → {fmtDateTime(rec.status_at ?? rec.expires_at)}
+                    </span>
+                  </div>
+
+                  {expanded && (
+                    <div style={{ marginTop: 8, paddingTop: 8, borderTop: "1px solid var(--border)", fontSize: 12, display: "flex", flexDirection: "column", gap: 4 }}>
+                      {(rec.thesis ?? rec.thesis_summary) && (
+                        <div style={{ color: "var(--text-secondary)" }}>
+                          <strong>Tesis awal:</strong> {rec.thesis ?? rec.thesis_summary}
+                        </div>
+                      )}
+                      {rec.bull && <div style={{ color: "var(--up)" }}><strong>Bull:</strong> {rec.bull}</div>}
+                      {rec.bear && <div style={{ color: "var(--down)" }}><strong>Bear:</strong> {rec.bear}</div>}
+                      <div className="mono" style={{ color: "var(--text-muted)" }}>
+                        Zona {fmtPrice(rec.entry_low, rec.quote_ccy)}–{fmtPrice(rec.entry_high, rec.quote_ccy)} | SL {fmtPrice(rec.sl, rec.quote_ccy)} | TP1 {fmtPrice(rec.tp1, rec.quote_ccy)} | TP2 {fmtPrice(rec.tp2, rec.quote_ccy)} | Keyakinan {rec.conviction}/10
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
     </div>
   );
 }

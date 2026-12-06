@@ -52,18 +52,18 @@ def _next_trading_day(d: date, market: str = "IDX") -> date:
 
 
 def expires_at(style: str, market: str, now: datetime) -> datetime:
-    """harian: akhir sesi (crypto 24 jam); swing: 10 hari bursa; investasi: 90 hari."""
+    """harian: akhir sesi (crypto 24 jam); swing: maks 3 minggu (15 hari bursa / 21 hari crypto); investasi: 90 hari."""
     if style == "investasi":
         return now + timedelta(days=90)
     if market == "CRYPTO":
-        return now + (timedelta(hours=24) if style == "harian" else timedelta(days=10))
+        return now + (timedelta(hours=24) if style == "harian" else timedelta(days=21))
     tz, close = SESSION_END[market]
     local = now.astimezone(tz)
     day = _next_trading_day(local.date(), market)
     if day == local.date() and local.time() >= close:
         day = _next_trading_day(day + timedelta(days=1), market)
     if style == "swing":
-        day = add_trading_days(day, 10, market)
+        day = min(add_trading_days(day, 15, market), local.date() + timedelta(days=21))
     return datetime.combine(day, close, tzinfo=tz).astimezone(timezone.utc)
 
 

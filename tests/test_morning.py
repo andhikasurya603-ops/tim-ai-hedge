@@ -186,11 +186,12 @@ def test_guard_ok_marks_run(monkeypatch):
     assert finished == [(3, True)]
 
 
-def test_expires_at_swing_10_trading_days():
+def test_expires_at_swing_max_3_weeks():
     exp = morning.expires_at("swing", "IDX", NOW)
     local = exp.astimezone(WIB)
-    assert local.date().isoformat() == "2026-12-17"  # Kamis 3 Des + 10 hari bursa
+    assert local.date().isoformat() == "2026-12-24"  # maks 3 minggu (21 hari / 15 hari bursa)
     assert (local.hour, local.minute) == (16, 15)
+    assert (morning.expires_at("swing", "CRYPTO", NOW) - NOW).days == 21
 
 
 def test_expires_at_other_styles():

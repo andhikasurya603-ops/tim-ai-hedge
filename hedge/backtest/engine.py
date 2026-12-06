@@ -30,7 +30,7 @@ log = logging.getLogger(__name__)
 
 MIN_CANDLES: dict[str, int] = {"IDX": 650, "US": 650, "CRYPTO": 365}
 USD_IDR = 16_000.0  # kurs tetap untuk simulasi; hasil utama dinilai dalam R, bukan rupiah
-EXPIRY_BARS = {"harian": 1, "swing": 10}  # candle harian; investasi: 90 hari kalender
+EXPIRY_BARS = {"harian": 1, "swing": 15}  # candle harian (swing maks 3 minggu); investasi: 90 hari kalender
 INVESTASI_DAYS = 90
 FAR = "9999-12-31T00:00:00+00:00"
 
