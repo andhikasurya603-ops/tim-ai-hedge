@@ -66,7 +66,7 @@ export async function fetchCandles(
       throw new Error(msg.error ?? `Gagal memuat grafik ${symbol}`);
     }
     const payload = (await res.json()) as CandleSeriesResponse;
-    return { ...payload, live: true, source: "Supabase Live" };
+    return { ...payload, live: true, source: payload.source ?? "Supabase Live" };
   }
 
   // Pada Vercel (Mode Pratinjau tanpa login), hubungkan grafik langsung ke Vercel Function /api/candles (harga saham/crypto asli)

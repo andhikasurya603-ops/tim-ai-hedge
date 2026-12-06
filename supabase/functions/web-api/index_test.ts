@@ -1,5 +1,5 @@
 import { assert, assertEquals } from "jsr:@std/assert@1";
-import { handleWebRequest, type WebDb, type WebDeps } from "./index.ts";
+import { fetchCryptoCandles, handleWebRequest, type WebDb, type WebDeps } from "./index.ts";
 
 class MemoryWebDb implements WebDb {
   settings: Record<string, unknown> = {
@@ -180,4 +180,61 @@ Deno.test("web-api POST /action syncs watchlist, FIFO beli/jual, SL, batal, and 
   }), deps);
   assertEquals(rProm.status, 200);
   assert(db.recs.some((r) => r.symbol === "ADRO" && r.origin === "screen" && r.status === "menunggu"));
+});
+
+Deno.test("web-api crypto candles prioritize Binance Spot then Gate.io then Yahoo", async () => {
+  const seen: string[] = [];
+  const fakeBinance: typeof fetch = (input) => {
+    const u = String(input);
+    seen.push(u);
+    if (u.includes("data-api.binance.vision")) {
+      return Promise.resolve(new Response(JSON.stringify([
+        [1733356800000, "100", "105", "98", "104", "123.4"],
+        [1733443200000, "104", "110", "103", "108", "200.0"],
+      ]), { status: 200 }));
+    }
+    return Promise.resolve(new Response("unexpected", { status: 500 }));
+  };
+  const r1 = await fetchCryptoCandles("BTC", "6mo", "1d", fakeBinance, () => Promise.resolve(16000));
+  assertEquals(r1.source, "Binance Spot");
+  assertEquals(r1.candles.length, 2);
+  assertEquals(r1.candles[0], { time: 1733356800, open: 1_600_000, high: 1_680_000, low: 1_568_000, close: 1_664_000, volume: 123.4 });
+  assert(seen[0].includes("data-api.binance.vision/api/v3/klines?symbol=BTCUSDT&interval=1d&limit=180"));
+
+  const seen2: string[] = [];
+  const fakeGateFallback: typeof fetch = (input) => {
+    const u = String(input);
+    seen2.push(u);
+    if (u.includes("data-api.binance.vision")) {
+      return Promise.resolve(new Response("bad symbol", { status: 400 }));
+    }
+    if (u.includes("api.gateio.ws")) {
+      return Promise.resolve(new Response(JSON.stringify([
+        ["1733356800", "1000", "2.5", "2.6", "2.4", "2.45", "400", "true"],
+      ]), { status: 200 }));
+    }
+    return Promise.resolve(new Response("unexpected", { status: 500 }));
+  };
+  const r2 = await fetchCryptoCandles("PEPE", "1mo", "1h", fakeGateFallback, () => Promise.resolve(16000));
+  assertEquals(r2.source, "Gate.io Spot");
+  assertEquals(r2.candles[0].close, 40_000);
+  assert(seen2.some((u) => u.includes("api.gateio.ws/api/v4/spot/candlesticks?currency_pair=PEPE_USDT&interval=1h&limit=720")));
+
+  const fakeYahooFallback: typeof fetch = (input) => {
+    const u = String(input);
+    if (u.includes("query1.finance.yahoo.com")) {
+      return Promise.resolve(new Response(JSON.stringify({
+        chart: {
+          result: [{
+            timestamp: [1733356800],
+            indicators: { quote: [{ open: [10], high: [12], low: [9], close: [11], volume: [50] }] },
+          }],
+        },
+      }), { status: 200 }));
+    }
+    return Promise.resolve(new Response("not found", { status: 404 }));
+  };
+  const r3 = await fetchCryptoCandles("FOO", "1mo", "1d", fakeYahooFallback, () => Promise.resolve(16000));
+  assertEquals(r3.source, "Yahoo Finance");
+  assertEquals(r3.candles[0].close, 176_000);
 });

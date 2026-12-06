@@ -72,8 +72,52 @@ async function fetchUsdIdr(): Promise<number> {
   return 16200;
 }
 
-async function fetchCryptoFallback(symbol: string, range: string, interval: string, fx: number): Promise<CandlePoint[]> {
-  const limit = range === "1mo" ? 30 : range === "3mo" ? 90 : range === "6mo" ? 180 : 365;
+function roundIdr(v: number): number {
+  return v >= 100 ? Math.round(v) : Number(v.toPrecision(6));
+}
+
+function cryptoLimit(range: string, interval: string): number {
+  const days = range === "1mo" ? 30 : range === "3mo" ? 90 : range === "6mo" ? 180 : 365;
+  if (interval === "1d") return days;
+  return Math.min(days * 24, 1000);
+}
+
+function normalizeCandles(raw: CandlePoint[]): CandlePoint[] {
+  const seen = new Set<number>();
+  const out: CandlePoint[] = [];
+  for (const c of raw) {
+    if (!Number.isFinite(c.time) || ![c.open, c.high, c.low, c.close].every((x) => Number.isFinite(x) && x > 0)) continue;
+    if (seen.has(c.time)) continue;
+    seen.add(c.time);
+    out.push({ ...c, volume: Number.isFinite(c.volume) && c.volume >= 0 ? c.volume : 0 });
+  }
+  out.sort((a, b) => a.time - b.time);
+  return out;
+}
+
+async function fetchBinanceCrypto(symbol: string, range: string, interval: string, fx: number): Promise<CandlePoint[]> {
+  const limit = cryptoLimit(range, interval);
+  const iv = interval === "1h" ? "1h" : "1d";
+  const url = `https://data-api.binance.vision/api/v3/klines?symbol=${encodeURIComponent(symbol)}USDT&interval=${iv}&limit=${limit}`;
+  const res = await fetch(url, { headers: UA });
+  if (!res.ok) return [];
+  const rows: unknown[][] = await res.json();
+  if (!Array.isArray(rows)) return [];
+  // Binance format: [openTimeMs, open, high, low, close, volume, ...]
+  return normalizeCandles(
+    rows.map((r) => ({
+      time: Math.floor(Number(r[0]) / 1000),
+      open: roundIdr(Number(r[1]) * fx),
+      high: roundIdr(Number(r[2]) * fx),
+      low: roundIdr(Number(r[3]) * fx),
+      close: roundIdr(Number(r[4]) * fx),
+      volume: Number(r[5]) || 0,
+    })),
+  );
+}
+
+async function fetchGateCrypto(symbol: string, range: string, interval: string, fx: number): Promise<CandlePoint[]> {
+  const limit = cryptoLimit(range, interval);
   const iv = interval === "1h" ? "1h" : "1d";
   const url = `https://api.gateio.ws/api/v4/spot/candlesticks?currency_pair=${encodeURIComponent(symbol)}_USDT&interval=${iv}&limit=${limit}`;
   const res = await fetch(url, { headers: UA });
@@ -81,18 +125,16 @@ async function fetchCryptoFallback(symbol: string, range: string, interval: stri
   const rows: string[][] = await res.json();
   if (!Array.isArray(rows)) return [];
   // Gate format: [t, volume_quote, close, high, low, open, volume_base, closed]
-  const out: CandlePoint[] = rows
-    .map((r) => ({
+  return normalizeCandles(
+    rows.map((r) => ({
       time: Number(r[0]),
-      open: Number(r[5]) * fx,
-      high: Number(r[3]) * fx,
-      low: Number(r[4]) * fx,
-      close: Number(r[2]) * fx,
+      open: roundIdr(Number(r[5]) * fx),
+      high: roundIdr(Number(r[3]) * fx),
+      low: roundIdr(Number(r[4]) * fx),
+      close: roundIdr(Number(r[2]) * fx),
       volume: Number(r[6]) || 0,
-    }))
-    .filter((c) => Number.isFinite(c.time) && c.close > 0 && c.open > 0);
-  out.sort((a, b) => a.time - b.time);
-  return out;
+    })),
+  );
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -115,20 +157,33 @@ export default async function handler(req: any, res: any) {
     if (market === "CRYPTO") {
       const fx = await fetchUsdIdr();
       try {
-        const usdCandles = await fetchYahooChart(`${symbol}-USD`, range, interval);
-        candles = usdCandles.map((c) => ({
-          ...c,
-          open: Math.round(c.open * fx),
-          high: Math.round(c.high * fx),
-          low: Math.round(c.low * fx),
-          close: Math.round(c.close * fx),
-        }));
+        candles = await fetchBinanceCrypto(symbol, range, interval, fx);
+        if (candles.length) source = "Binance Spot";
       } catch {
         candles = [];
       }
       if (!candles.length) {
-        source = "Gate.io Spot";
-        candles = await fetchCryptoFallback(symbol, range, interval, fx);
+        try {
+          candles = await fetchGateCrypto(symbol, range, interval, fx);
+          if (candles.length) source = "Gate.io Spot";
+        } catch {
+          candles = [];
+        }
+      }
+      if (!candles.length) {
+        try {
+          const usdCandles = await fetchYahooChart(`${symbol}-USD`, range, interval);
+          candles = usdCandles.map((c) => ({
+            ...c,
+            open: roundIdr(c.open * fx),
+            high: roundIdr(c.high * fx),
+            low: roundIdr(c.low * fx),
+            close: roundIdr(c.close * fx),
+          }));
+          if (candles.length) source = "Yahoo Finance";
+        } catch {
+          candles = [];
+        }
       }
     } else {
       const ticker = market === "IDX" ? `${symbol}.JK` : symbol;

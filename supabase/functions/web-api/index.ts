@@ -108,6 +108,7 @@ async function fetchYahooCandles(
   range: string,
   interval: string,
   f: typeof fetch = fetch,
+  getUsdIdr: () => Promise<number> = () => usdIdr(f),
 ): Promise<CandlePoint[]> {
   const ticker = market === "CRYPTO" ? `${symbol}-USD` : yahooTicker(symbol, market);
   const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ticker)}?interval=${encodeURIComponent(interval)}&range=${encodeURIComponent(range)}`;
@@ -122,7 +123,10 @@ async function fetchYahooCandles(
   const ts: number[] | undefined = r0?.timestamp;
   const q0 = r0?.indicators?.quote?.[0];
   if (!ts?.length || !q0) return [];
-  const fx = market === "CRYPTO" ? await usdIdr(f) : 1;
+  let fx = 1;
+  if (market === "CRYPTO") {
+    try { fx = await getUsdIdr(); } catch { fx = 16200; }
+  }
   const seen = new Set<number>();
   const out: CandlePoint[] = [];
   for (let i = 0; i < ts.length; i++) {
@@ -146,6 +150,95 @@ async function fetchYahooCandles(
   }
   out.sort((a, b) => a.time - b.time);
   return out;
+}
+
+function cryptoLimit(range: string, interval: string): number {
+  const days = range === "5d" ? 5 : range === "1mo" ? 30 : range === "3mo" ? 90 : range === "6mo" ? 180 : 365;
+  if (interval === "1d") return days;
+  const mult = interval === "15m" ? 96 : 24;
+  return Math.min(days * mult, 1000);
+}
+
+function normalizeCandles(raw: CandlePoint[]): CandlePoint[] {
+  const seen = new Set<number>();
+  const out: CandlePoint[] = [];
+  for (const c of raw) {
+    if (!Number.isFinite(c.time) || ![c.open, c.high, c.low, c.close].every((x) => Number.isFinite(x) && x > 0)) continue;
+    if (seen.has(c.time)) continue;
+    seen.add(c.time);
+    out.push({ ...c, volume: Number.isFinite(c.volume) && c.volume >= 0 ? c.volume : 0 });
+  }
+  out.sort((a, b) => a.time - b.time);
+  return out;
+}
+
+export async function fetchCryptoCandles(
+  symbol: string,
+  range: string,
+  interval: string,
+  f: typeof fetch = fetch,
+  getUsdIdr: () => Promise<number> = () => usdIdr(f),
+): Promise<{ candles: CandlePoint[]; source: string }> {
+  let fx = 16200;
+  try {
+    const rate = await getUsdIdr();
+    if (Number.isFinite(rate) && rate > 5000) fx = rate;
+  } catch {
+    // pakai fallback kurs wajar jika Yahoo USD/IDR gagal
+  }
+  const limit = cryptoLimit(range, interval);
+  const headers = { "User-Agent": "Mozilla/5.0 Chrome/130" };
+
+  try {
+    const url = `https://data-api.binance.vision/api/v3/klines?symbol=${encodeURIComponent(symbol)}USDT&interval=${encodeURIComponent(interval)}&limit=${limit}`;
+    const res = await f(url, { headers });
+    if (res.ok) {
+      // deno-lint-ignore no-explicit-any
+      const rows: any = await res.json();
+      if (Array.isArray(rows) && rows.length) {
+        const candles = normalizeCandles(rows.map((r: unknown[]) => ({
+          time: Math.floor(Number(r[0]) / 1000),
+          open: Number(r[1]) * fx,
+          high: Number(r[2]) * fx,
+          low: Number(r[3]) * fx,
+          close: Number(r[4]) * fx,
+          volume: Number(r[5]) || 0,
+        })));
+        if (candles.length) return { candles, source: "Binance Spot" };
+      }
+    } else {
+      await res.body?.cancel();
+    }
+  } catch {
+    // lanjut ke Gate.io Spot
+  }
+
+  try {
+    const url = `https://api.gateio.ws/api/v4/spot/candlesticks?currency_pair=${encodeURIComponent(symbol)}_USDT&interval=${encodeURIComponent(interval)}&limit=${limit}`;
+    const res = await f(url, { headers });
+    if (res.ok) {
+      // deno-lint-ignore no-explicit-any
+      const rows: any = await res.json();
+      if (Array.isArray(rows) && rows.length) {
+        const candles = normalizeCandles(rows.map((r: unknown[]) => ({
+          time: Number(r[0]),
+          open: Number(r[5]) * fx,
+          high: Number(r[3]) * fx,
+          low: Number(r[4]) * fx,
+          close: Number(r[2]) * fx,
+          volume: Number(r[6]) || 0,
+        })));
+        if (candles.length) return { candles, source: "Gate.io Spot" };
+      }
+    } else {
+      await res.body?.cancel();
+    }
+  } catch {
+    // lanjut ke cadangan Yahoo Finance
+  }
+
+  const candles = await fetchYahooCandles(symbol, "CRYPTO", range, interval, f, () => Promise.resolve(fx));
+  return { candles, source: "Yahoo Finance" };
 }
 
 function summarizePortfolio(
@@ -292,13 +385,24 @@ export async function handleWebRequest(req: Request, deps: WebDeps): Promise<Res
       if (!VALID_RANGES.has(range) || !VALID_INTERVALS.has(interval)) {
         return jsonResponse({ error: "Rentang atau interval candle tidak valid." }, 400, origin);
       }
-      const fetcher = deps.fetchCandles ?? ((s, m, r, i) => fetchYahooCandles(s, m, r, i));
-      const candles = await fetcher(symbol, market, range, interval);
+      let candles: CandlePoint[];
+      let source: string | undefined;
+      if (deps.fetchCandles) {
+        candles = await deps.fetchCandles(symbol, market, range, interval);
+      } else if (market === "CRYPTO") {
+        const res = await fetchCryptoCandles(symbol, range, interval, fetch, deps.usdIdr ?? (() => usdIdr(fetch)));
+        candles = res.candles;
+        source = res.source;
+      } else {
+        candles = await fetchYahooCandles(symbol, market, range, interval, fetch, deps.usdIdr ?? (() => usdIdr(fetch)));
+        source = "Yahoo Finance";
+      }
       return jsonResponse({
         symbol,
         market,
         range,
         interval,
+        ...(source ? { source } : {}),
         candles,
         ema20: computeEmaSeries(candles, 20),
         ema50: computeEmaSeries(candles, 50),
