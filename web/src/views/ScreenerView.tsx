@@ -10,11 +10,12 @@ interface Props {
   onSelectSymbol: (symbol: string, market: Market) => void;
   loadCandles: (symbol: string, market: Market, range: string, interval: string) => Promise<CandleSeriesResponse>;
   onTriggerTask: (type: "trigger_cek" | "trigger_screen", symbol: string, market: Market) => Promise<void>;
+  onPromoteRec: (origin: "cek" | "screen", symbol: string, market: Market) => Promise<void>;
   onToggleWatch: (symbol: string, market: Market, watched: boolean) => void;
   onPrefillBuyCandidate: (cand: ScreenerCandidate) => void;
 }
 
-const STRATEGIES = ["semua", "pullback", "breakout", "swing", "harian", "investasi", "micin"] as const;
+const STRATEGIES = ["semua", "pullback", "breakout", "rebound", "swing", "harian", "investasi", "micin"] as const;
 
 export function ScreenerView({
   data,
@@ -23,6 +24,7 @@ export function ScreenerView({
   onSelectSymbol,
   loadCandles,
   onTriggerTask,
+  onPromoteRec,
   onToggleWatch,
   onPrefillBuyCandidate,
 }: Props) {
@@ -42,6 +44,7 @@ export function ScreenerView({
   const [busyTrigger, setBusyTrigger] = useState(false);
 
   const candidates = data.settings.screener_snapshot?.candidates ?? [];
+  const nearMisses = data.settings.screener_snapshot?.near_misses ?? [];
   const watchlist = data.settings.watchlist ?? [];
 
   const filtered = useMemo(() => {
@@ -117,12 +120,13 @@ export function ScreenerView({
       };
     }
     if (activeCheck) {
+      const lv = activeCheck.levels;
       return {
-        entryLow: activeCheck.entry_low,
-        entryHigh: activeCheck.entry_high,
-        sl: activeCheck.sl,
-        tp1: activeCheck.tp1,
-        tp2: activeCheck.tp2,
+        entryLow: lv?.entry_low ?? activeCheck.entry_low,
+        entryHigh: lv?.entry_high ?? activeCheck.entry_high,
+        sl: lv?.sl ?? activeCheck.sl,
+        tp1: lv?.tp1 ?? activeCheck.tp1,
+        tp2: lv?.tp2 ?? activeCheck.tp2,
       };
     }
     return undefined;
@@ -226,7 +230,27 @@ export function ScreenerView({
           </div>
 
           {!filtered.length ? (
-            <div className="empty-state">Tidak ada kandidat yang cocok dengan filter pasar/strategi saat ini.</div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              <div className="empty-state">Tidak ada kandidat lolos penuh pada filter saat ini.</div>
+              {nearMisses.length > 0 && (
+                <div>
+                  <div className="card-subtitle" style={{ marginBottom: 6 }}>Kandidat Terdekat (Near-Miss):</div>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                    {nearMisses.map((nm) => (
+                      <div key={`${nm.market}:${nm.symbol}`} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, padding: "8px 10px", borderRadius: 6, backgroundColor: "var(--bg)", border: "1px solid var(--border)" }}>
+                        <div>
+                          <button type="button" className="btn" style={{ padding: "2px 8px", minHeight: 28 }} onClick={() => onSelectSymbol(nm.symbol, nm.market)}>
+                            {nm.symbol}
+                          </button>{" "}
+                          <span className="card-subtitle">{nm.reason}</span>
+                        </div>
+                        <span className="mono" style={{ fontSize: 12 }}>{fmtPrice(nm.close, nm.market === "US" ? "USD" : "IDR")}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
           ) : (
             <div className="table-wrap">
               <table className="data-table">
@@ -294,9 +318,18 @@ export function ScreenerView({
                 {watched ? "Hapus Pantau" : "+ Pantau"}
               </button>
               {activeCand && (
-                <button type="button" className="btn btn-primary" onClick={() => onPrefillBuyCandidate(activeCand)}>
-                  Catat Beli Setup
-                </button>
+                <>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => void onPromoteRec("screen", activeCand.symbol, activeCand.market)}
+                  >
+                    + Rekomendasi
+                  </button>
+                  <button type="button" className="btn btn-primary" onClick={() => onPrefillBuyCandidate(activeCand)}>
+                    Catat Beli Setup
+                  </button>
+                </>
               )}
             </div>
           </div>
@@ -353,19 +386,19 @@ export function ScreenerView({
           {(activeCheck || activeThesis) && (
             <div style={{ padding: 12, borderRadius: 8, backgroundColor: "var(--bg)", border: "1px solid var(--border)", fontSize: 13 }}>
               <div style={{ fontWeight: 600, marginBottom: 4 }}>
-                Ringkasan /cek & Tesis ({activeCheck?.stance ?? activeThesis?.stance ?? "NETRAL"})
+                Ringkasan /cek & Tesis ({activeCheck?.decision ?? activeCheck?.stance ?? activeThesis?.stance ?? "NETRAL"})
               </div>
               <p style={{ margin: "0 0 6px", color: "var(--text-secondary)" }}>
                 {activeCheck?.thesis ?? activeThesis?.body?.story}
               </p>
-              {(activeCheck?.bull_case || activeThesis?.body?.bull) && (
+              {(activeCheck?.bull || activeCheck?.bull_case || activeThesis?.body?.bull) && (
                 <div style={{ color: "var(--up)", fontSize: 12 }}>
-                  Bull: {activeCheck?.bull_case ?? activeThesis?.body?.bull}
+                  Bull: {activeCheck?.bull ?? activeCheck?.bull_case ?? activeThesis?.body?.bull}
                 </div>
               )}
-              {(activeCheck?.bear_case || activeThesis?.body?.bear) && (
+              {(activeCheck?.bear || activeCheck?.bear_case || activeThesis?.body?.bear) && (
                 <div style={{ color: "var(--down)", fontSize: 12, marginTop: 2 }}>
-                  Bear: {activeCheck?.bear_case ?? activeThesis?.body?.bear}
+                  Bear: {activeCheck?.bear ?? activeCheck?.bear_case ?? activeThesis?.body?.bear}
                 </div>
               )}
             </div>

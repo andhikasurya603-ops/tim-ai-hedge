@@ -3,6 +3,7 @@
 // Semua tabel Supabase tetap terkunci untuk service_role (lihat 0005_grants.sql).
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { usdIdr, yahooTicker } from "../_shared/prices.ts";
+import { promoteToRecommendation } from "../_shared/promote.ts";
 import { MAX_TOTAL_RISK_PCT, type Market, openRiskIdr, type Tier } from "../_shared/sizing.ts";
 
 export interface AuthUser {
@@ -37,6 +38,7 @@ export interface WebDb {
   assetsBySymbol(symbol: string): Promise<Record<string, unknown>[]>;
   openRecs(): Promise<Record<string, unknown>[]>;
   openUserPositions(): Promise<Record<string, unknown>[]>;
+  insertRecommendation?(row: Record<string, unknown>): Promise<string>;
   insertPosition(row: Record<string, unknown>): Promise<string>;
   updatePosition(id: string, patch: Record<string, unknown>): Promise<void>;
   deletePosition(id: string): Promise<void>;
@@ -477,6 +479,35 @@ export async function handleWebRequest(req: Request, deps: WebDeps): Promise<Res
         return jsonResponse({ ok: res.ok, status: res.status, message: res.note ?? (ok ? "Usulan disetujui." : "Usulan ditolak.") }, res.ok ? 200 : 400, origin);
       }
 
+      if (actionType === "promote_rec") {
+        const originSrc = body.origin === "cek" ? "cek" : "screen";
+        const symbol = String(body.symbol ?? "").trim().toUpperCase().replace(/\.JK$/i, "");
+        const market = String(body.market ?? "IDX").trim().toUpperCase() as Market;
+        if (!SYMBOL_RE.test(symbol) || !VALID_MARKETS.has(market)) {
+          return jsonResponse({ error: "Simbol atau pasar promosi tidak valid." }, 400, origin);
+        }
+        const res = await promoteToRecommendation(
+          {
+            getSetting: (k) => deps.db.getSetting(k),
+            openRecs: () => deps.db.openRecs(),
+            openUserPositions: () => deps.db.openUserPositions(),
+            recentChecks: (n) => deps.db.listCheckHistory(n),
+            insertRecommendation: deps.db.insertRecommendation
+              ? (row) => deps.db.insertRecommendation!(row)
+              : undefined,
+            micinExposure: () => deps.db.micinExposure(),
+          },
+          {
+            origin: originSrc,
+            symbol,
+            market,
+            usdIdr: deps.usdIdr ?? (() => usdIdr()),
+            now: deps.now ? deps.now() : new Date(),
+          },
+        );
+        return jsonResponse({ ok: res.ok, id: res.id, message: res.message, ...(res.ok ? {} : { error: res.message }) }, res.status, origin);
+      }
+
       if (actionType === "trigger_cek" || actionType === "trigger_screen") {
         const mode = actionType === "trigger_cek" ? "cek" : "screen";
         const symbol = String(body.symbol ?? (mode === "screen" ? "swing" : "")).trim().toUpperCase().replace(/\.JK$/i, "");
@@ -545,9 +576,14 @@ function createSupabaseWebDb(url: string, key: string): WebDb {
       return data ?? [];
     },
     async openRecs() {
-      const { data, error } = await sb.from("recommendations").select("*").in("status", ["pending", "aktif", "tp1"]);
+      const { data, error } = await sb.from("recommendations").select("*").in("status", ["menunggu", "aktif", "tp1"]);
       if (error) throw new Error(error.message);
       return data ?? [];
+    },
+    async insertRecommendation(row) {
+      const { data, error } = await sb.from("recommendations").insert(row).select("id").single();
+      if (error) throw new Error(error.message);
+      return String(data.id);
     },
     async openUserPositions() {
       const { data, error } = await sb.from("positions").select("*").eq("source", "user").neq("status", "ditutup");

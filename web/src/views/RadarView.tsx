@@ -17,13 +17,13 @@ export function RadarView({ data, onInspectSymbol, onPrefillBuy, onToggleWatch }
   const cost = data.settings.deepseek_cost;
   const jobs = data.settings.system_health?.jobs ?? [];
   const watchlist = data.settings.watchlist ?? [];
-  const recs = data.recommendations.filter((r) => ["pending", "aktif", "tp1"].includes(r.status));
+  const recs = data.recommendations.filter((r) => ["menunggu", "pending", "aktif", "tp1"].includes(r.status));
   const rotationRows = snap?.rotation?.[rrgMarket] ?? [];
   const hmm = snap?.hmm_regimes ?? {};
   const breadth = snap?.breadth ?? {};
 
-  const costMonth = cost?.month_rp ?? 0;
-  const costCap = cost?.cap_rp ?? 100_000;
+  const costMonth = cost?.month_rp ?? data.settings.deepseek_spend?.rp ?? 0;
+  const costCap = cost?.cap_rp ?? data.settings.deepseek_cap?.maks_rp ?? 100_000;
   const costPct = costCap > 0 ? Math.min(100, (costMonth / costCap) * 100) : 0;
 
   return (
@@ -118,7 +118,10 @@ export function RadarView({ data, onInspectSymbol, onPrefillBuy, onToggleWatch }
                           {rec.symbol}
                         </button>
                         <span className="badge">{rec.market} | {rec.tier}</span>
-                        <span className={`badge ${rec.status === "aktif" ? "badge-up" : "badge-warn"}`}>{rec.status.toUpperCase()}</span>
+                        <span className={`badge ${rec.status === "aktif" || rec.status === "tp1" ? "badge-up" : "badge-warn"}`}>{rec.status.toUpperCase()}</span>
+                        {rec.origin && rec.origin !== "morning" && (
+                          <span className="badge badge-accent">/{rec.origin}</span>
+                        )}
                         <span className="badge badge-accent">Keyakinan {rec.conviction}/10</span>
                       </div>
 
@@ -148,8 +151,8 @@ export function RadarView({ data, onInspectSymbol, onPrefillBuy, onToggleWatch }
                       <div className="progress-fill" style={{ width: `${prog}%`, backgroundColor: last >= rec.entry_low ? "var(--up)" : "var(--warn)" }} />
                     </div>
 
-                    {rec.thesis_summary && (
-                      <div style={{ fontSize: 13, color: "var(--text-secondary)" }}>{rec.thesis_summary}</div>
+                    {(rec.thesis ?? rec.thesis_summary) && (
+                      <div style={{ fontSize: 13, color: "var(--text-secondary)" }}>{rec.thesis ?? rec.thesis_summary}</div>
                     )}
                   </div>
                 );

@@ -16,13 +16,14 @@ from hedge.models import Asset, Levels
 from hedge.risk.levels import compute_levels
 from hedge.rules import Rules, load_rules
 
-Strategy = Literal["harian", "pullback", "breakout", "investasi", "swing"]
-CoreStrategy = Literal["harian", "pullback", "breakout", "investasi"]
+Strategy = Literal["harian", "pullback", "breakout", "rebound", "investasi", "swing"]
+CoreStrategy = Literal["harian", "pullback", "breakout", "rebound", "investasi"]
 
 STRATEGY_STYLE: dict[CoreStrategy, Style] = {
     "harian": "harian",
     "pullback": "swing",
     "breakout": "swing",
+    "rebound": "swing",
     "investasi": "investasi",
 }
 
@@ -30,10 +31,18 @@ STRATEGY_LABEL: dict[str, str] = {
     "harian": "Harian (Momentum)",
     "pullback": "Swing Pullback & Sweep",
     "breakout": "Swing Breakout & Squeeze",
-    "swing": "Swing (Pullback + Breakout)",
+    "rebound": "Swing Rebound Support",
+    "swing": "Swing (Pullback + Breakout + Rebound)",
     "investasi": "Investasi (Tren + Fundamental)",
     "micin": "Micin (Likuid)",
 }
+
+# Bobot tier moderat untuk pengurutan: L1/MAJOR tetap menang saat skor setara, tetapi setup kuat L2/ALT tetap naik.
+TIER_BONUS: dict[str, float] = {"L1": 0.12, "MAJOR": 0.12, "L2": 0.06, "ALT": 0.06, "L3": 0.0, "MICIN": 0.0}
+
+
+def _rank_score(tier: str, score: float) -> float:
+    return round(float(score) + TIER_BONUS.get(tier, 0.0), 6)
 
 # Profil terpisah per pasar: saham Indo, saham US, dan Crypto punya dinamika volatilitas & volume berbeda.
 MARKET_PROFILES: dict[str, dict[str, Any]] = {
@@ -83,6 +92,39 @@ class ScreenCandidate:
     fund: dict[str, Any] | None = None
 
 
+@dataclass(frozen=True)
+class NearMiss:
+    asset: Asset
+    strategy: str
+    close: float
+    reason: str
+    score: float
+
+
+def _intraday_volume_scale(df: pd.DataFrame, market: Market) -> float:
+    """Normalisasi RVOL jika candle harian terakhir masih berjalan di tengah sesi bursa hari ini."""
+    if market == "CRYPTO" or not isinstance(df.index, pd.DatetimeIndex) or df.empty:
+        return 1.0
+    from datetime import datetime, timezone
+    from zoneinfo import ZoneInfo
+
+    tz_name = "Asia/Jakarta" if market == "IDX" else "America/New_York"
+    tz = ZoneInfo(tz_name)
+    now_local = datetime.now(timezone.utc).astimezone(tz)
+    last_ts = df.index[-1]
+    last_day = last_ts.tz_convert(tz).date() if getattr(last_ts, "tzinfo", None) else last_ts.date()
+    if last_day != now_local.date():
+        return 1.0
+    cur_min = now_local.hour * 60 + now_local.minute
+    start_min, end_min = (9 * 60, 16 * 60) if market == "IDX" else (9 * 60 + 30, 16 * 60)
+    if cur_min <= start_min or cur_min >= end_min:
+        return 1.0
+    elapsed = (cur_min - start_min) / max(1, end_min - start_min)
+    if elapsed < 0.25:
+        return 1.0 / 0.25 if elapsed > 0.08 else 1.0
+    return min(2.8, 1.0 / elapsed)
+
+
 def _weekly_trend(df: pd.DataFrame) -> str | None:
     close = df["close"].dropna()
     if len(close) < 40:
@@ -124,7 +166,9 @@ def _snap(df: pd.DataFrame, market: Market, benchmark: pd.DataFrame | None = Non
     vwap20 = float(indicators.rolling_vwap(df, 20).iloc[-1])
     dist_ema20_atr = (c - e20) / a
     dist_vwap_atr = (c - vwap20) / a
-    vol_r = indicators.volume_ratio(df)
+    vol_r_raw = indicators.volume_ratio(df)
+    vol_scale = _intraday_volume_scale(df, market)
+    vol_r = vol_r_raw * vol_scale
     vol_3d = float(df["volume"].iloc[-4:-1].mean()) if len(df) >= 5 else float(df["volume"].iloc[-1])
     vol_20d = float(df["volume"].iloc[-21:-1].mean()) if len(df) >= 22 else float(df["volume"].mean())
     quiet_pullback_vol = vol_20d > 0 and vol_3d <= vol_20d * 0.95
@@ -268,6 +312,37 @@ def _eval_breakout(s: dict[str, Any], prof: dict[str, Any]) -> float | None:
     return round(min(1.0, pts), 4)
 
 
+def _eval_rebound(s: dict[str, Any], prof: dict[str, Any]) -> float | None:
+    """Rebound bernilai di support saat pasar koreksi/sideways (tidak memaksa close > EMA50/200)."""
+    if s["overextended"] or s["dist_ema20_atr"] < -3.5:
+        return None
+    if not (26.0 <= s["rsi14"] <= 48.0):
+        return None
+    if s["clv"] < 0.50:
+        return None
+    confirm = bool(
+        s["liquidity_sweep"] or s.get("near_bull_ob") or s.get("near_bull_fvg") or s["higher_low"]
+    )
+    if not confirm:
+        return None
+    if s["cmf20"] <= -0.02 and not s.get("obv_rising"):
+        return None
+    pts = 0.28
+    if s["liquidity_sweep"]:
+        pts += 0.16
+    if s.get("near_bull_ob") or s.get("near_bull_fvg"):
+        pts += 0.14
+    if s["higher_low"]:
+        pts += 0.10
+    if s["cmf20"] > 0:
+        pts += min(0.14, s["cmf20"] * 0.45)
+    if s.get("obv_rising"):
+        pts += 0.08
+    if s["vol_ratio"] >= 1.2:
+        pts += min(0.10, (s["vol_ratio"] / 2.5) * 0.10)
+    return round(min(1.0, pts), 4)
+
+
 def _eval_investasi_tech(s: dict[str, Any], prof: dict[str, Any]) -> float | None:
     if s["overextended"]:
         return None
@@ -375,7 +450,7 @@ def apply_meta_filter(
         out.append(_dc_replace(c, score=blended, metrics=metrics_new))
     if not out:
         return cands
-    out.sort(key=lambda c: (TIER_RANK.get(c.asset.tier, 0), c.score), reverse=True)
+    out.sort(key=lambda c: _rank_score(c.asset.tier, c.score), reverse=True)
     return out
 
 
@@ -392,12 +467,12 @@ def screen(
     fund_fetcher: Callable[[str, str], dict] | None = None,
     include_micin: bool = False,
 ) -> list[ScreenCandidate]:
-    """Saring aset untuk satu strategi (atau 'swing' = pullback + breakout) beserta pra-cek R:R."""
+    """Saring aset untuk satu strategi (atau 'swing' = pullback + breakout + rebound) beserta pra-cek R:R."""
     rules = rules or load_rules()
     blocked = open_keys or set()
     benches = benchmarks or {}
     regimes = {m: scanner.market_regime(df) for m, df in benches.items()}
-    strats: tuple[CoreStrategy, ...] = ("pullback", "breakout") if strategy == "swing" else (strategy,)  # type: ignore[assignment]
+    strats: tuple[CoreStrategy, ...] = ("pullback", "breakout", "rebound") if strategy == "swing" else (strategy,)  # type: ignore[assignment]
     ff = fund_fetcher or fundamentals.metrics
 
     pre: list[tuple[Asset, CoreStrategy, Style, float, Levels, dict[str, Any], pd.DataFrame]] = []
@@ -412,7 +487,8 @@ def screen(
             continue
         df = frames[a.key]
         bench = benches.get(a.market)
-        if regimes.get(a.market) == "bear" and len(df) >= 20:
+        allow_rebound = "rebound" in strats and a.tier not in ("L3", "MICIN")
+        if regimes.get(a.market) == "bear" and not allow_rebound and len(df) >= 20:
             if float(df["close"].iloc[-1]) <= float(indicators.ema(df["close"], 20).iloc[-1]):
                 continue
         s = _snap(df, a.market, bench, tier=a.tier)
@@ -429,6 +505,8 @@ def screen(
                 base = _eval_pullback(s, prof)
             elif st == "breakout":
                 base = _eval_breakout(s, prof)
+            elif st == "rebound":
+                base = _eval_rebound(s, prof)
             else:
                 base = _eval_investasi_tech(s, prof)
             if base is None:
@@ -448,7 +526,7 @@ def screen(
         k = row[0].key
         if k not in best_by_key or row[3] > best_by_key[k][3]:
             best_by_key[k] = row
-    ordered = sorted(best_by_key.values(), key=lambda x: (TIER_RANK.get(x[0].tier, 0), x[3]), reverse=True)
+    ordered = sorted(best_by_key.values(), key=lambda x: _rank_score(x[0].tier, x[3]), reverse=True)
 
     out: list[ScreenCandidate] = []
     if strategy == "investasi":
@@ -461,13 +539,77 @@ def screen(
                     continue
                 sc = round(min(1.0, sc + _fund_bonus(fund)), 4)
             out.append(ScreenCandidate(asset=a, strategy=st, style=style, score=sc, levels=lv, metrics=s, fund=fund))
-        out.sort(key=lambda c: (TIER_RANK.get(c.asset.tier, 0), c.score), reverse=True)
+        out.sort(key=lambda c: _rank_score(c.asset.tier, c.score), reverse=True)
         return out[:limit]
 
     out: list[ScreenCandidate] = []
     for a, st, style, sc, lv, s, _ in ordered[:limit]:
         out.append(ScreenCandidate(asset=a, strategy=st, style=style, score=sc, levels=lv, metrics=s))
     return out
+
+
+def find_near_misses(
+    assets: list[Asset],
+    frames: dict[tuple[str, str], pd.DataFrame],
+    strategy: Strategy = "swing",
+    *,
+    market: Market | None = None,
+    open_keys: set[tuple[str, str]] | None = None,
+    benchmarks: dict[str, pd.DataFrame] | None = None,
+    rules: Rules | None = None,
+    limit: int = 5,
+    include_micin: bool = False,
+) -> list[NearMiss]:
+    """Kandidat paling mendekati syarat saat hasil utama screener kosong, lengkap dengan alasan kurangnya."""
+    rules = rules or load_rules()
+    blocked = open_keys or set()
+    benches = benchmarks or {}
+    eff_st: CoreStrategy = "pullback" if strategy in ("swing", "rebound") else ("harian" if strategy == "harian" else strategy)  # type: ignore[assignment]
+    style = STRATEGY_STYLE[eff_st]
+    misses: list[NearMiss] = []
+    for a in assets:
+        if market and a.market != market:
+            continue
+        if not include_micin and a.market == "CRYPTO" and a.tier == "MICIN":
+            continue
+        if a.key in blocked or a.key not in frames:
+            continue
+        df = frames[a.key]
+        s = _snap(df, a.market, benches.get(a.market), tier=a.tier)
+        if s is None:
+            continue
+        prof = MARKET_PROFILES[a.market]
+        reasons: list[str] = []
+        pts = 0.25
+        if s["overextended"]:
+            reasons.append(f"harga terlalu jauh di atas EMA20 ({s['dist_ema20_atr']:.1f} ATR)")
+        elif strategy in ("breakout", "harian") and s["vol_ratio"] < prof["vol_breakout"]:
+            reasons.append(f"butuh RVOL >= {prof['vol_breakout']:.1f}x (kini {s['vol_ratio']:.1f}x)")
+            pts += 0.25
+        elif s["close"] <= s["e50"]:
+            reasons.append("tunggu reklamasi di atas EMA50")
+            pts += 0.15
+        if compute_levels(df, a.market, a.tier, style, rules) is None:
+            reasons.append("R:R saat ini < syarat minimal (tunggu pullback)")
+        elif not reasons:
+            if s["clv"] < 0.55:
+                reasons.append(f"penutupan belum kuat (CLV {s['clv']:.2f})")
+            else:
+                reasons.append(f"RSI {s['rsi14']:.0f} mendekati area pemicu")
+            pts += 0.30
+        if s["cmf20"] > 0:
+            pts += 0.12
+        if s.get("near_bull_ob") or s.get("near_bull_fvg") or s["higher_low"]:
+            pts += 0.12
+        misses.append(NearMiss(
+            asset=a,
+            strategy=strategy,
+            close=float(s["close"]),
+            reason="; ".join(reasons[:2]),
+            score=round(min(0.99, _rank_score(a.tier, pts)), 4),
+        ))
+    misses.sort(key=lambda m: m.score, reverse=True)
+    return misses[:limit]
 
 
 def serialize_candidates(cands: list[ScreenCandidate]) -> list[dict[str, Any]]:
@@ -521,9 +663,9 @@ def shortlist_multi(
         m_assets = [a for a in assets if a.market == m]
         cap = scanner.BEAR_MAX_PER_MARKET if regimes.get(m) == "bear" else scanner.MAX_PER_MARKET
         quotas: tuple[tuple[CoreStrategy, int], ...] = (
-            (("pullback", 2), ("breakout", 2), ("investasi", 1))
+            (("pullback", 2), ("breakout", 1), ("rebound", 1), ("investasi", 1))
             if regimes.get(m) == "bear"
-            else (("pullback", 4), ("breakout", 4), ("investasi", 2), ("harian", 2))
+            else (("pullback", 4), ("breakout", 4), ("rebound", 2), ("investasi", 1), ("harian", 1))
         )
         picked_keys: set[tuple[str, str]] = set()
         tier_cnt: Counter = Counter()
@@ -545,6 +687,6 @@ def shortlist_multi(
                 tier_cnt[c.asset.tier] += 1
                 m_out.append(c)
                 taken += 1
-        m_out.sort(key=lambda c: (TIER_RANK.get(c.asset.tier, 0), c.score), reverse=True)
+        m_out.sort(key=lambda c: _rank_score(c.asset.tier, c.score), reverse=True)
         out.extend(m_out)
     return out

@@ -126,3 +126,60 @@ def test_tasks_screen_persists_screener_snapshot(monkeypatch):
     assert ("NVDA", "trend") in syms
     # Strategy pullback di IDX diganti hasil terbaru, jadi TLKM pullback sebelumnya tidak duplikat
     assert ("TLKM", "pullback") not in syms
+
+
+def test_screener_rebound_near_misses_and_wait_zone():
+    from hedge.risk import levels
+
+    idx = pd.bdate_range("2025-01-01", periods=80)
+    # Saham turun dulu lalu membentuk higher low & pantulan RSI oversold-pulih di area support
+    closes = [1200.0 - i * 4.5 for i in range(60)] + [935.0 + i * 2.2 for i in range(19)] + [992.0]
+    highs = [c + 12.0 for c in closes]
+    lows = [c - 10.0 for c in closes]
+    lows[-8] = 910.0
+    lows[-2] = 955.0
+    lows[-1] = 965.0
+    vols = [2_500_000.0] * 79 + [3_600_000.0]
+    df = pd.DataFrame({"open": closes, "high": highs, "low": lows, "close": closes, "volume": vols}, index=idx)
+
+    l1 = Asset("BBCA", "IDX", "L1")
+    misses = screener.find_near_misses([l1], {l1.key: df}, "breakout", market="IDX")
+    assert len(misses) == 1
+    assert misses[0].asset.symbol == "BBCA"
+    assert misses[0].reason
+
+    # Uji zona tunggu saat close mendekati resistance
+    over_closes = [1000.0 + i * 3.0 for i in range(79)] + [1250.0]
+    over_highs = [c + 5.0 for c in over_closes]
+    over_lows = [c - 6.0 for c in over_closes]
+    df_over = pd.DataFrame(
+        {"open": over_closes, "high": over_highs, "low": over_lows, "close": over_closes, "volume": [3e6] * 80},
+        index=idx,
+    )
+    wz = levels.suggest_wait_zone(df_over, "IDX", "L1", "swing")
+    if wz is not None:
+        assert wz.entry_high < float(df_over["close"].iloc[-1])
+        assert wz.rr >= 2.0
+
+
+def test_auditor_and_evidence_ignore_manual_origins(monkeypatch):
+    from datetime import datetime, timezone
+    from hedge.audit import track_record
+
+    recs = [
+        {"id": "r1", "market": "IDX", "symbol": "BBCA", "tier": "L1", "style": "swing", "origin": "morning",
+         "entry_low": 9000, "entry_high": 9100, "entry_price": 9050, "fill_price": 9050, "sl": 8800,
+         "tp1": 9300, "tp2": 9800, "status": "tp2", "status_at": "2026-12-01T00:00:00Z"},
+        {"id": "r2", "market": "IDX", "symbol": "ADRO", "tier": "L2", "style": "swing", "origin": "cek",
+         "entry_low": 2500, "entry_high": 2550, "entry_price": 2525, "fill_price": 2525, "sl": 2400,
+         "tp1": 2650, "tp2": 2900, "status": "sl", "status_at": "2026-12-02T00:00:00Z"},
+    ]
+    monkeypatch.setattr(track_record.db, "finished_recs", lambda since: recs)
+    monkeypatch.setattr(
+        track_record.db,
+        "rec_events",
+        lambda ids: {"r1": [("tp1", 9300.0), ("tp2", 9800.0)], "r2": [("sl", 2400.0)]},
+    )
+    assert track_record.evidence_n() == 1
+    assert track_record.load(datetime.now(timezone.utc), with_benchmark=False).core.n == 2
+

@@ -112,7 +112,7 @@ def _losses(recs: list[dict], events: dict, opinions: dict) -> list[dict]:
 def audit_week(now: datetime, *, current_result: BacktestResult | None = None) -> AuditResult:
     """Temuan dan usulan Auditor untuk 7 hari sampai `now`. Kurang dari 5 rekomendasi selesai → tanpa AI."""
     since = now - WEEK
-    recs = db.finished_recs(since)
+    recs = [r for r in db.finished_recs(since) if (r.get("origin") or "morning") == "morning"]
     events = db.rec_events([r["id"] for r in recs])
     closed = [r for r in recs if rec_r(r, events.get(r["id"], [])) is not None]
     if len(closed) < MIN_CLOSED:

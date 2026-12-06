@@ -104,7 +104,9 @@ export function AppShell({ activeTab, onTabChange, data, loading, onRefresh, isL
   }
 
   const macro = data?.settings.macro_view;
-  const monitorOk = data?.settings.system_health?.monitor_ok ?? false;
+  const hb = data?.settings.system_health?.last_heartbeat ?? data?.settings.monitor_heartbeat;
+  const monitorOk = data?.settings.system_health?.monitor_ok ??
+    (hb ? Date.now() - new Date(hb).getTime() < 20 * 60_000 : false);
 
   return (
     <div className={`app-layout${collapsed ? " sidebar-collapsed" : ""}`}>

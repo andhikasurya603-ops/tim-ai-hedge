@@ -186,13 +186,16 @@ def action_buttons(market: str, symbol: str) -> dict:
     ]]}
 
 
-def detail_buttons(market: str, symbol: str) -> dict:
-    """Tombol inline detail [📰 Berita] dan [🐋 Whale] untuk ringkasan /cek."""
+def detail_buttons(market: str, symbol: str, *, can_promote: bool = False) -> dict:
+    """Tombol inline detail [📰 Berita], [🐋 Whale], dan opsional [🚀 Jadikan Rekomendasi] untuk /cek."""
     m, s = market.upper(), symbol.upper()
-    return {"inline_keyboard": [[
+    rows = [[
         {"text": f"📰 Berita {s}", "callback_data": f"act:berita:{m}:{s}"},
         {"text": f"🐋 Whale {s}", "callback_data": f"act:whale:{m}:{s}"},
-    ]]}
+    ]]
+    if can_promote:
+        rows.append([{"text": f"🚀 Jadikan Rekomendasi {s}", "callback_data": f"prom:cek:{m}:{s}"}])
+    return {"inline_keyboard": rows}
 
 
 def set_my_commands(client: httpx.Client | None = None) -> None:

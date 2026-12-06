@@ -37,6 +37,11 @@ class MemoryWebDb implements WebDb {
     this.positions.push({ id, ...row });
     return id;
   }
+  async insertRecommendation(row: Record<string, unknown>) {
+    const id = `rec${this.recs.length + 1}`;
+    this.recs.push({ id, ...row });
+    return id;
+  }
   async updatePosition(id: string, patch: Record<string, unknown>) {
     const idx = this.positions.findIndex((p) => p.id === id);
     if (idx >= 0) this.positions[idx] = { ...this.positions[idx], ...patch };
@@ -162,4 +167,17 @@ Deno.test("web-api POST /action syncs watchlist, FIFO beli/jual, SL, batal, and 
   }), deps);
   assertEquals(rProp.status, 200);
   assert(db.proposals[0].status === "disetujui");
+
+  // promote_rec dari screener_snapshot dengan batas risiko 8%
+  db.settings.screener_snapshot = {
+    candidates: [{
+      symbol: "ADRO", market: "IDX", tier: "L2", strategy: "rebound", style: "swing",
+      levels: { entry_low: 2680, entry_high: 2740, sl: 2540, tp1: 2980, tp2: 3250, rr: 2.1, atr: 72 },
+    }],
+  };
+  const rProm = await handleWebRequest(new Request("https://fn.local/web-api/action", {
+    method: "POST", headers: auth, body: JSON.stringify({ type: "promote_rec", origin: "screen", symbol: "ADRO", market: "IDX" }),
+  }), deps);
+  assertEquals(rProm.status, 200);
+  assert(db.recs.some((r) => r.symbol === "ADRO" && r.origin === "screen" && r.status === "menunggu"));
 });

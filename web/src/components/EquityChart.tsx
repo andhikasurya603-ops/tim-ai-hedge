@@ -20,7 +20,10 @@ export function EquityChart({ snapshots, height = 280 }: Props) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
 
-  const sorted = [...snapshots].sort((a, b) => a.date.localeCompare(b.date));
+  const sorted = [...snapshots]
+    .map((s) => ({ ...s, eqVal: Number(s.sim_equity ?? s.equity_idr ?? 0) }))
+    .filter((s) => Number.isFinite(s.eqVal) && s.eqVal > 0)
+    .sort((a, b) => a.date.localeCompare(b.date));
   const lastSnap = sorted.length ? sorted[sorted.length - 1] : undefined;
 
   useEffect(() => {
@@ -54,7 +57,7 @@ export function EquityChart({ snapshots, height = 280 }: Props) {
       bottomColor: "rgba(56, 189, 248, 0.01)",
       lineWidth: 2,
     });
-    eqSeries.setData(sorted.map((s) => ({ time: s.date as Time, value: s.equity_idr })));
+    eqSeries.setData(sorted.map((s) => ({ time: s.date as Time, value: s.eqVal })));
 
     const ihsgPoints = sorted.filter((s) => s.ihsg_idx != null);
     if (ihsgPoints.length) {
@@ -103,7 +106,7 @@ export function EquityChart({ snapshots, height = 280 }: Props) {
       <div style={{ display: "flex", gap: 16, marginTop: 8, fontSize: 12, color: "var(--text-muted)", flexWrap: "wrap" }}>
         <span>
           <span style={{ color: "#38bdf8" }}>--</span> Ekuitas Portofolio:{" "}
-          <strong className="mono" style={{ color: "var(--text-primary)" }}>{fmtIdr(lastSnap?.equity_idr)}</strong>
+          <strong className="mono" style={{ color: "var(--text-primary)" }}>{fmtIdr(lastSnap?.eqVal)}</strong>
         </span>
         {lastSnap?.ihsg_idx != null && (
           <span>

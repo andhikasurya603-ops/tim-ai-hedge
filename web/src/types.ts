@@ -38,11 +38,22 @@ export interface RrgItem {
   trail?: { rs_ratio: number; rs_momentum: number }[];
 }
 
+export interface NearMissItem {
+  symbol: string;
+  market: Market;
+  tier: string;
+  strategy: string;
+  close: number;
+  reason: string;
+  score: number;
+}
+
 export interface ScreenerSnapshot {
   updated_at?: string;
   source?: string;
   last_curated?: { market?: Market; strategy?: string; symbols?: string[]; notes?: string };
   candidates: ScreenerCandidate[];
+  near_misses?: NearMissItem[];
   breadth?: Record<string, { ema20_pct?: number; ema50_pct?: number; nh_nl?: number; regime?: string }>;
   hmm_regimes?: Record<string, { state?: string; label?: string; prob?: number }>;
   rotation?: Record<string, RrgItem[]>;
@@ -54,6 +65,7 @@ export interface Recommendation {
   symbol: string;
   tier: string;
   style: string;
+  origin?: "morning" | "cek" | "screen" | string;
   quote_ccy: "IDR" | "USD";
   fx_at_entry: number;
   entry_low: number;
@@ -68,6 +80,7 @@ export interface Recommendation {
   stop_current: number;
   last_price: number | null;
   high_since?: number | null;
+  thesis?: string | null;
   thesis_summary?: string | null;
   created_at: string;
   expires_at?: string;
@@ -117,6 +130,7 @@ export interface IntelItem {
   market?: Market | "GLOBAL";
   symbol?: string;
   sentiment?: "positif" | "netral" | "negatif" | string;
+  direction?: string;
   summary?: string;
   published_at: string;
 }
@@ -125,8 +139,12 @@ export interface CheckHistoryItem {
   id: string;
   symbol: string;
   market: Market;
-  stance: string;
+  tier?: string;
+  style?: string;
+  decision?: string;
+  stance?: string;
   conviction?: number | null;
+  levels?: CandidateLevels | null;
   entry_low?: number | null;
   entry_high?: number | null;
   sl?: number | null;
@@ -135,6 +153,8 @@ export interface CheckHistoryItem {
   rr?: number | null;
   win_prob_pct?: number | null;
   thesis?: string | null;
+  bull?: string | null;
+  bear?: string | null;
   bull_case?: string | null;
   bear_case?: string | null;
   summary?: Record<string, unknown> | null;
@@ -178,7 +198,9 @@ export interface CatalystRow {
 
 export interface EquitySnapshot {
   date: string;
-  equity_idr: number;
+  equity_idr?: number;
+  sim_equity?: number;
+  user_value?: number | null;
   ihsg_idx?: number | null;
   sp500_idx?: number | null;
   drawdown_pct?: number | null;
@@ -186,10 +208,12 @@ export interface EquitySnapshot {
 
 export interface RuleProposal {
   id: string;
-  title: string;
+  title?: string;
   rationale?: string;
   diff_summary?: string;
+  params_diff?: Record<string, unknown>;
   expected_impact?: string;
+  backtest?: Record<string, unknown> | null;
   status: "menunggu" | "disetujui" | "ditolak" | "kedaluwarsa" | string;
   created_at: string;
 }
@@ -237,6 +261,9 @@ export interface DashboardPayload {
     portfolio_risk?: PortfolioRiskSnapshot;
     macro_view?: { stance?: string; summary?: string; fear_greed?: number; btc_dom_pct?: number; updated_at?: string };
     deepseek_cost?: { month_rp?: number; target_rp?: number; cap_rp?: number; calls_month?: number };
+    deepseek_spend?: { bulan?: string; rp?: number; calls?: number };
+    deepseek_cap?: { target_rp?: number; maks_rp?: number };
+    monitor_heartbeat?: string;
     system_health?: { monitor_ok?: boolean; last_heartbeat?: string; jobs?: { name: string; status: string; age_min: number }[] };
     [k: string]: unknown;
   };

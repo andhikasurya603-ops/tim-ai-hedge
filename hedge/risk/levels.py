@@ -77,6 +77,27 @@ def compute_levels(df: pd.DataFrame, market: Market, tier: Tier, style: Style,
                    market, tier, style, rules)
 
 
+def suggest_wait_zone(df: pd.DataFrame, market: Market, tier: Tier, style: Style,
+                      rules: Rules | None = None) -> Levels | None:
+    """Zona harga tunggu (pullback menuju EMA20 / dukungan) bila harga sekarang belum memenuhi R:R minimum."""
+    if len(df) < 20:
+        return None
+    from hedge.analysis.indicators import ema
+
+    close = float(df["close"].iloc[-1])
+    a = atr(df)
+    res = resistance(df, RESISTANCE_LOOKBACK[style])
+    if not a or math.isnan(a) or a <= 0 or close <= 0:
+        return None
+    e20 = float(ema(df["close"], 20).iloc[-1])
+    swing_low = float(df["low"].iloc[-20:].min())
+    anchor = min(e20, close * 0.96)
+    anchor = max(anchor, swing_low * 1.01)
+    if anchor >= close:
+        return None
+    return _levels(anchor, a, res, market, tier, style, rules)
+
+
 def compute_levels_intraday(df_1h: pd.DataFrame | None, market: Market, tier: Tier,
                             rules: Rules | None = None) -> Levels | None:
     """Koin dengan riwayat harian < 60 hari: level gaya harian dari candle 1 jam.

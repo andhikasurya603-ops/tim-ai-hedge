@@ -119,3 +119,28 @@ Deno.test("tombol 📄 Lengkap mengirim detail lengkap rekomendasi tersimpan (Rp
   assert(x.sent[0].includes("ROE 20%") && x.sent[0].includes("Valuasi premium"), x.sent[0]);
   assert(x.sent[0].includes("Tenggat: 18 Des 2026"), x.sent[0]);
 });
+
+Deno.test("tombol 🚀 Rekomendasi mempromosikan kandidat /screen ke recommendations dengan guard", async () => {
+  const x = mk();
+  const inserted: Record<string, unknown>[] = [];
+  x.db.settings.screener_snapshot = {
+    candidates: [{
+      symbol: "ADRO", market: "IDX", tier: "L2", strategy: "rebound", style: "swing",
+      levels: { entry_low: 2680, entry_high: 2740, sl: 2540, tp1: 2980, tp2: 3250, rr: 2.1, atr: 72 },
+    }],
+  };
+  Object.assign(x.db, {
+    insertRecommendation: async (row: Record<string, unknown>) => {
+      inserted.push(row);
+      x.db.recs.push({ id: "rec-new", ...row });
+      return "rec-new";
+    },
+  });
+  await handleUpdate({
+    callback_query: { id: "q4", from: { id: 42 }, message: { chat: { id: 42 }, message_id: 12 }, data: "prom:screen:IDX:ADRO" },
+  }, x.deps);
+  assertEquals(inserted.length, 1);
+  assertEquals(inserted[0].origin, "screen");
+  assertEquals(inserted[0].status, "menunggu");
+  assert(x.sent[0].includes("Rekomendasi Aktif"), x.sent[0]);
+});

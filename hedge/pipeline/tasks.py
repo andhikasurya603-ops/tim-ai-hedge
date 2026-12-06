@@ -692,7 +692,7 @@ def _screen_candidates(market: str, strategy: str):
                 enriched.append(_dc_replace(c, score=new_score, metrics={**c.metrics, **ih}))
             else:
                 enriched.append(c)
-        cands = sorted(enriched, key=lambda x: (config.TIER_RANK.get(x.asset.tier, 0), x.score), reverse=True)
+        cands = sorted(enriched, key=lambda x: screener._rank_score(x.asset.tier, x.score), reverse=True)
     rot = None
     if eff_strat != "harian":
         try:
@@ -703,21 +703,78 @@ def _screen_candidates(market: str, strategy: str):
 
 
 _LAST_SCREEN_BUTTONS: list[tuple[str, str]] = []
+_LAST_SCREEN_PROMOTABLE: set[tuple[str, str]] = set()
+
+
+def _screen_near_misses(market: str, strategy: str, *, limit: int = 4) -> list[screener.NearMiss]:
+    assets = check._safe_list(lambda: db.load_assets(market), f"Muat aset {market}")  # type: ignore[arg-type]
+    if not assets:
+        if market == "IDX":
+            assets = universe.idx_universe()
+        elif market == "US":
+            assets = universe.us_universe()
+        else:
+            assets = universe.crypto_universe()
+    is_micin = strategy == "micin"
+    eff_strat = "harian" if is_micin else strategy
+    if market == "CRYPTO":
+        if is_micin:
+            assets = [a for a in assets if a.tier == "MICIN"][:60]
+        else:
+            assets = [a for a in assets if a.tier != "MICIN"]
+    frames, _ = prices.fetch_many(assets, days=120)
+    open_k = check._safe_list(db.open_keys, "Rekomendasi terbuka")
+    held_k = check._safe_list(db.user_position_keys, "Posisi pengguna")
+    return screener.find_near_misses(
+        assets, frames, eff_strat, market=market, open_keys=set(open_k) | set(held_k),
+        limit=limit, include_micin=is_micin,  # type: ignore[arg-type]
+    )
 
 
 def _screen(strategy: str, market: str | None) -> str:
     """/screen [pasar] [strategi]: saring dengan kode + kurasi Kepala Tim (CIO) & tesis kontekstual."""
     mkt = (market or "IDX").upper()
     strat = (strategy or "swing").strip().lower()
-    if strat not in ("harian", "pullback", "breakout", "swing", "investasi", "micin"):
+    if strat not in ("harian", "pullback", "breakout", "rebound", "swing", "investasi", "micin"):
         strat = "swing"
     label = screener.STRATEGY_LABEL.get(strat, strat)
     head = f"<b>🔎 Screener · {MARKET_NAME.get(mkt, mkt)} · {esc(label)}</b>"
 
     cands, rot = _screen_candidates(mkt, strat)
     _LAST_SCREEN_BUTTONS.clear()
+    _LAST_SCREEN_PROMOTABLE.clear()
     if not cands:
-        return f"{head}\n\nTidak ada kandidat yang memenuhi syarat teknikal/likuiditas dan R:R ≥ 1:2 saat ini."
+        misses = _screen_near_misses(mkt, strat)
+        if os.environ.get("SUPABASE_URL") and hasattr(db, "get_setting") and hasattr(db, "set_setting"):
+            try:
+                prev = db.get_setting("screener_snapshot")
+                prev_d = prev if isinstance(prev, dict) else {}
+                db.set_setting("screener_snapshot", {
+                    **prev_d,
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                    "source": f"screen:{mkt}:{strat}",
+                    "near_misses": [
+                        {"symbol": nm.asset.symbol, "market": nm.asset.market, "tier": nm.asset.tier,
+                         "strategy": nm.strategy, "close": nm.close, "reason": nm.reason, "score": nm.score}
+                        for nm in misses
+                    ],
+                })
+            except Exception as e:  # noqa: BLE001
+                log.info("Simpan near-miss /screen gagal: %s", type(e).__name__)
+        if not misses:
+            return f"{head}\n\nTidak ada kandidat yang memenuhi syarat teknikal/likuiditas dan R:R ≥ 1:2 saat ini."
+        miss_lines = [
+            head,
+            "",
+            "Belum ada setup siap beli penuh, tetapi ini <b>kandidat terdekat (Near-Miss)</b> yang layak dipantau:",
+        ]
+        for idx_i, nm in enumerate(misses, 1):
+            ccy = nm.asset.quote_ccy or config.QUOTE_CCY[mkt]
+            miss_lines.append(f"{idx_i}. <b>{esc(nm.asset.symbol)}</b> ({esc(nm.asset.tier)}) · "
+                              f"{fmt_price(nm.close, ccy)} · <i>{esc(nm.reason)}</i>")
+            _LAST_SCREEN_BUTTONS.append((mkt, nm.asset.symbol))
+        miss_lines += ["", "<i>Klik tombol /cek di bawah atau tambahkan ke /pantau sambil menunggu pemicunya terpenuhi.</i>"]
+        return "\n".join(miss_lines)
 
     now = datetime.now(timezone.utc)
     today = now.date()
@@ -793,6 +850,7 @@ def _screen(strategy: str, market: str | None) -> str:
             if p.risiko:
                 lines.append(f"• Risiko: {esc('; '.join(p.risiko[:2]))}")
             _LAST_SCREEN_BUTTONS.append((mkt, p.symbol))
+            _LAST_SCREEN_PROMOTABLE.add((mkt, p.symbol))
     elif curated is not None:
         lines.append("")
         lines.append("<b>🧠 Kurasi Kepala Tim (CIO):</b> Belum ada yang cukup meyakinkan untuk dipilih saat ini.")
@@ -812,6 +870,7 @@ def _screen(strategy: str, market: str | None) -> str:
         )
         if (mkt, c.asset.symbol) not in _LAST_SCREEN_BUTTONS and len(_LAST_SCREEN_BUTTONS) < 4:
             _LAST_SCREEN_BUTTONS.append((mkt, c.asset.symbol))
+            _LAST_SCREEN_PROMOTABLE.add((mkt, c.asset.symbol))
 
     if ai_err:
         lines += ["", f"⚠️ {esc(ai_err)} (hasil screener kode tetap ditampilkan)."]
@@ -857,9 +916,15 @@ def run_task(mode: str, symbol: str, market: str | None = None, *, dry_run: bool
     if not dry_run:
         markup = None
         if mode == "screen" and _LAST_SCREEN_BUTTONS:
-            rows = [[{"text": f"🔍 Cek {s}", "callback_data": f"act:cek:{m}:{s}"},
-                     {"text": f"📰 Berita {s}", "callback_data": f"act:berita:{m}:{s}"}]
-                    for m, s in _LAST_SCREEN_BUTTONS[:4]]
+            rows = []
+            for m, s in _LAST_SCREEN_BUTTONS[:4]:
+                row = [
+                    {"text": f"🔍 Cek {s}", "callback_data": f"act:cek:{m}:{s}"},
+                    {"text": f"📰 Berita {s}", "callback_data": f"act:berita:{m}:{s}"},
+                ]
+                if (m, s) in _LAST_SCREEN_PROMOTABLE:
+                    row.append({"text": f"🚀 Rekomendasi {s}", "callback_data": f"prom:screen:{m}:{s}"})
+                rows.append(row)
             markup = {"inline_keyboard": rows}
         telegram.send(text, **({"reply_markup": markup} if markup else {}))
     return text

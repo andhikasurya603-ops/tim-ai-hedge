@@ -122,18 +122,20 @@ export function TrackRecordView({ data, onAction }: Props) {
             <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
               {proposals.map((prop) => {
                 const pending = prop.status === "menunggu";
+                const titleTxt = prop.title ?? (prop.params_diff ? `Ubah ${Object.keys(prop.params_diff).join(", ")}` : "Usulan Aturan Auditor");
+                const diffTxt = prop.diff_summary ?? (prop.params_diff ? JSON.stringify(prop.params_diff) : undefined);
                 return (
                   <div key={prop.id} style={{ padding: 12, borderRadius: 8, border: "1px solid var(--border)", backgroundColor: "var(--bg)" }}>
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 6, flexWrap: "wrap" }}>
-                      <strong style={{ fontSize: 13 }}>{prop.title}</strong>
+                      <strong style={{ fontSize: 13 }}>{titleTxt}</strong>
                       <span className={`badge ${prop.status === "disetujui" ? "badge-up" : prop.status === "ditolak" ? "badge-down" : "badge-warn"}`}>
                         {prop.status.toUpperCase()}
                       </span>
                     </div>
                     {prop.rationale && <div style={{ fontSize: 12.5, color: "var(--text-secondary)", marginBottom: 6 }}>{prop.rationale}</div>}
-                    {prop.diff_summary && (
+                    {diffTxt && (
                       <div className="mono" style={{ fontSize: 12, padding: "6px 8px", borderRadius: 4, backgroundColor: "var(--surface-2)", marginBottom: 6 }}>
-                        {prop.diff_summary}
+                        {diffTxt}
                       </div>
                     )}
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>

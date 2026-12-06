@@ -21,7 +21,7 @@ from hedge.models import Asset
 from hedge.notify import telegram
 from hedge.report.format import (MARKET_NAME, STYLE_NAME, TIER_NAME, esc, fmt_catalyst_line, fmt_idr, min_rr_text,
                                  fmt_intel_line, fmt_price, fmt_rr, fmt_units)
-from hedge.risk.levels import compute_levels
+from hedge.risk.levels import compute_levels, suggest_wait_zone
 from hedge.risk.sizing import size_position
 from hedge.rules import load_rules
 from hedge.store import db
@@ -422,14 +422,30 @@ def build_check(symbol: str, market: str | None = None, *, save_thesis: bool = T
         if pick.reasons:
             lines.append("• Alasan: " + esc("; ".join(f"{r.kind.replace('_', ' ')} ({r.ref})" if r.ref else r.kind
                                                       for r in pick.reasons[:3])))
+    wait_zone = None
     if levels:
         lines += _levels_lines(asset, levels, conviction or 5, snap.get("fx_to_idr"))
     else:
         lines += ["", "Tidak ada level beli: rasio untung:rugi di bawah syarat minimum "
                       f"({min_rr_text(load_rules())}) untuk gaya ini."]
-    _LAST_CHART_ARGS["data"] = (sym, asset.market, df, levels, tech.style, decision)
+        wait_zone = suggest_wait_zone(df, asset.market, asset.tier, tech.style)
+        if wait_zone is not None:
+            ccy_w = asset.quote_ccy or config.QUOTE_CCY[asset.market]
+            lines.append(
+                f"📍 <b>Zona Tunggu Ideal:</b> {fmt_price(wait_zone.entry_low, ccy_w)}–"
+                f"{fmt_price(wait_zone.entry_high, ccy_w)} · SL {fmt_price(wait_zone.sl, ccy_w)} · "
+                f"TP1 {fmt_price(wait_zone.tp1, ccy_w)} · TP2 {fmt_price(wait_zone.tp2, ccy_w)} "
+                f"({fmt_rr(wait_zone.rr)})"
+            )
+    _LAST_CHART_ARGS["data"] = (sym, asset.market, df, levels or wait_zone, tech.style, decision)
     if save_thesis and os.environ.get("SUPABASE_URL") and hasattr(db, "insert_check_history"):
         try:
+            summary_row = dict(summary)
+            if wait_zone is not None:
+                summary_row["wait_zone"] = {
+                    "entry_low": wait_zone.entry_low, "entry_high": wait_zone.entry_high,
+                    "sl": wait_zone.sl, "tp1": wait_zone.tp1, "tp2": wait_zone.tp2, "rr": wait_zone.rr,
+                }
             db.insert_check_history({
                 "market": asset.market,
                 "symbol": sym,
@@ -445,7 +461,7 @@ def build_check(symbol: str, market: str | None = None, *, save_thesis: bool = T
                     "entry_low": levels.entry_low, "entry_high": levels.entry_high,
                     "sl": levels.sl, "tp1": levels.tp1, "tp2": levels.tp2, "rr": levels.rr, "atr": levels.atr,
                 } if levels else None),
-                "summary": summary,
+                "summary": summary_row,
                 "fund": fund.model_dump() if fund else None,
                 "tokenomics": tok.model_dump(exclude={"data"}) if tok else None,
                 "whale": ctx.get("whale"),
@@ -498,7 +514,8 @@ def run_check(symbol: str, market: str | None = None, *, dry_run: bool = False) 
         text = QUOTA_TEXT
     if not dry_run:
         target = _track_last_asset(text, symbol, market)
-        markup = (telegram.detail_buttons(target[0], target[1])
+        can_prom = "Keputusan: Layak beli" in text and "Zona masuk:" in text
+        markup = (telegram.detail_buttons(target[0], target[1], can_promote=can_prom)
                   if target and ("Keputusan:" in text or "Teknikal" in text) else None)
         telegram.send(text, **({"reply_markup": markup} if markup else {}))
         _send_chart_if_configured()

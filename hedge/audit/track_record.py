@@ -163,8 +163,12 @@ def add_benchmark(tr: TrackRecord, snaps: list[dict], fetch=None) -> None:
             tr.bench[m] = r
 
 
-def load(now: datetime | None = None, *, with_benchmark: bool = True) -> TrackRecord:
+def load(now: datetime | None = None, *, with_benchmark: bool = True,
+         origins: tuple[str, ...] | None = None) -> TrackRecord:
     recs = db.finished_recs(START)
+    if origins is not None:
+        allowed = set(origins)
+        recs = [r for r in recs if (r.get("origin") or "morning") in allowed]
     tr = build(recs, db.rec_events([r["id"] for r in recs]))
     if with_benchmark:
         snaps = db.equity_since(START.date())
@@ -174,8 +178,8 @@ def load(now: datetime | None = None, *, with_benchmark: bool = True) -> TrackRe
 
 
 def evidence_n() -> int:
-    """Jumlah rekomendasi non-micin yang sudah selesai sejak awal (untuk gerbang Auditor)."""
-    tr = load(with_benchmark=False)
+    """Jumlah rekomendasi pagi non-micin yang sudah selesai (untuk gerbang Auditor agar bebas bias manual)."""
+    tr = load(with_benchmark=False, origins=("morning",))
     return tr.core.n if tr.core else 0
 
 

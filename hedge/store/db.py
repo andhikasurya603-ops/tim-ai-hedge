@@ -127,7 +127,7 @@ def rules_row(version: int | None = None) -> dict | None:
 
 
 def insert_recommendation(pick: Pick, sizing: Sizing, *, fx_at_entry: float, expires_at: datetime,
-                          price_source: str, rules: "Rules | None" = None) -> str:
+                          price_source: str, rules: "Rules | None" = None, origin: str = "morning") -> str:
     """`rules` = aturan yang dipakai menghitung level (None = versi terbaru); versinya disimpan di `rule_version`."""
     from hedge.rules import load_rules
 
@@ -135,6 +135,7 @@ def insert_recommendation(pick: Pick, sizing: Sizing, *, fx_at_entry: float, exp
     lv = pick.levels
     row = {
         "market": pick.asset.market, "symbol": pick.asset.symbol, "tier": pick.asset.tier, "style": pick.style,
+        "origin": origin,
         "venues": pick.asset.venues, "quote_ccy": pick.asset.quote_ccy or QUOTE_CCY[pick.asset.market],
         "fx_at_entry": fx_at_entry,
         "entry_low": lv.entry_low, "entry_high": lv.entry_high, "sl": lv.sl, "tp1": lv.tp1, "tp2": lv.tp2,

@@ -147,6 +147,13 @@ export function App() {
     [handleAction],
   );
 
+  const handlePromoteRec = useCallback(
+    async (origin: "cek" | "screen", symbol: string, market: Market) => {
+      await handleAction({ type: "promote_rec", origin, symbol, market });
+    },
+    [handleAction],
+  );
+
   return (
     <AppShell
       activeTab={activeTab}
@@ -193,6 +200,7 @@ export function App() {
           }}
           loadCandles={handleLoadCandles}
           onTriggerTask={handleTriggerTask}
+          onPromoteRec={handlePromoteRec}
           onToggleWatch={handleToggleWatch}
           onPrefillBuyCandidate={handlePrefillCand}
         />
@@ -207,7 +215,13 @@ export function App() {
         />
       )}
 
-      {activeTab === "intel" && <IntelView data={data} onInspectSymbol={handleInspectSymbol} />}
+      {activeTab === "intel" && (
+        <IntelView
+          data={data}
+          onInspectSymbol={handleInspectSymbol}
+          onPromoteRec={handlePromoteRec}
+        />
+      )}
 
       {activeTab === "rapor" && <TrackRecordView data={data} onAction={handleAction} />}
 

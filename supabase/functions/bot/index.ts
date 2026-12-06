@@ -1,4 +1,5 @@
 // Edge Function `bot`: webhook Telegram. Deploy dengan --no-verify-jwt; dilindungi secret_token webhook.
+import { promoteToRecommendation } from "../_shared/promote.ts";
 import { type Market, MAX_TOTAL_RISK_PCT, openRiskIdr, sizePosition, type Tier } from "../_shared/sizing.ts";
 import { esc, fmtIdr, fmtNum, fmtPrice } from "../_shared/telegram.ts";
 import { HELP, parseCommand } from "./commands.ts";
@@ -20,6 +21,8 @@ export interface BotDb {
   thesesBySymbol(symbol: string): Promise<Row[]>;
   /** Fungsi Postgres decide_proposal: 'disetujui' | 'ditolak' | 'sudah_diproses'. */
   decideProposal?(id: string, ok: boolean): Promise<string>;
+  recentChecks?(limit: number): Promise<Row[]>;
+  insertRecommendation?(row: Row): Promise<string>;
 }
 
 export interface BotDeps {
@@ -37,7 +40,8 @@ export interface BotDeps {
 const PROPOSAL_DATA = /^rp:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):(ok|no)$/;
 const REC_DATA = /^rec:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 const ACTION_DATA = /^act:(cek|berita|whale):(IDX|US|CRYPTO):([A-Z0-9._-]+)$/;
-const SCREEN_DATA = /^scr:(IDX|US|CRYPTO):(harian|pullback|breakout|swing|investasi|micin)$/;
+const SCREEN_DATA = /^scr:(IDX|US|CRYPTO):(harian|pullback|breakout|rebound|swing|investasi|micin)$/;
+const PROMOTE_DATA = /^prom:(cek|screen):(IDX|US|CRYPTO):([A-Z0-9._-]+)$/;
 export const ALREADY_DONE = "Usulan ini sudah diproses atau kedaluwarsa.";
 export const RULES_CHANGED =
   "Aturan sudah berubah sejak usulan ini dibuat, jadi usulan ini dibatalkan. Tunggu usulan baru dari Auditor.";
@@ -68,6 +72,20 @@ async function handleCallback(cq: Row, deps: BotDeps): Promise<void> {
         ? `Tim sedang menganalisis ${symbol} (±2–5 menit).`
         : `${TASK_LABEL[mode] ?? mode} ${symbol} sedang disiapkan (±1–3 menit).`;
       await deps.send(deps.chatId, answer);
+      return;
+    }
+    const prom = PROMOTE_DATA.exec(raw);
+    if (prom) {
+      const [, origin, market, symbol] = prom;
+      const res = await promoteToRecommendation(deps.db, {
+        origin: origin as "cek" | "screen",
+        symbol,
+        market: market as Market,
+        usdIdr: deps.usdIdr,
+        now: deps.now ? deps.now() : new Date(),
+      });
+      answer = res.message;
+      await deps.send(deps.chatId, res.ok ? `🚀 ${esc(res.message)}` : `⚠️ ${esc(res.message)}`);
       return;
     }
     const rm = REC_DATA.exec(raw);
@@ -314,10 +332,11 @@ export async function handleUpdate(update: Row, deps: BotDeps): Promise<void> {
         {
           inline_keyboard: [
             [{ text: "🇮🇩 IDX Pullback", callback_data: "scr:IDX:pullback" }, { text: "🇮🇩 IDX Breakout", callback_data: "scr:IDX:breakout" }],
-            [{ text: "🇮🇩 IDX Harian", callback_data: "scr:IDX:harian" }, { text: "🇮🇩 IDX Investasi", callback_data: "scr:IDX:investasi" }],
-            [{ text: "🇺🇸 US Swing", callback_data: "scr:US:swing" }, { text: "🇺🇸 US Investasi", callback_data: "scr:US:investasi" }],
-            [{ text: "🪙 Crypto Swing", callback_data: "scr:CRYPTO:swing" }, { text: "🪙 Crypto Harian", callback_data: "scr:CRYPTO:harian" }],
-            [{ text: "🧪 Crypto Micin", callback_data: "scr:CRYPTO:micin" }],
+            [{ text: "🇮🇩 IDX Rebound", callback_data: "scr:IDX:rebound" }, { text: "🇮🇩 IDX Harian", callback_data: "scr:IDX:harian" }],
+            [{ text: "🇮🇩 IDX Investasi", callback_data: "scr:IDX:investasi" }, { text: "🇺🇸 US Swing", callback_data: "scr:US:swing" }],
+            [{ text: "🇺🇸 US Rebound", callback_data: "scr:US:rebound" }, { text: "🇺🇸 US Investasi", callback_data: "scr:US:investasi" }],
+            [{ text: "🪙 Crypto Swing", callback_data: "scr:CRYPTO:swing" }, { text: "🪙 Crypto Rebound", callback_data: "scr:CRYPTO:rebound" }],
+            [{ text: "🪙 Crypto Harian", callback_data: "scr:CRYPTO:harian" }, { text: "🧪 Crypto Micin", callback_data: "scr:CRYPTO:micin" }],
           ],
         },
       );
@@ -625,6 +644,8 @@ async function createBotDb(): Promise<BotDb> {
     updatePosition: async (id, patch) => void ok(await sb.from("positions").update(patch).eq("id", id)),
     deletePosition: async (id) => void ok(await sb.from("positions").delete().eq("id", id)),
     decideProposal: async (id, okv) => String(ok(await sb.rpc("decide_proposal", { p_id: id, p_ok: okv }))),
+    recentChecks: async (n) => ok(await sb.from("check_history").select("*").order("created_at", { ascending: false }).limit(n)),
+    insertRecommendation: async (row) => ok(await sb.from("recommendations").insert(row).select("id").single()).id,
     micinExposure: async () =>
       (await openUser()).filter((p: Row) => p.tier === "MICIN")
         .reduce((a: number, p: Row) => a + p.qty_open * (p.last_price ?? p.entry_price) * (p.fx_at_entry ?? 1), 0),

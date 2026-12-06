@@ -5,9 +5,10 @@ import type { DashboardPayload, Market } from "../types";
 interface Props {
   data: DashboardPayload;
   onInspectSymbol: (symbol: string, market: Market) => void;
+  onPromoteRec: (origin: "cek" | "screen", symbol: string, market: Market) => Promise<void>;
 }
 
-export function IntelView({ data, onInspectSymbol }: Props) {
+export function IntelView({ data, onInspectSymbol, onPromoteRec }: Props) {
   const [marketFilter, setMarketFilter] = useState<"SEMUA" | Market>("SEMUA");
   const [sentFilter, setSentFilter] = useState<"semua" | "positif" | "netral" | "negatif">("semua");
 
@@ -25,7 +26,10 @@ export function IntelView({ data, onInspectSymbol }: Props) {
     () =>
       data.intel_items
         .filter((i) => (marketFilter === "SEMUA" ? true : i.market === marketFilter))
-        .filter((i) => (sentFilter === "semua" ? true : i.sentiment === sentFilter)),
+        .filter((i) => {
+          const s = (i.sentiment ?? i.direction ?? "netral").toLowerCase();
+          return sentFilter === "semua" ? true : s === sentFilter;
+        }),
     [data.intel_items, marketFilter, sentFilter],
   );
 
@@ -70,27 +74,56 @@ export function IntelView({ data, onInspectSymbol }: Props) {
               <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
                 {checks.map((c) => {
                   const ccy = c.market === "US" ? "USD" : "IDR";
+                  const lv = c.levels;
+                  const waitZ = c.summary?.wait_zone as { entry_low?: number; entry_high?: number; sl?: number; tp1?: number; rr?: number } | undefined;
+                  const dec = c.decision ?? c.stance ?? "-";
+                  const el = lv?.entry_low ?? c.entry_low;
+                  const eh = lv?.entry_high ?? c.entry_high;
+                  const sl = lv?.sl ?? c.sl;
+                  const tp1 = lv?.tp1 ?? c.tp1;
+                  const rr = lv?.rr ?? c.rr;
+                  const canPromote = dec === "Layak beli" && el != null && sl != null && tp1 != null;
                   return (
                     <div key={c.id} style={{ padding: 12, borderRadius: 8, border: "1px solid var(--border)", backgroundColor: "var(--bg)" }}>
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 6 }}>
-                        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
                           <button type="button" className="btn" style={{ padding: "2px 8px", minHeight: 28 }} onClick={() => onInspectSymbol(c.symbol, c.market)}>
                             {c.symbol}
                           </button>
                           <span className="badge">{c.market}</span>
-                          <span className="badge badge-accent">{c.stance}</span>
+                          <span className={`badge ${dec === "Layak beli" ? "badge-up" : dec === "Hindari" ? "badge-down" : "badge-accent"}`}>
+                            {dec}
+                          </span>
                           {c.conviction != null && <span className="badge">Keyakinan {c.conviction}/10</span>}
                         </div>
-                        <span className="card-subtitle">{fmtDateTime(c.created_at)}</span>
+                        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                          {canPromote && (
+                            <button
+                              type="button"
+                              className="btn btn-primary"
+                              style={{ minHeight: 30, padding: "2px 10px", fontSize: 12 }}
+                              onClick={() => void onPromoteRec("cek", c.symbol, c.market)}
+                            >
+                              + Rekomendasi
+                            </button>
+                          )}
+                          <span className="card-subtitle">{fmtDateTime(c.created_at)}</span>
+                        </div>
                       </div>
 
-                      <div style={{ display: "flex", gap: 14, flexWrap: "wrap", fontSize: 12, marginBottom: 6 }} className="mono">
-                        <span>Zona: {fmtPrice(c.entry_low, ccy)} - {fmtPrice(c.entry_high, ccy)}</span>
-                        <span style={{ color: "var(--down)" }}>SL: {fmtPrice(c.sl, ccy)}</span>
-                        <span style={{ color: "var(--up)" }}>TP1: {fmtPrice(c.tp1, ccy)}</span>
-                        <span>R:R {fmtRr(c.rr)}</span>
-                        {c.win_prob_pct != null && <span>P(Menang): {fmtNum(c.win_prob_pct, 0)}%</span>}
-                      </div>
+                      {el != null ? (
+                        <div style={{ display: "flex", gap: 14, flexWrap: "wrap", fontSize: 12, marginBottom: 6 }} className="mono">
+                          <span>Zona: {fmtPrice(el, ccy)} - {fmtPrice(eh, ccy)}</span>
+                          <span style={{ color: "var(--down)" }}>SL: {fmtPrice(sl, ccy)}</span>
+                          <span style={{ color: "var(--up)" }}>TP1: {fmtPrice(tp1, ccy)}</span>
+                          <span>R:R {fmtRr(rr)}</span>
+                          {c.win_prob_pct != null && <span>P(Menang): {fmtNum(c.win_prob_pct, 0)}%</span>}
+                        </div>
+                      ) : waitZ?.entry_low ? (
+                        <div style={{ fontSize: 12, marginBottom: 6, color: "var(--warn)" }} className="mono">
+                          Zona Tunggu Ideal: {fmtPrice(waitZ.entry_low, ccy)} - {fmtPrice(waitZ.entry_high, ccy)} | SL {fmtPrice(waitZ.sl, ccy)} | R:R {fmtRr(waitZ.rr)}
+                        </div>
+                      ) : null}
 
                       {c.thesis && <div style={{ fontSize: 13, color: "var(--text-secondary)" }}>{c.thesis}</div>}
                     </div>
@@ -114,9 +147,9 @@ export function IntelView({ data, onInspectSymbol }: Props) {
                       <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
                         {item.symbol && <span className="badge">{item.symbol}</span>}
                         {item.market && <span className="badge">{item.market}</span>}
-                        {item.sentiment && (
-                          <span className={`badge ${item.sentiment === "positif" ? "badge-up" : item.sentiment === "negatif" ? "badge-down" : ""}`}>
-                            {item.sentiment}
+                        {(item.sentiment ?? item.direction) && (
+                          <span className={`badge ${(item.sentiment ?? item.direction) === "positif" ? "badge-up" : (item.sentiment ?? item.direction) === "negatif" ? "badge-down" : ""}`}>
+                            {item.sentiment ?? item.direction}
                           </span>
                         )}
                       </div>

@@ -93,6 +93,7 @@ export type WebActionPayload =
   | { type: "sl"; symbol: string; market: Market; price: number }
   | { type: "batal"; id?: string; symbol?: string; market?: Market }
   | { type: "decide_proposal"; id: string; ok: boolean }
+  | { type: "promote_rec"; origin: "cek" | "screen"; symbol: string; market: Market }
   | { type: "trigger_cek" | "trigger_screen"; symbol: string; market: Market };
 
 export async function sendLiveAction(payload: WebActionPayload, token: string): Promise<ActionResult> {
@@ -215,6 +216,44 @@ export function applyPreviewAction(
     const prop = next.rule_proposals.find((x) => x.id === payload.id);
     if (prop) prop.status = payload.ok ? "disetujui" : "ditolak";
     return { next, result: { ok: true, message: payload.ok ? "Usulan aturan disetujui (pratinjau)." : "Usulan aturan ditolak (pratinjau)." } };
+  }
+
+  if (payload.type === "promote_rec") {
+    const sym = payload.symbol.trim().toUpperCase();
+    const exists = next.recommendations.some((r) => r.symbol === sym && r.market === payload.market && ["menunggu", "pending", "aktif", "tp1"].includes(r.status));
+    if (exists) {
+      return { next, result: { ok: false, message: `${sym} (${payload.market}) sudah ada di rekomendasi aktif.` } };
+    }
+    const chk = next.check_history.find((c) => c.symbol === sym && c.market === payload.market);
+    const cand = next.settings.screener_snapshot?.candidates.find((c) => c.symbol === sym && c.market === payload.market);
+    const lv = chk?.levels ?? (chk?.entry_low && chk?.sl && chk?.tp1 && chk?.tp2 ? { entry_low: chk.entry_low, entry_high: chk.entry_high ?? chk.entry_low, sl: chk.sl, tp1: chk.tp1, tp2: chk.tp2, rr: chk.rr ?? 2 } : null) ?? cand?.levels;
+    if (!lv) {
+      return { next, result: { ok: false, message: `Data level ${sym} tidak ditemukan untuk dipromosikan.` } };
+    }
+    next.recommendations.unshift({
+      id: `rec-${Date.now()}`,
+      market: payload.market,
+      symbol: sym,
+      tier: chk?.tier ?? cand?.tier ?? "L2",
+      style: chk?.style ?? cand?.style ?? "swing",
+      origin: payload.origin,
+      quote_ccy: payload.market === "US" ? "USD" : "IDR",
+      fx_at_entry: payload.market === "US" ? next.usd_idr : 1,
+      entry_low: lv.entry_low,
+      entry_high: lv.entry_high,
+      sl: lv.sl,
+      tp1: lv.tp1,
+      tp2: lv.tp2,
+      rr: lv.rr,
+      atr: lv.atr ?? 0,
+      conviction: chk?.conviction ?? 7,
+      status: "menunggu",
+      stop_current: lv.sl,
+      last_price: Number(cand?.metrics.close ?? lv.entry_high),
+      thesis: chk?.thesis ?? `Setup ${cand?.strategy ?? "swing"} dipromosikan dari /${payload.origin}.`,
+      created_at: new Date().toISOString(),
+    });
+    return { next, result: { ok: true, message: `${sym} (${payload.market}) dipromosikan ke Rekomendasi Aktif.` } };
   }
 
   return {
