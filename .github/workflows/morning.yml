@@ -2,11 +2,23 @@ name: morning
 
 on:
   schedule:
-    - cron: "30 23 * * *"   # 06.30 WIB; laporan tiba ±07.30 WIB
+    - cron: "30 23 * * *"   # 06.30 WIB setiap hari (pagi lengkap)
+    - cron: "15 8 * * 1-5"  # 15.15 WIB Senin-Jumat (sesi sore IDX)
+    - cron: "15 13 * * *"   # 20.15 WIB setiap hari (sesi malam US & Crypto)
   workflow_dispatch:
+    inputs:
+      session:
+        description: "Sesi scan rekomendasi"
+        required: false
+        default: "pagi"
+        type: choice
+        options:
+          - pagi
+          - idx_sore
+          - us_malam
 
 concurrency:
-  group: morning
+  group: morning-${{ github.event.inputs.session || github.event.schedule || 'pagi' }}
   cancel-in-progress: false
 
 jobs:
@@ -36,7 +48,20 @@ jobs:
           cache: pip
       - run: pip install .
       # Repo publik: log tidak boleh mencetak modal, posisi, atau isi laporan.
-      - run: python -m hedge.pipeline.morning
+      - name: Jalankan scan sesi
+        env:
+          INPUT_SESSION: ${{ github.event.inputs.session }}
+          SCHED_CRON: ${{ github.event.schedule }}
+        run: |
+          SESSION="${INPUT_SESSION:-}"
+          if [ -z "$SESSION" ]; then
+            case "$SCHED_CRON" in
+              "15 8 * * 1-5") SESSION="idx_sore" ;;
+              "15 13 * * *")  SESSION="us_malam" ;;
+              *)              SESSION="pagi" ;;
+            esac
+          fi
+          python -m hedge.pipeline.morning --session "$SESSION"
       - name: Kabari Telegram kalau job crash sebelum/di luar Python
         if: failure()
         run: |

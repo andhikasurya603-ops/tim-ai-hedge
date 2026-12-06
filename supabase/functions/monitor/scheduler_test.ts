@@ -98,9 +98,21 @@ Deno.test("scheduler memicu morning 06.30 WIB, malam 20.00, tengah malam 00.00, 
   await call("2026-12-03T23:35:00Z");
   assertEquals(dispatched, []);
 
+  // Jumat 15.16 WIB = Jumat 08.16 UTC -> scan tambahan sesi sore IDX
+  await call("2026-12-04T08:16:00Z");
+  assertEquals(dispatched, [["morning.yml", { session: "idx_sore" }]]);
+  await call("2026-12-04T08:20:00Z");
+  assertEquals(dispatched, []);
+
   // Jumat 20.01 WIB = Jumat 13.01 UTC
   await call("2026-12-04T13:01:00Z");
   assertEquals(dispatched, [["evening.yml", { mode: "malam" }]]);
+
+  // Jumat 20.16 WIB = Jumat 13.16 UTC -> scan tambahan sesi malam US & Crypto
+  await call("2026-12-04T13:16:00Z");
+  assertEquals(dispatched, [["morning.yml", { session: "us_malam" }]]);
+  await call("2026-12-04T13:20:00Z");
+  assertEquals(dispatched, []);
 
   // Minggu 19.01 WIB = Minggu 12.01 UTC (2026-12-06 adalah Minggu)
   await call("2026-12-06T12:01:00Z");

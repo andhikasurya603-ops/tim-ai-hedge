@@ -214,15 +214,22 @@ def _whale_section(now: datetime, dry_run: bool) -> list[str]:
     return format_whale(signals, buys=buys, sells=sells, day=day, actors=actors)
 
 
-def active_markets_for(now: datetime) -> tuple[str, ...]:
-    """Senin–Jumat WIB: IDX, US, CRYPTO. Sabtu–Minggu WIB: hanya CRYPTO."""
-    return ("CRYPTO",) if now.astimezone(WIB).weekday() >= 5 else config.MARKETS
+def active_markets_for(now: datetime, session: str = "pagi") -> tuple[str, ...]:
+    """Tentukan pasar aktif berdasarkan sesi jadwal (`pagi`, `idx_sore`, `us_malam`) dan hari WIB."""
+    is_weekend = now.astimezone(WIB).weekday() >= 5
+    if session == "idx_sore":
+        return () if is_weekend else ("IDX",)
+    if session == "us_malam":
+        return ("CRYPTO",) if is_weekend else ("US", "CRYPTO")
+    return ("CRYPTO",) if is_weekend else config.MARKETS
 
 
-def run_morning(now: datetime, *, dry_run: bool = False) -> str:
+def run_morning(now: datetime, *, dry_run: bool = False, session: str = "pagi") -> str:
     failures: list[str] = []
     notes: list[str] = []
-    active_markets = active_markets_for(now)
+    active_markets = active_markets_for(now, session=session)
+    if not active_markets:
+        return ""
 
     # 1. universe → harga → shortlist
     warnings: list[str] = []
@@ -400,10 +407,12 @@ def run_morning(now: datetime, *, dry_run: bool = False) -> str:
     existing_risk = open_risk_idr(_safe(db.user_positions, [], "Risiko posisi terbuka") or [])
     picks_by_market: dict[str, list[tuple[Pick, Sizing]]] = {}
     fx_by_key: dict[tuple[str, str], float] = {}
+    min_conv_session = config.FULL_CONVICTION if session != "pagi" else config.MIN_CONVICTION
+    max_picks_session = 2 if session != "pagi" else config.MAX_PICKS_PER_DAY
     for m in active_markets:
         rows: list[tuple[Pick, Sizing]] = []
         for r in analyzed[m]:
-            if r.conviction < config.MIN_CONVICTION:
+            if r.conviction < min_conv_session:
                 continue
             if r.asset.tier in ("L3", "MICIN") and r.conviction < config.L3_MIN_CONVICTION:
                 notes.append(f"{r.asset.symbol} dilewati: aset lapis 3 butuh keyakinan ≥ {config.L3_MIN_CONVICTION}/10")
@@ -444,18 +453,19 @@ def run_morning(now: datetime, *, dry_run: bool = False) -> str:
             picks_by_market[m] = [ps for ps in picks_by_market[m] if ps[0].asset.key not in sector_drop]
         flat = [x for m in active_markets for x in picks_by_market[m]]
 
-    if len(flat) > config.MAX_PICKS_PER_DAY:
+    if len(flat) > max_picks_session:
         keep = {
             p.asset.key for p, _ in sorted(
                 flat,
                 key=lambda ps: (config.TIER_RANK.get(ps[0].asset.tier, 0), ps[0].conviction, ps[0].levels.rr),
                 reverse=True,
-            )[:config.MAX_PICKS_PER_DAY]
+            )[:max_picks_session]
         }
         for m in active_markets:
             dropped = [p.asset.symbol for p, _ in picks_by_market[m] if p.asset.key not in keep]
             if dropped:
-                notes.append(f"{', '.join(dropped)} dilewati: batas maks {config.MAX_PICKS_PER_DAY} rekomendasi/hari")
+                unit_lbl = "hari" if session == "pagi" else "sesi"
+                notes.append(f"{', '.join(dropped)} dilewati: batas maks {max_picks_session} rekomendasi/{unit_lbl}")
             picks_by_market[m] = [ps for ps in picks_by_market[m] if ps[0].asset.key in keep]
         flat = [x for m in active_markets for x in picks_by_market[m]]
     capped = apply_micin_cap([s for _, s in flat], [p.asset.tier for p, _ in flat], capital, existing_micin)
@@ -500,12 +510,17 @@ def run_morning(now: datetime, *, dry_run: bool = False) -> str:
                           listings=_safe(lambda: _listing_section(now, micin, failures), [], "Listing baru", failures),
                           whale=_safe(lambda: _whale_section(now, dry_run), [], "Whale", failures),
                           active_markets=active_markets, compact=True)
+    if session != "pagi":
+        sess_label = "Sesi Sore IDX (15:15 WIB)" if session == "idx_sore" else "Sesi Malam US & Crypto (20:15 WIB)"
+        text = f"<b>🕒 Scan Tambahan · {sess_label}</b>\n\n" + text
     if not dry_run:
-        markup = None
-        if rec_buttons:
-            btns = [{"text": f"📄 Lengkap {sym}", "callback_data": f"rec:{rid}"} for rid, sym in rec_buttons]
-            markup = {"inline_keyboard": [btns[i:i + 3] for i in range(0, len(btns), 3)]}
-        telegram.send(text, **({"reply_markup": markup} if markup else {}))
+        has_picks = any(picks_by_market[m] for m in active_markets)
+        if session == "pagi" or has_picks:
+            markup = None
+            if rec_buttons:
+                btns = [{"text": f"📄 Lengkap {sym}", "callback_data": f"rec:{rid}"} for rid, sym in rec_buttons]
+                markup = {"inline_keyboard": [btns[i:i + 3] for i in range(0, len(btns), 3)]}
+            telegram.send(text, **({"reply_markup": markup} if markup else {}))
         if flat_picks := [p for m in active_markets for p, _ in picks_by_market[m]]:
             if os.environ.get("TELEGRAM_BOT_TOKEN") and os.environ.get("TELEGRAM_CHAT_ID"):
                 top_pick = max(flat_picks, key=lambda p: (config.TIER_RANK.get(p.asset.tier, 0), p.conviction, p.levels.rr))
@@ -534,10 +549,16 @@ def run_morning(now: datetime, *, dry_run: bool = False) -> str:
 
 
 def main() -> None:
+    import argparse
+
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--session", default="pagi", choices=["pagi", "idx_sore", "us_malam"])
+    args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
-    with runlog.guard("morning"):
-        run_morning(datetime.now(timezone.utc))
-        log.info("Laporan pagi terkirim")
+    job_name = "morning" if args.session == "pagi" else f"session_{args.session}"
+    with runlog.guard(job_name):
+        run_morning(datetime.now(timezone.utc), session=args.session)
+        log.info("Laporan sesi %s selesai", args.session)
 
 
 if __name__ == "__main__":

@@ -183,3 +183,19 @@ def test_auditor_and_evidence_ignore_manual_origins(monkeypatch):
     assert track_record.evidence_n() == 1
     assert track_record.load(datetime.now(timezone.utc), with_benchmark=False).core.n == 2
 
+
+def test_morning_multi_session_active_markets():
+    from datetime import datetime, timezone
+    from hedge.pipeline import morning
+
+    # Jumat 2026-12-04 WIB
+    fri = datetime(2026, 12, 4, 8, 15, tzinfo=timezone.utc)
+    # Minggu 2026-12-06 WIB
+    sun = datetime(2026, 12, 6, 8, 15, tzinfo=timezone.utc)
+
+    assert morning.active_markets_for(fri, "pagi") == ("IDX", "US", "CRYPTO")
+    assert morning.active_markets_for(fri, "idx_sore") == ("IDX",)
+    assert morning.active_markets_for(fri, "us_malam") == ("US", "CRYPTO")
+    assert morning.active_markets_for(sun, "idx_sore") == ()
+    assert morning.active_markets_for(sun, "us_malam") == ("CRYPTO",)
+

@@ -88,6 +88,26 @@ export async function runScheduler(d: SchedulerDeps): Promise<string[]> {
     }
   }
 
+  // Scan tambahan sesi sore IDX: 15.15 WIB Senin–Jumat
+  if (dow >= 1 && dow <= 5 && h === 15 && m >= 15 && state.session_idx_sore !== today) {
+    if (await ranSince("session_idx_sore", wibMidnight(now).getTime() + 15 * 3600_000)) {
+      state.session_idx_sore = today;
+      changed = true;
+    } else {
+      await fire("session_idx_sore", today, "morning.yml", { session: "idx_sore" });
+    }
+  }
+
+  // Scan tambahan sesi malam US & Crypto: 20.15 WIB setiap hari
+  if (h === 20 && m >= 15 && state.session_us_malam !== today) {
+    if (await ranSince("session_us_malam", wibMidnight(now).getTime() + 20 * 3600_000)) {
+      state.session_us_malam = today;
+      changed = true;
+    } else {
+      await fire("session_us_malam", today, "morning.yml", { session: "us_malam" });
+    }
+  }
+
   // Rapor mingguan: 19.00 WIB Minggu
   if (dow === 0 && h === 19 && state.weekly !== today) {
     if (await ranSince("weekly", wibMidnight(now).getTime() + 18.5 * 3600_000)) {
