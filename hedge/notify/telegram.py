@@ -156,6 +156,7 @@ def send_photo(png: bytes, caption: str, client: httpx.Client | None = None, cha
 BOT_COMMANDS: list[dict[str, str]] = [
     {"command": "menu", "description": "Daftar semua perintah + perkiraan biayanya (Rp0)"},
     {"command": "cek", "description": "Analisis lengkap pro 3 tahap (±Rp150–280)"},
+    {"command": "screen", "description": "Screener multi-strategi + kurasi Kepala Tim (±Rp50–100)"},
     {"command": "posisi", "description": "Daftar posisi terbuka & untung/rugi (Rp0)"},
     {"command": "portofolio", "description": "Tinjauan AI atas seluruh posisi nyata (±Rp50–170)"},
     {"command": "rapor", "description": "Rekam jejak sistem: menang, expectancy R, vs indeks (Rp0)"},

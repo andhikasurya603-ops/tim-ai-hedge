@@ -177,3 +177,39 @@ def test_ambiguous_symbol_suggests_same_command_per_market(ai, monkeypatch):
     assert "<code>/berita NVDA us</code> atau <code>/berita NVDA crypto</code>" in text
     text = tasks.build_task("bandingkan", "NVDA,AAPL", None)
     assert "<code>/bandingkan NVDA AAPL us</code>" in text
+
+
+def test_screen_task_curates_with_cio_and_falls_back_on_quota(ai, monkeypatch):
+    from hedge.agents import budget, roles
+    from hedge.analysis import screener
+    from hedge.models import Levels
+
+    bbca = Asset("BBCA", "IDX", "L1", "Bank Central Asia")
+    lv = Levels(entry_low=9400, entry_high=9500, sl=9000, tp1=9900, tp2=10700, rr=2.8, atr=200)
+    cands = [screener.ScreenCandidate(
+        asset=bbca, strategy="pullback", style="swing", score=0.82, levels=lv,
+        metrics={"close": 9500, "rsi14": 46.5, "adx14": 24.0, "clv": 0.78, "cmf20": 0.14, "vol_ratio": 1.4,
+                 "rs_20d_pct": 3.5},
+    )]
+    monkeypatch.setattr(tasks, "_screen_candidates", lambda mkt, strat: (cands, None))
+    monkeypatch.setattr(db, "intel_for", lambda m, s, days=7: [])
+    monkeypatch.setattr(db, "catalysts_between", lambda d1, d2, keys=None: [])
+    monkeypatch.setattr(db, "get_thesis", lambda m, s: None)
+    monkeypatch.setattr(stocks, "whale_view", lambda m, s, save=False: None)
+    monkeypatch.setattr(roles, "macro_view", lambda snap: roles.MacroView(stance="normal", notes="ok"))
+    monkeypatch.setattr(roles, "curate_screener", lambda m, st, stance, cs, **kw: roles.ScreenedResult(
+        picks=[roles.ScreenedPick(
+            symbol="BBCA", conviction=8,
+            tesis="Pullback sehat di area VWAP dengan arus CMF positif.",
+            katalis=["Rilis dividen"], risiko=["IHSG melemah"],
+            reasons=[roles.Reason(kind="teknikal", ref="Pullback VWAP")],
+        )],
+        notes="Fokus bank likuid.",
+    ))
+    text = tasks.build_task("screen", "pullback", "IDX")
+    assert "Screener" in text and "BBCA" in text and "Pullback sehat" in text and "8/10" in text
+
+    # Bila kuota AI habis, hasil kode tetap tampil (tidak kosong)
+    monkeypatch.setattr(roles, "curate_screener", lambda *a, **k: (_ for _ in ()).throw(budget.BudgetExhausted("cek")))
+    fallback = tasks.build_task("screen", "pullback", "IDX")
+    assert "BBCA" in fallback and "1:2,8" in fallback

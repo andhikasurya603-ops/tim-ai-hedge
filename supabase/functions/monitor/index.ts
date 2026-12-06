@@ -3,7 +3,7 @@
 import type { Db, Position, Rec } from "../_shared/db.ts";
 import { type Bar, type LifeEvent, type RecState, type Status, step } from "../_shared/lifecycle.ts";
 import { isOpen, type Market, wibDate, wibHour, wibMidnight } from "../_shared/markethours.ts";
-import { applyMicinCap, sizePosition } from "../_shared/sizing.ts";
+import { applyMicinCap, MAX_TOTAL_RISK_PCT, openRiskIdr, sizePosition } from "../_shared/sizing.ts";
 import { esc, fmtNum, fmtPrice } from "../_shared/telegram.ts";
 import { type IdxDay, runMarketAlerts } from "./market_alert.ts";
 import { runScheduler } from "./scheduler.ts";
@@ -149,7 +149,8 @@ export async function runMonitor(d: MonitorDeps): Promise<{ errors: string[] }> 
         const msg = describe(rec, ev, ns.entry_price, wasTp1);
         await db.insertEvent({ rec_id: rec.id, kind: ev.kind, price: ev.price, at: nowIso, message: msg });
         await simOnEvent(db, rec, ev, simPos, nowIso);
-        if (!silenced.has(rec.id)) {
+        // Posisi nyata tetap dikabari saat tenggat rekomendasi habis (`kedaluwarsa`), walau alert harga SL/TP diambil alih oleh blok posisi user.
+        if (!silenced.has(rec.id) || ev.kind === "kedaluwarsa") {
           await trySend(msg);
           if (EXPLAIN_KINDS.has(ev.kind)) await maybeExplain(d, rec.symbol, rec.market, ev.kind);
         }
@@ -365,6 +366,8 @@ async function simOnEvent(db: Db, rec: Rec, ev: LifeEvent, simPos: Position[], n
     const equity = await db.simEquity();
     let s = sizePosition(equity, rec.market, rec.tier, rec.conviction, ev.price, rec.sl, fx);
     if (rec.tier === "MICIN") s = applyMicinCap([s], ["MICIN"], equity, await db.micinExposure("sim"))[0];
+    const openRisk = openRiskIdr(simPos.filter((p) => p.status !== "ditutup"));
+    if (openRisk + s.risk_pct * equity > MAX_TOTAL_RISK_PCT * equity + 1e-6) return;
     if (s.units <= 0) return;
     const row: Partial<Position> = {
       source: "sim", rec_id: rec.id, symbol: rec.symbol, market: rec.market, tier: rec.tier, qty: s.units,

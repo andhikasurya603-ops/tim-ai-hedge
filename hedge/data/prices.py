@@ -374,6 +374,15 @@ def fetch_daily(asset: Asset, days: int = 400) -> pd.DataFrame | None:
         return None
 
 
+def fetch_idx_benchmark(days: int = 400) -> pd.DataFrame | None:
+    """Ambil candle harian IHSG (^JKSE) untuk rezim pasar & kekuatan relatif saham Indo."""
+    try:
+        return _normalize(_yf_history("^JKSE", min(days, STOCK_MAX_DAYS)), MIN_ROWS)
+    except Exception as e:  # noqa: BLE001
+        log.warning("Indeks acuan IHSG gagal: %s", type(e).__name__)
+        return None
+
+
 def fetch_hourly(asset: Asset, hours: int = 168) -> pd.DataFrame | None:
     try:
         if asset.market == "CRYPTO":

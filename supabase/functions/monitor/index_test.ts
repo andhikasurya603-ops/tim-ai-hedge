@@ -351,3 +351,20 @@ Deno.test("monitor memicu dispatchExplain pada alert SL dengan cooldown 30 menit
   });
   assertEquals(explained.length, 1);
 });
+
+Deno.test("posisi user tetap mendapat alert tenggat saat rekomendasi kedaluwarsa", async () => {
+  const db = new FakeDb();
+  db.recs = [rec({
+    status: "aktif", entry_price: 9500, fill_price: 9500, last_price: 9550,
+    expires_at: "2026-12-07T02:30:00Z",
+  })];
+  db.positions = [{
+    id: "u1", source: "user", rec_id: "r1", symbol: "BBCA", market: "IDX", tier: "L1", qty: 100, qty_open: 100,
+    entry_price: 9500, quote_ccy: "IDR", fx_at_entry: 1, status: "aktif", stop_current: 9000, high_since: 9600,
+    tp1_hit: false, alert_status: "aktif", realized_pnl: 0, last_price: 9550, opened_at: "2026-12-07T02:00:00Z",
+  } as Position];
+  const x = deps(db, { "IDX:BBCA": { open: 9550, high: 9600, low: 9500, close: 9550 } }, MON_10_WIB);
+  await runMonitor(x.d);
+  assertEquals(db.recs[0].status, "kedaluwarsa");
+  assert(x.sent.some((t) => t.includes("kedaluwarsa") && t.includes("BBCA")), x.sent.join("|"));
+});

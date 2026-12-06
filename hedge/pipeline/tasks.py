@@ -23,20 +23,21 @@ from pydantic import BaseModel, Field
 from hedge import config
 from hedge.agents import budget, roles, thesis, tokenomics
 from hedge.agents.llm import LLMUnavailable, ask_json
-from hedge.analysis import fundamentals
-from hedge.data import prices
-from hedge.intel import symbol_news
+from hedge.analysis import basis, fundamentals, macro, screener
+from hedge.data import prices, universe
+from hedge.intel import rotation, symbol_news
 from hedge.models import Asset
 from hedge.notify import telegram
 from hedge.pipeline import check
-from hedge.report.format import MARKET_NAME, _trim, esc, fmt_big, fmt_idr, fmt_link, fmt_num, fmt_price, fmt_signed_pct
+from hedge.report.format import (MARKET_NAME, _trim, esc, fmt_big, fmt_idr, fmt_link, fmt_num, fmt_price, fmt_rr,
+                                 fmt_signed_pct)
 from hedge.risk.sizing import open_risk_idr
 from hedge.store import db
 from hedge.whale import stocks
 
 log = logging.getLogger(__name__)
 
-MODES = ("whale", "berita", "whitepaper", "bandingkan", "portofolio", "tanya", "alert_explain", "rapor")
+MODES = ("whale", "berita", "whitepaper", "bandingkan", "portofolio", "tanya", "alert_explain", "rapor", "screen")
 AI_NOTE = "<i>Angka dihitung kode; bacaan oleh tim AI (DeepSeek/Gemini/Groq), bukan rekomendasi beli.</i>"
 READ_PROMPT = {"whale": "read_whale", "berita": "read_news", "whitepaper": "read_project"}
 READ_LABEL = {
@@ -606,9 +607,163 @@ def _rapor(symbol: str, market: str | None) -> str:
     return "\n".join(track_record.format_record(track_record.load()))
 
 
+def _screen_candidates(market: str, strategy: str):
+    """Ambil universe, harga, benchmark, kunci aset terbuka/dipegang, lalu jalankan screener kode."""
+    assets = check._safe_list(lambda: db.load_assets(market), f"Muat aset {market}")  # type: ignore[arg-type]
+    if not assets:
+        if market == "IDX":
+            assets = universe.idx_universe()
+        elif market == "US":
+            assets = universe.us_universe()
+        else:
+            assets = universe.crypto_universe()
+    frames, _ = prices.fetch_many(assets, days=260)
+    benches: dict = {}
+    if market == "IDX":
+        bm = prices.fetch_idx_benchmark(days=260)
+        if bm is not None:
+            benches["IDX"] = bm
+    elif market == "US":
+        bm = frames.get(("US", "SPY")) or prices.fetch_daily(Asset("SPY", "US", "L1"), days=260)
+        if bm is not None:
+            benches["US"] = bm
+    elif market == "CRYPTO":
+        bm = frames.get(("CRYPTO", "BTC")) or prices.fetch_daily(Asset("BTC", "CRYPTO", "MAJOR"), days=260)
+        if bm is not None:
+            benches["CRYPTO"] = bm
+    open_k = check._safe_list(db.open_keys, "Rekomendasi terbuka")
+    held_k = check._safe_list(db.user_position_keys, "Posisi pengguna")
+    blocked = set(open_k) | set(held_k)
+    cands = screener.screen(assets, frames, strategy, market=market, open_keys=blocked, benchmarks=benches or None, limit=8)  # type: ignore[arg-type]
+    rot = None
+    try:
+        rot = rotation.rotation_snapshot()
+    except Exception:  # noqa: BLE001
+        pass
+    return cands, rot
+
+
+_LAST_SCREEN_BUTTONS: list[tuple[str, str]] = []
+
+
+def _screen(strategy: str, market: str | None) -> str:
+    """/screen [pasar] [strategi]: saring dengan kode + kurasi Kepala Tim (CIO) & tesis kontekstual."""
+    mkt = (market or "IDX").upper()
+    strat = (strategy or "swing").strip().lower()
+    if strat not in ("harian", "pullback", "breakout", "swing", "investasi"):
+        strat = "swing"
+    label = screener.STRATEGY_LABEL.get(strat, strat)
+    head = f"<b>🔎 Screener · {MARKET_NAME.get(mkt, mkt)} · {esc(label)}</b>"
+
+    cands, rot = _screen_candidates(mkt, strat)
+    _LAST_SCREEN_BUTTONS.clear()
+    if not cands:
+        return f"{head}\n\nTidak ada kandidat yang memenuhi syarat teknikal/likuiditas dan R:R ≥ 1:2 saat ini."
+
+    now = datetime.now(timezone.utc)
+    today = now.date()
+    intel_map, cat_map, whale_map, fund_map, tok_map, tesis_map = {}, {}, {}, {}, {}, {}
+    for c in cands:
+        sym = c.asset.symbol
+        it = check._safe_list(lambda c=c: db.intel_for(mkt, sym, days=7), "Intel")
+        if it:
+            intel_map[sym] = thesis.intel_brief(it, 6)
+        cats = check._safe_list(lambda c=c: db.catalysts_between(today, today + timedelta(days=14), keys={c.asset.key}), "Katalis")
+        if cats:
+            cat_map[sym] = thesis.catalyst_brief(cats[:5])
+        try:
+            wv = stocks.whale_view(mkt, sym, save=False)
+            if wv is not None and wv.data:
+                whale_map[sym] = wv.data
+        except Exception:  # noqa: BLE001
+            pass
+        if c.style != "harian":
+            try:
+                th = db.get_thesis(mkt, sym)
+                if isinstance(th, dict) and isinstance(th.get("body"), dict) and th["body"].get("story"):
+                    tesis_map[sym] = th["body"]["story"]
+            except Exception:  # noqa: BLE001
+                pass
+            if mkt != "CRYPTO":
+                f_info = c.fund if c.fund is not None else fundamentals.metrics(sym, mkt)
+                if f_info:
+                    fund_map[sym] = f_info
+            else:
+                try:
+                    tv = tokenomics.tokenomics_view(sym, job="cek")
+                    tok_map[sym] = tv.model_dump()
+                except Exception:  # noqa: BLE001
+                    pass
+
+    rot_rows = getattr(rot, mkt.lower(), []) if rot else []
+    rot_ctx = ({"menguat": [{"nama": r.name, "relatif_5h_pct": round(r.rel5, 2)} for r in sorted(rot_rows, key=lambda x: x.score, reverse=True)[:3]]}
+               if rot_rows else None)
+    ctx = {"intel": intel_map, "katalis": cat_map, "whale": whale_map, "fund": fund_map, "tokenomics": tok_map,
+           "tesis": tesis_map, **({"rotasi": rot_ctx} if rot_ctx else {})}
+
+    curated = None
+    ai_err = None
+    try:
+        snap = macro.snapshot()
+        mv = roles.macro_view(snap)
+        curated = roles.curate_screener(mkt, strat, mv.stance, cands, context=ctx, max_picks_out=3)
+    except budget.BudgetExhausted:
+        ai_err = check.QUOTA_TEXT
+    except LLMUnavailable as e:
+        ai_err = f"Kurasi AI tidak tersedia ({type(e).__name__})"
+
+    by_sym = {c.asset.symbol: c for c in cands}
+    lines = [head]
+    if curated is not None and curated.picks:
+        lines.append("")
+        lines.append("<b>🧠 Kurasi Kepala Tim (CIO) &amp; Tesis</b>")
+        if curated.notes:
+            lines.append(f"<i>{esc(curated.notes)}</i>")
+        for idx_i, p in enumerate(curated.picks, 1):
+            c = by_sym[p.symbol]
+            ccy = c.asset.quote_ccy or config.QUOTE_CCY[mkt]
+            m = c.metrics
+            stat = (f"RSI {_trim(fmt_num(m['rsi14'], 1))} · ADX {_trim(fmt_num(m.get('adx14', 0), 0))} · "
+                    f"CLV {fmt_num(m.get('clv', 0), 2)} · Est. R:R {fmt_rr(c.levels.rr)}")
+            lines.append("")
+            lines.append(f"{idx_i}. <b>{esc(p.symbol)}</b> ({esc(c.asset.tier)}) · Keyakinan <b>{p.conviction}/10</b> · "
+                         f"{fmt_price(float(m['close']), ccy)}")
+            lines.append(f"• {stat}")
+            lines.append(f"• <b>Tesis:</b> {esc(p.tesis)}")
+            if p.katalis:
+                lines.append(f"• Katalis: {esc('; '.join(p.katalis[:2]))}")
+            if p.risiko:
+                lines.append(f"• Risiko: {esc('; '.join(p.risiko[:2]))}")
+            _LAST_SCREEN_BUTTONS.append((mkt, p.symbol))
+    elif curated is not None:
+        lines.append("")
+        lines.append("<b>🧠 Kurasi Kepala Tim (CIO):</b> Belum ada yang cukup meyakinkan untuk dipilih saat ini.")
+        if curated.notes:
+            lines.append(f"<i>{esc(curated.notes)}</i>")
+
+    lines += ["", f"<b>📊 Kandidat Lolos Screener Kode</b> ({len(cands)} teratas)"]
+    for idx_i, c in enumerate(cands[:6], 1):
+        ccy = c.asset.quote_ccy or config.QUOTE_CCY[mkt]
+        m = c.metrics
+        rs_txt = f" · RS {fmt_signed_pct(m['rs_20d_pct'], 1)}" if m.get("rs_20d_pct") is not None else ""
+        lines.append(
+            f"{idx_i}. <b>{esc(c.asset.symbol)}</b> ({esc(c.strategy)}) · {fmt_price(float(m['close']), ccy)} · "
+            f"RSI {_trim(fmt_num(m['rsi14'], 1))} · RVOL {_trim(fmt_num(m['vol_ratio'], 1))}x · "
+            f"CMF {fmt_num(m['cmf20'], 2)}{rs_txt} · R:R {fmt_rr(c.levels.rr)}"
+        )
+        if (mkt, c.asset.symbol) not in _LAST_SCREEN_BUTTONS and len(_LAST_SCREEN_BUTTONS) < 4:
+            _LAST_SCREEN_BUTTONS.append((mkt, c.asset.symbol))
+
+    if ai_err:
+        lines += ["", f"⚠️ {esc(ai_err)} (hasil screener kode tetap ditampilkan)."]
+    lines += ["", "<i>Klik tombol di bawah atau ketik /cek KODE untuk analisis pro 3 tahap + zona masuk, TP, SL, dan porsi modal.</i>"]
+    return "\n".join(lines)
+
+
 BUILDERS = {
     "whale": _whale, "berita": _news, "whitepaper": _whitepaper, "bandingkan": _compare,
     "portofolio": _portfolio, "tanya": _tanya, "alert_explain": _alert_explain, "rapor": _rapor,
+    "screen": _screen,
 }
 
 
@@ -624,5 +779,11 @@ def run_task(mode: str, symbol: str, market: str | None = None, *, dry_run: bool
     with budget.job("cek"):
         text = build_task(mode, symbol, market)
     if not dry_run:
-        telegram.send(text)
+        markup = None
+        if mode == "screen" and _LAST_SCREEN_BUTTONS:
+            rows = [[{"text": f"🔍 Cek {s}", "callback_data": f"act:cek:{m}:{s}"},
+                     {"text": f"📰 Berita {s}", "callback_data": f"act:berita:{m}:{s}"}]
+                    for m, s in _LAST_SCREEN_BUTTONS[:4]]
+            markup = {"inline_keyboard": rows}
+        telegram.send(text, **({"reply_markup": markup} if markup else {}))
     return text

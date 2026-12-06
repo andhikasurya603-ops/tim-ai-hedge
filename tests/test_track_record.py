@@ -127,3 +127,23 @@ def test_auditor_waits_for_minimum_evidence(monkeypatch):
     monkeypatch.setattr(auditor, "ask_json", lambda *a: pytest.fail("AI tidak boleh dipanggil"))
     res = auditor.audit_week(NOW)
     assert res.proposals == [] and "baru 12 rekomendasi selesai sejak awal (minimal 30)" in res.findings[0]
+
+
+def test_build_breaks_down_by_style_and_outcomes():
+    r1 = _rec(1, win=True)
+    r1["style"] = "swing"
+    r1["status"] = "tp2"
+    r2 = _rec(2, win=False)
+    r2["style"] = "harian"
+    r2["status"] = "kedaluwarsa"
+    ev = {
+        "r1": _ev(True),
+        "r2": [("aktif", 100.0), ("kedaluwarsa", 98.0)],
+    }
+    t = tr.build([r1, r2], ev)
+    assert t.by_style["swing"].n == 1 and t.by_style["swing"].win_rate == 1.0
+    assert t.by_style["harian"].n == 1 and t.by_style["harian"].win_rate == 0.0
+    assert t.outcomes == {"tp2": 1, "kedaluwarsa": 1}
+    text = "\n".join(tr.format_record(t))
+    assert "Per gaya" in text and "Swing" in text and "Harian" in text
+    assert "TP2 1" in text and "Kedaluwarsa 1" in text

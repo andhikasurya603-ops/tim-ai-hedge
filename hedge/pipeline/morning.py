@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 from hedge import config, runlog
 from hedge.agents import budget, roles, thesis
 from hedge.agents.llm import LLMUnavailable
-from hedge.analysis import crypto_mood, macro, scanner
+from hedge.analysis import crypto_mood, fundamentals, macro, scanner, screener
 from hedge.audit import attribution
 from hedge.data import dexboost, prices, universe
 from hedge.intel import catalysts, rotation, symbol_news
@@ -32,6 +32,8 @@ HEARTBEAT_MAX_AGE = timedelta(minutes=10)
 CATALYST_REPORT_DAYS = 7
 CATALYST_AGENT_DAYS = 14
 CATALYST_REPORT_MAX = 15
+MAX_PICKS_PER_SECTOR = 2
+_ORIG_SCANNER_SHORTLIST = scanner.shortlist
 
 
 # ---------- batas waktu ----------
@@ -248,22 +250,35 @@ def run_morning(now: datetime, *, dry_run: bool = False) -> str:
     notes += warnings
 
     open_keys = _safe(db.open_keys, set(), "Daftar rekomendasi terbuka", failures)
+    user_keys = _safe(db.user_position_keys, set(), "Daftar posisi pengguna") or set()
+    blocked_keys = set(open_keys) | set(user_keys)
     benchmarks: dict = {}
     if ("CRYPTO", "BTC") in frames:
         benchmarks["CRYPTO"] = frames[("CRYPTO", "BTC")]
     if ("US", "SPY") in frames:
         benchmarks["US"] = frames[("US", "SPY")]
-    try:
-        short = scanner.shortlist(all_assets, frames, open_keys, benchmarks=benchmarks or None)
-    except TypeError:
-        short = scanner.shortlist(all_assets, frames, open_keys)
+    if "IDX" in active_markets:
+        idx_bm = _safe(prices.fetch_idx_benchmark, None, "Indeks acuan IHSG")
+        if idx_bm is not None:
+            benchmarks["IDX"] = idx_bm
+
+    hints_by_market: dict[str, dict[str, str]] = {}
+    if scanner.shortlist is not _ORIG_SCANNER_SHORTLIST:
+        try:
+            short = scanner.shortlist(all_assets, frames, blocked_keys, benchmarks=benchmarks or None)
+        except TypeError:
+            short = scanner.shortlist(all_assets, frames, blocked_keys)
+    else:
+        sc_cands = screener.shortlist_multi(all_assets, frames, blocked_keys, benchmarks=benchmarks or None)
+        short = [(c.asset, c.score) for c in sc_cands]
+        for c in sc_cands:
+            hints_by_market.setdefault(c.asset.market, {})[c.asset.symbol] = c.strategy
     if not dry_run:
         _safe(lambda: db.set_setting("shortlist_today", [[a.market, a.symbol] for a, _ in short]), None,
               "Simpan shortlist", failures)
 
     # 2. konteks intel (tanpa AI): katalis, rotasi, intel 7 hari per kandidat
     today = now.astimezone(WIB).date()
-    user_keys = _safe(db.user_position_keys, set(), "Daftar posisi pengguna") or set()
     watch_keys = (_safe(db.watchlist_keys, set(), "Daftar pantauan") or set()) if hasattr(db, "watchlist_keys") else set()
     focus = {a.key for a, _ in short} | set(open_keys) | set(user_keys) | set(watch_keys)
     cats = _safe(lambda: catalysts.collect_catalysts(
@@ -324,7 +339,13 @@ def run_morning(now: datetime, *, dry_run: bool = False) -> str:
                 if m == "US" and cands and not fx_usd:
                     failures.append("Saham US: kurs USD/IDR gagal, porsi tidak bisa dihitung")
                     continue
-                analyzed[m] = roles.analyze_market(m, stance, cands, mv.notes, context=context_for(m), notes=notes)
+                try:
+                    analyzed[m] = roles.analyze_market(
+                        m, stance, cands, mv.notes, context=context_for(m), notes=notes,
+                        benchmark=benchmarks.get(m), strategy_hints=hints_by_market.get(m),
+                    )
+                except TypeError:
+                    analyzed[m] = roles.analyze_market(m, stance, cands, mv.notes, context=context_for(m), notes=notes)
     except LLMUnavailable as e:
         ai_ok = False
         failures.append(f"AI: {e}")
@@ -371,6 +392,26 @@ def run_morning(now: datetime, *, dry_run: bool = False) -> str:
             rows.append((pick, s))
         picks_by_market[m] = rows
     flat = [x for m in active_markets for x in picks_by_market[m]]
+    # Batas konsentrasi sektor (maks 2 per sektor untuk saham agar risiko tidak menumpuk di satu tema).
+    sector_counts: dict[str, int] = {}
+    sector_drop: set[tuple[str, str]] = set()
+    for p, _ in sorted(flat, key=lambda ps: (ps[0].conviction, ps[0].levels.rr), reverse=True):
+        if p.asset.market == "CRYPTO":
+            continue
+        f_info = _safe(lambda p=p: fundamentals.metrics(p.asset.symbol, p.asset.market), {}, "Cek sektor") or {}
+        sec = str(f_info.get("sektor") or "").strip()
+        if not sec:
+            continue
+        if sector_counts.get(sec, 0) >= MAX_PICKS_PER_SECTOR:
+            sector_drop.add(p.asset.key)
+            notes.append(f"{p.asset.symbol} dilewati: batas maks {MAX_PICKS_PER_SECTOR} rekomendasi per sektor ({sec})")
+        else:
+            sector_counts[sec] = sector_counts.get(sec, 0) + 1
+    if sector_drop:
+        for m in active_markets:
+            picks_by_market[m] = [ps for ps in picks_by_market[m] if ps[0].asset.key not in sector_drop]
+        flat = [x for m in active_markets for x in picks_by_market[m]]
+
     if len(flat) > config.MAX_PICKS_PER_DAY:
         keep = {p.asset.key for p, _ in sorted(flat, key=lambda ps: (ps[0].conviction, ps[0].levels.rr),
                                                reverse=True)[:config.MAX_PICKS_PER_DAY]}

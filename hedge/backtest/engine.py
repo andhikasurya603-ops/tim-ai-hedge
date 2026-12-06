@@ -18,7 +18,7 @@ from typing import Callable
 import pandas as pd
 
 from hedge.analysis.indicators import ema
-from hedge.analysis.scanner import MAX_PER_MARKET, score
+from hedge.analysis.scanner import MAX_PER_MARKET, market_regime, score
 from hedge.config import FULL_CONVICTION, MAX_PICKS_PER_MARKET, MAX_TOTAL_RISK_PCT, ROUNDTRIP_FEE_PCT, SIM_START_CAPITAL, Market
 from hedge.models import Asset
 from hedge.risk.levels import compute_levels
@@ -109,16 +109,27 @@ def _trend_strong(sub: pd.DataFrame) -> bool:
 
 
 def day_picks(by_market: dict[str, list[tuple[Asset, pd.DataFrame]]], day: pd.Timestamp, rules: Rules,
-              open_keys: set[tuple[str, str]]) -> list[dict]:
+              open_keys: set[tuple[str, str]],
+              benchmarks: dict[str, pd.DataFrame] | None = None) -> list[dict]:
     """Pilihan hari `day` dari data ≤ `day` saja: skor pemindai teratas yang punya level, maks 3 per pasar."""
     out: list[dict] = []
+    benches = benchmarks or {}
     for market, items in by_market.items():
+        bm = benches.get(market)
+        bm_sub = bm.loc[:day].dropna() if bm is not None else None
+        if bm_sub is not None and market_regime(bm_sub) == "bear":
+            # Tetap saring agar di rezim bear hanya ambil aset yang bertahan di atas EMA20.
+            bear_mode = True
+        else:
+            bear_mode = False
         scored = []
         for asset, df in items:
             if (market, asset.symbol) in open_keys or day not in df.index or pd.isna(df.at[day, "close"]):
                 continue
             sub = df.loc[:day].dropna()
-            s = score(sub, market, rules)
+            if bear_mode and len(sub) >= 20 and float(sub["close"].iloc[-1]) <= float(ema(sub["close"], 20).iloc[-1]):
+                continue
+            s = score(sub, market, rules, benchmark=bm_sub)
             if s is not None:
                 scored.append((s, asset, sub))
         scored.sort(key=lambda x: (-x[0], x[1].symbol))
@@ -199,7 +210,8 @@ def run_backtest(rules: Rules, markets: list[Market], months: int = 18, universe
                  *, assets: dict[str, list[Asset]] | None = None, fetch: Fetch | None = None,
                  cache_dir: Path | str | None = None, frames_memo: dict | None = None,
                  start_capital: float = SIM_START_CAPITAL,
-                 exclude_styles: frozenset[str] = frozenset()) -> BacktestResult:
+                 exclude_styles: frozenset[str] = frozenset(),
+                 benchmarks: dict[str, pd.DataFrame] | None = None) -> BacktestResult:
     """Simulasi harian `months` bulan terakhir. `assets`/`fetch` bisa diganti (tes); default dari DB dan adapter harga."""
     if fetch is None:
         from hedge.data.prices import fetch_daily as fetch
@@ -247,6 +259,11 @@ def run_backtest(rules: Rules, markets: list[Market], months: int = 18, universe
     curve: list[tuple[str, float]] = []
     open_: list[_Open] = []
     frames = {(m, a.symbol): df for m, items in by_market.items() for a, df in items}
+    benches = dict(benchmarks or {})
+    if "CRYPTO" not in benches and ("CRYPTO", "BTC") in frames:
+        benches["CRYPTO"] = frames[("CRYPTO", "BTC")]
+    if "US" not in benches and ("US", "SPY") in frames:
+        benches["US"] = frames[("US", "SPY")]
     trades: list[Trade] = []
     for day in days:
         # 1. majukan rekomendasi terbuka dengan candle hari ini
@@ -293,7 +310,7 @@ def run_backtest(rules: Rules, markets: list[Market], months: int = 18, universe
         open_risk = sum(max(0.0, ((o.rec.entry_price or ((o.rec.entry_low + o.rec.entry_high) / 2)) - o.rec.stop_current)
                             * o.units * o.fx) for o in open_)
         max_risk_room = MAX_TOTAL_RISK_PCT * equity - open_risk
-        for p in day_picks(by_market, day, rules, keys):
+        for p in day_picks(by_market, day, rules, keys, benchmarks=benches or None):
             if p["style"] in exclude_styles:
                 continue  # mis. harian: butuh candle per jam, di candle harian TP tidak mungkin tercapai
             res.decisions.append(p)

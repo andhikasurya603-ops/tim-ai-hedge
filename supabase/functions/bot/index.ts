@@ -25,8 +25,8 @@ export interface BotDb {
 export interface BotDeps {
   db: BotDb;
   chatId: string;
-  send(chatId: string, text: string): Promise<void>;
-  /** mode: "cek" (bawaan) atau perintah ringan (whale, berita, whitepaper, bandingkan). */
+  send(chatId: string, text: string, replyMarkup?: unknown): Promise<void>;
+  /** mode: "cek" (bawaan) atau perintah ringan (whale, berita, whitepaper, bandingkan, screen). */
   dispatchCek(symbol: string, market: string | null, mode?: string): Promise<void>;
   usdIdr(): Promise<number>;
   now?(): Date;
@@ -37,6 +37,7 @@ export interface BotDeps {
 const PROPOSAL_DATA = /^rp:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):(ok|no)$/;
 const REC_DATA = /^rec:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 const ACTION_DATA = /^act:(cek|berita|whale):(IDX|US|CRYPTO):([A-Z0-9._-]+)$/;
+const SCREEN_DATA = /^scr:(IDX|US|CRYPTO):(harian|pullback|breakout|swing|investasi)$/;
 export const ALREADY_DONE = "Usulan ini sudah diproses atau kedaluwarsa.";
 export const RULES_CHANGED =
   "Aturan sudah berubah sejak usulan ini dibuat, jadi usulan ini dibatalkan. Tunggu usulan baru dari Auditor.";
@@ -51,6 +52,14 @@ async function handleCallback(cq: Row, deps: BotDeps): Promise<void> {
       return;
     }
     const raw = String(cq.data ?? "");
+    const scr = SCREEN_DATA.exec(raw);
+    if (scr) {
+      const [, market, strat] = scr;
+      await deps.dispatchCek(strat, market, "screen");
+      answer = `🔎 Screener ${MARKET_LABEL[market] ?? market} (${strat}) sedang dijalankan (±1–3 menit).`;
+      await deps.send(deps.chatId, answer);
+      return;
+    }
     const act = ACTION_DATA.exec(raw);
     if (act) {
       const [, mode, market, symbol] = act;
@@ -181,6 +190,7 @@ async function resolveMarket(deps: BotDeps, symbol: string, market: string | nul
 const TASK_LABEL: Record<string, string> = {
   whale: "🐋 Data whale", berita: "📰 Berita", whitepaper: "📄 Tokenomics & whitepaper", bandingkan: "⚖️ Perbandingan",
   portofolio: "📊 Tinjauan portofolio", tanya: "💬 Jawaban tim AI", rapor: "📈 Rekam jejak sistem",
+  screen: "🔎 Screener",
 };
 const BULAN = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
 
@@ -244,6 +254,7 @@ async function menuText(db: BotDb, now: Date): Promise<string> {
     "• <code>/berita BBCA</code> — berita, keterbukaan, katalis + bacaan AI",
     "• <code>/whitepaper SOL</code> — tokenomics & whitepaper crypto (cache 30 hari) + AI",
     "• <code>/bandingkan BBCA BBRI</code> — bandingkan dua aset berdampingan",
+    "• <code>/screen [idx|us|crypto] [pullback|breakout|harian|investasi]</code> — screener strategi + kurasi CIO",
     "• <code>/portofolio</code> — tinjauan risiko, konsentrasi & korelasi posisi nyata",
     "• <code>/tanya ...</code> — tanya bebas ke tim AI berbasis data tersimpan",
     "",
@@ -296,6 +307,21 @@ export async function handleUpdate(update: Row, deps: BotDeps): Promise<void> {
       return;
     }
 
+    case "screen_menu":
+      await deps.send(
+        deps.chatId,
+        "<b>🔎 Pilih Pasar & Strategi Screener</b>\n<i>Kode menyaring teknikal/fundamental + pra-cek R:R, lalu Kepala Tim mengkurasi kandidat terbaik:</i>",
+        {
+          inline_keyboard: [
+            [{ text: "🇮🇩 IDX Pullback", callback_data: "scr:IDX:pullback" }, { text: "🇮🇩 IDX Breakout", callback_data: "scr:IDX:breakout" }],
+            [{ text: "🇮🇩 IDX Harian", callback_data: "scr:IDX:harian" }, { text: "🇮🇩 IDX Investasi", callback_data: "scr:IDX:investasi" }],
+            [{ text: "🇺🇸 US Swing", callback_data: "scr:US:swing" }, { text: "🇺🇸 US Investasi", callback_data: "scr:US:investasi" }],
+            [{ text: "🪙 Crypto Swing", callback_data: "scr:CRYPTO:swing" }, { text: "🪙 Crypto Harian", callback_data: "scr:CRYPTO:harian" }],
+          ],
+        },
+      );
+      return;
+
     case "cek": {
       const res = await resolveMarket(deps, parsed.symbol, parsed.market, []);
       if ("ask" in res) {
@@ -309,7 +335,8 @@ export async function handleUpdate(update: Row, deps: BotDeps): Promise<void> {
 
     case "tugas": {
       let market = parsed.market;
-      if (parsed.mode !== "bandingkan" && parsed.mode !== "portofolio" && parsed.mode !== "tanya" && parsed.mode !== "rapor") {
+      if (parsed.mode !== "bandingkan" && parsed.mode !== "portofolio" && parsed.mode !== "tanya"
+          && parsed.mode !== "rapor" && parsed.mode !== "screen") {
         const res = await resolveMarket(deps, parsed.symbol, parsed.market, []);
         if ("ask" in res) {
           await reply(res.ask!);
@@ -324,6 +351,8 @@ export async function handleUpdate(update: Row, deps: BotDeps): Promise<void> {
         ? "posisimu"
         : parsed.mode === "rapor"
         ? "sejak awal"
+        : parsed.mode === "screen"
+        ? `${MARKET_LABEL[market ?? "IDX"] ?? market} · ${parsed.symbol}`
         : parsed.mode === "tanya"
         ? `“${parsed.symbol.slice(0, 60)}”`
         : parsed.symbol;
@@ -620,7 +649,7 @@ if (import.meta.main) {
     const deps: BotDeps = {
       db: await createBotDb(),
       chatId: Deno.env.get("TELEGRAM_CHAT_ID") ?? "",
-      send: (chat, text) => sendTelegram(text, chat),
+      send: (chat, text, replyMarkup) => sendTelegram(text, chat, replyMarkup ? { reply_markup: replyMarkup } : {}),
       dispatchCek,
       usdIdr: () => usdIdr(),
       answerCallback: async (callbackId, text) => {

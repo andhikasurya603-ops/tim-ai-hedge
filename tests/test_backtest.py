@@ -102,3 +102,18 @@ def test_harian_can_be_excluded_from_backtest():
     assert all(d["style"] != "harian" for d in res.decisions)
     assert res.excluded_styles == ["harian"]
     assert "Gaya harian tidak ikut backtest" in format_backtest(res)
+
+
+def test_backtest_respects_benchmark_without_lookahead():
+    spy = walk(99, drift=0.001)
+    res = run(benchmarks={"US": spy})
+    assert res.n_trades >= 0
+    # Cek day_picks langsung menerima benchmarks tanpa lookahead
+    rules = load_rules()
+    by_market = {"US": [(a, FRAMES[a.symbol]) for a in ASSETS]}
+    t = FRAMES["S0"].index[-20]
+    cut_spy = spy.copy()
+    cut_spy.loc[cut_spy.index > t] = np.nan
+    assert day_picks(by_market, t, rules, set(), benchmarks={"US": spy}) == day_picks(
+        by_market, t, rules, set(), benchmarks={"US": cut_spy}
+    )

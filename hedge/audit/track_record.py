@@ -15,7 +15,7 @@ import pandas as pd
 
 from hedge import config
 from hedge.audit.attribution import rec_r
-from hedge.report.format import MARKET_NAME, esc, fmt_day, fmt_num, fmt_pct, fmt_signed_pct
+from hedge.report.format import MARKET_NAME, STYLE_NAME, esc, fmt_day, fmt_num, fmt_pct, fmt_signed_pct
 from hedge.store import db
 
 log = logging.getLogger(__name__)
@@ -39,6 +39,8 @@ class Stat:
 class TrackRecord:
     core: Stat | None = None  # semua kecuali micin
     by_market: dict[str, Stat] = field(default_factory=dict)
+    by_style: dict[str, Stat] = field(default_factory=dict)
+    outcomes: dict[str, int] = field(default_factory=dict)
     micin: Stat | None = None
     conviction: dict[str, Stat] = field(default_factory=dict)
     first_day: date | None = None
@@ -77,9 +79,18 @@ def build(recs: list[dict], events: dict[str, list[tuple[str, float]]]) -> Track
     tr = TrackRecord(core=stat([r for _, r in core]),
                      micin=stat([r for rec, r in rows if rec.get("tier") == "MICIN"]))
     by_m: dict[str, list[float]] = defaultdict(list)
+    by_s: dict[str, list[float]] = defaultdict(list)
+    outcomes: dict[str, int] = defaultdict(int)
     for rec, r in core:
         by_m[rec["market"]].append(r)
+        if rec.get("style"):
+            by_s[str(rec["style"])].append(r)
+        if rec.get("status"):
+            st = str(rec["status"])
+            outcomes[st] += 1
     tr.by_market = {m: s for m in ("IDX", "US", "CRYPTO") if (s := stat(by_m.get(m, [])))}
+    tr.by_style = {st: s for st in ("harian", "swing", "investasi") if (s := stat(by_s.get(st, [])))}
+    tr.outcomes = dict(outcomes)
     for label, lo, hi in CONVICTION_BUCKETS:
         s = stat([r for rec, r in core if rec.get("conviction") is not None and lo <= int(rec["conviction"]) <= hi])
         if s:
@@ -161,6 +172,15 @@ def format_record(tr: TrackRecord) -> list[str]:
         lines.append(f"Profit factor {_pf(s.profit_factor)} · drawdown terdalam {_r(-s.max_dd_r)}")
         for m, ms in tr.by_market.items():
             lines.append(_line(MARKET_NAME.get(m, m), ms))
+        if tr.by_style:
+            lines.append("<b>Per gaya</b>")
+            for st, ss in tr.by_style.items():
+                lines.append(_line(STYLE_NAME.get(st, st), ss))
+        if tr.outcomes:
+            lbls = (("tp2", "TP2"), ("trailing", "Trailing"), ("sl", "SL"), ("kedaluwarsa", "Kedaluwarsa"))
+            parts = [f"{name} {tr.outcomes[k]}" for k, name in lbls if tr.outcomes.get(k)]
+            if parts:
+                lines.append("• Hasil keluar: " + " · ".join(parts))
         if s.n < MIN_EVIDENCE:
             lines.append(f"⚠️ Sampel baru {s.n} dari minimal {MIN_EVIDENCE}: hasil belum bisa disimpulkan. "
                          "Tetap pakai porsi kecil.")

@@ -131,8 +131,38 @@ class CheckVerdictOut(BaseModel):
     tesis_hidup: ThesisDraft | None = None
 
 
+class ScreenedPickRaw(BaseModel):
+    """Pilihan kurasi screener oleh Kepala Tim (CIO), tanpa field harga."""
+    symbol: str
+    conviction: int = Field(ge=1, le=10)
+    tesis: str
+    katalis: list[str] = Field(default_factory=list)
+    risiko: list[str] = Field(default_factory=list)
+    reasons: list[Reason] = Field(default_factory=list)
+
+
+class ScreenedPick(ScreenedPickRaw):
+    @model_validator(mode="after")
+    def _not_rumor_only(self) -> "ScreenedPick":
+        if not any(r.kind != "rumor" for r in self.reasons):
+            raise ValueError("pilihan screener wajib punya minimal satu alasan selain rumor")
+        return self
+
+
+class ScreenerCioOut(BaseModel):
+    pilihan: list[ScreenedPickRaw] = Field(default_factory=list)
+    catatan: str = ""
+
+
+@dataclass
+class ScreenedResult:
+    picks: list[ScreenedPick]
+    notes: str = ""
+
+
 ALL_SCHEMAS = (MacroView, TechView, TechViews, FundView, FundViews, Argument, Arguments, Debate, Reason,
-               CioPickRaw, CioPick, CioPicks, CheckAnalystOut, BearOut, ThesisDraft, CheckVerdictOut)
+               CioPickRaw, CioPick, CioPicks, CheckAnalystOut, BearOut, ThesisDraft, CheckVerdictOut,
+               ScreenedPickRaw, ScreenedPick, ScreenerCioOut)
 
 
 @lru_cache(maxsize=None)
@@ -243,6 +273,102 @@ def check_verdict(market: Market, stance: str, payload: dict, *, use_pro: bool =
 
 # ---------- ringkasan indikator untuk AI ----------
 
+def curate_screener(
+    market: str,
+    strategy: str,
+    stance: str,
+    candidates: list,
+    *,
+    context: dict | None = None,
+    max_picks_out: int = 3,
+) -> ScreenedResult:
+    """Kurasi Kepala Tim (CIO) atas hasil screener kode + tesis kontekstual (harian tanpa fundamental)."""
+    if not candidates:
+        return ScreenedResult(picks=[], notes="")
+    ctx = context or {}
+    intel = ctx.get("intel") or {}
+    cats = ctx.get("katalis") or {}
+    whale = ctx.get("whale") or {}
+    fund_map = ctx.get("fund") or {}
+    tok_map = ctx.get("tokenomics") or {}
+    theses_map = ctx.get("tesis") or {}
+
+    items = []
+    for c in candidates:
+        a = c.asset
+        sym = a.symbol
+        m = c.metrics
+        summary = {
+            "close_di_atas_ema20": m.get("close", 0) > m.get("e20", 0),
+            "ema20_di_atas_ema50": m.get("e20", 0) > m.get("e50", 0),
+            "breakout_high_20h": bool(m.get("breakout_20h")),
+            "overextended": bool(m.get("overextended")),
+            "rasio_volume": m.get("vol_ratio", 1.0),
+        }
+        f_data = c.fund if c.fund is not None else fund_map.get(sym)
+        b = basis.classify(a.market, c.style, summary, whale=whale.get(sym), fund_metrics=f_data)
+        if not b:
+            b = ["teknikal"]
+        row = {
+            "symbol": sym,
+            "nama": a.name,
+            "lapis": a.tier,
+            "strategi_screener": c.strategy,
+            "gaya": c.style,
+            "skor_screener": c.score,
+            "rasio_untung_rugi": round(c.levels.rr, 2),
+            "dasar_setup": b,
+            "teknikal": {k: m.get(k) for k in ("rsi14", "adx14", "clv", "cmf20", "vol_ratio",
+                                                "atr_contraction", "dist_ema20_atr", "dist_vwap_atr",
+                                                "higher_low", "liquidity_sweep", "weekly",
+                                                "rs_20d_pct", "rs_new_high") if m.get(k) is not None},
+        }
+        if intel.get(sym) and (c.style != "harian" or "fundamental" in b):
+            row["intel_7_hari"] = intel[sym] if "fundamental" in b else intel[sym][:3]
+        if cats.get(sym):
+            row["katalis_14_hari"] = cats[sym]
+        if whale.get(sym):
+            if "arus" in b:
+                row["whale"] = whale[sym]
+            elif basis.flow_direction(a.market, whale[sym]) < 0:
+                row["peringatan_arus"] = "arus dana/whale sedang keluar (distribusi)"
+        # Day trade (harian): jangan kirim fundamental/tokenomics ke Kepala Tim.
+        if basis.needs_fundamental(a.market, c.style, b) and f_data:
+            row["fundamental"] = f_data
+        if basis.needs_tokenomics(a.market, c.style) and tok_map.get(sym):
+            row["tokenomics"] = tok_map[sym]
+        if theses_map.get(sym) and c.style != "harian":
+            row["tesis_sebelumnya"] = theses_map[sym]
+        items.append(row)
+
+    payload = {
+        "pasar": market,
+        "strategi": strategy,
+        "sikap_makro": stance,
+        "maks_pilihan": max_picks_out,
+        "kandidat": items,
+    }
+    if ctx.get("rotasi"):
+        payload["rotasi"] = ctx["rotasi"]
+    res = ask_json(load_prompt("screener_cio"), _dump(payload), ScreenerCioOut)
+    known = {c.asset.symbol for c in candidates}
+    seen: set[str] = set()
+    picks: list[ScreenedPick] = []
+    for raw in res.pilihan:
+        if raw.symbol not in known or raw.symbol in seen:
+            continue
+        try:
+            p = ScreenedPick.model_validate(raw.model_dump())
+        except ValidationError:
+            log.info("Pilihan screener dibuang: alasannya hanya rumor")
+            continue
+        seen.add(p.symbol)
+        picks.append(p)
+        if len(picks) >= max_picks_out:
+            break
+    return ScreenedResult(picks=picks, notes=res.catatan.strip())
+
+
 def _weekly_trend(df: pd.DataFrame) -> str | None:
     """Tren mingguan dari resample candle harian (EMA20 vs EMA50 mingguan; atau EMA10 vs EMA20 bila riwayat 15–49 minggu)."""
     close = df["close"].dropna()
@@ -328,7 +454,9 @@ class Analyzed:
 
 def analyze_market(market: Market, stance: str, candidates: list[tuple[Asset, pd.DataFrame]],
                    macro_notes: str = "", *, context: dict | None = None,
-                   notes: list[str] | None = None) -> list[Analyzed]:
+                   notes: list[str] | None = None,
+                   benchmark: pd.DataFrame | None = None,
+                   strategy_hints: dict[str, str] | None = None) -> list[Analyzed]:
     """technical → compute_levels → fundamental/tokenomics → debat → CIO.
 
     `context`: {"intel": {sym: [...]}, "katalis": {sym: [...]}, "whale": {sym: {...}}, "rotasi": {...}}
@@ -367,7 +495,10 @@ def analyze_market(market: Market, stance: str, candidates: list[tuple[Asset, pd
         return d
 
     by_sym = {a.symbol: (a, df) for a, df in candidates}
-    summaries = {a.symbol: indicator_summary(a, df) for a, df in candidates}
+    hints = strategy_hints or {}
+    summaries = {a.symbol: {**indicator_summary(a, df, benchmark=benchmark),
+                            **({"strategi_screener": hints[a.symbol]} if a.symbol in hints else {})}
+                 for a, df in candidates}
     tech = {v.symbol: v for v in technical_views(
         market, [{**summaries[a.symbol], **extra(a.symbol)} for a, df in candidates], context=market_ctx)}
 

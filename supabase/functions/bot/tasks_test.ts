@@ -118,3 +118,22 @@ Deno.test("/menu menampilkan seluruh perintah beserta perkiraan biayanya dan ter
     assert(t.includes(k), `kurang ${k}: ${t}`);
   }
 });
+
+Deno.test("/screen parse, menu tombol, dan dispatch workflow", async () => {
+  assertEquals(parseCommand("/screen"), { cmd: "screen_menu" });
+  assertEquals(parseCommand("/screener"), { cmd: "screen_menu" });
+  assertEquals(parseCommand("/screen idx pullback"), { cmd: "tugas", mode: "screen", symbol: "pullback", market: "IDX" });
+  assertEquals(parseCommand("/screen pullback idx"), { cmd: "tugas", mode: "screen", symbol: "pullback", market: "IDX" });
+  assertEquals(parseCommand("/screen crypto harian"), { cmd: "tugas", mode: "screen", symbol: "harian", market: "CRYPTO" });
+  assertEquals(parseCommand("/screen us"), { cmd: "tugas", mode: "screen", symbol: "swing", market: "US" });
+  assertEquals(parseCommand("/screen investasi"), { cmd: "tugas", mode: "screen", symbol: "investasi", market: "IDX" });
+
+  const x = mk();
+  await handleUpdate(msg("/screen idx pullback"), x.deps);
+  assertEquals(x.dispatched, [["pullback", "IDX", "screen"]]);
+
+  await handleUpdate({
+    callback_query: { id: "cb1", from: { id: 42 }, message: { chat: { id: 42 }, message_id: 10 }, data: "scr:CRYPTO:harian" },
+  }, x.deps);
+  assertEquals(x.dispatched[1], ["harian", "CRYPTO", "screen"]);
+});

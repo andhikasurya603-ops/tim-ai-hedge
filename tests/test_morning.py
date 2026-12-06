@@ -315,3 +315,49 @@ def test_morning_compact_with_deadline_button_and_daily_cap_3(fake, monkeypatch)
     assert "🐂 Bull:" not in text and "🐻 Bear:" not in text  # ringkas di pagi hari
     btns = [b["text"] for row in markups[0]["inline_keyboard"] for b in row]
     assert len(btns) == 3 and all("📄 Lengkap" in b for b in btns)
+
+
+def test_morning_locks_held_user_positions_from_shortlist(fake, monkeypatch):
+    monkeypatch.setattr(db, "user_position_keys", lambda: {("IDX", "BBCA")})
+    seen_blocked = []
+
+    def sl(assets, frames, open_keys, **kw):
+        seen_blocked.append(set(open_keys))
+        return [(a, 0.9) for a in assets if a.key in frames and a.key not in open_keys]
+
+    monkeypatch.setattr(scanner, "shortlist", sl)
+    morning.run_morning(NOW)
+    assert ("IDX", "BBCA") in seen_blocked[0]
+    assert "BBCA" not in [p.asset.symbol for p, *_ in fake.inserted]
+
+
+def test_morning_passes_idx_benchmark_and_caps_sector_at_2(fake, monkeypatch):
+    from hedge.analysis import fundamentals
+
+    idx = [Asset(symbol=s, market="IDX", tier="L1", venues=["sekuritas"]) for s in ("BBCA", "BBRI", "BMRI")]
+    monkeypatch.setattr(universe, "idx_universe", lambda cache_loader=None, warnings=None: idx)
+    monkeypatch.setattr(universe, "us_universe", lambda available=None, warnings=None: [])
+    monkeypatch.setattr(universe, "crypto_universe", lambda cl=None, warnings=None: [])
+    monkeypatch.setattr(prices, "fetch_many", lambda assets, days=400: (
+        {a.key: make_df([100.0] * 80) for a in assets}, []))
+    monkeypatch.setattr(prices, "fetch_idx_benchmark", lambda days=400: make_df([7000.0 + i for i in range(80)]))
+    seen_bench = {}
+
+    def analyze(market, stance, cands, macro_notes="", **kw):
+        seen_bench[market] = kw.get("benchmark")
+        out = []
+        for idx_i, (a, _) in enumerate(cands):
+            lv = Levels(entry_low=95, entry_high=100, sl=90, tp1=107.5, tp2=125, rr=3.0, atr=5)
+            out.append(Analyzed(asset=a, style="swing", levels=lv, conviction=9 - idx_i,
+                                thesis="t", bull="b", bear="r",
+                                tech=TechView(symbol=a.symbol, style="swing", quality=8, notes=""), fund=None))
+        return out
+
+    monkeypatch.setattr(roles, "analyze_market", analyze)
+    monkeypatch.setattr(fundamentals, "metrics", lambda sym, mkt, **k: {"sektor": "Financial Services"})
+    fake.settings["capital"] = 100_000_000
+    text = morning.run_morning(NOW)
+    assert seen_bench.get("IDX") is not None
+    # 3 bank sama sektor -> maks 2 per sektor
+    assert len(fake.inserted) == 2
+    assert "batas maks 2 rekomendasi per sektor" in text

@@ -50,3 +50,19 @@ def test_flow_direction_detects_distribution():
     assert basis.flow_direction("US", {"form4_90h": {"bersih_usd": -500_000}}) == -1
     assert basis.flow_direction("CRYPTO", {"sinyal_onchain_7h": ["whale ke exchange"]}) == -1
     assert basis.flow_direction("CRYPTO", {"smart_money_beli_7h": 2}) == 1
+
+
+def test_fundamental_ok_allows_high_der_for_financial_sector():
+    bank = {"sektor": "Financial Services", "roe": 0.19, "per": 15.0, "der": 680.0, "pertumbuhan_laba": 0.12}
+    non_bank = {"sektor": "Industrials", "roe": 0.19, "per": 15.0, "der": 680.0, "pertumbuhan_laba": 0.12}
+    assert basis.fundamental_ok(bank) is True
+    assert basis.fundamental_ok(non_bank) is False
+
+
+def test_fundamental_ok_peg_growth_and_fcf_quality():
+    growth = {"sektor": "Technology", "roe": 0.25, "per": 38.0, "pertumbuhan_laba": 0.35, "arus_kas_bebas": 1e9}
+    expensive_slow = {"sektor": "Technology", "roe": 0.25, "per": 38.0, "pertumbuhan_laba": 0.05}
+    bad_fcf = {"sektor": "Consumer Cyclical", "roe": 0.18, "per": 12.0, "laba_bersih": 1e9, "arus_kas_bebas": -5e8}
+    assert basis.fundamental_ok(growth) is True
+    assert basis.fundamental_ok(expensive_slow) is False
+    assert basis.fundamental_ok(bad_fcf) is False

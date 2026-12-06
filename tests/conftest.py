@@ -11,6 +11,7 @@ def _no_indodax_network(monkeypatch):
     from hedge.data import prices
 
     monkeypatch.setattr(prices, "_indodax_bases", lambda: frozenset(), raising=False)
+    monkeypatch.setattr(prices, "fetch_idx_benchmark", lambda days=400: None, raising=False)
 
 
 @pytest.fixture(autouse=True)

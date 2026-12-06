@@ -10,6 +10,7 @@ export type Command =
   | { cmd: "batal"; symbol: string | null }
   | { cmd: "pantau"; action: "daftar" | "tambah" | "hapus"; symbol: string | null; market: MarketArg | null }
   | { cmd: "cek"; symbol: string; market: MarketArg | null }
+  | { cmd: "screen_menu" }
   | { cmd: "tesis"; symbol: string; market: MarketArg | null }
   | { cmd: "tugas"; mode: TaskMode; symbol: string; market: MarketArg | null }
   | { cmd: "biaya" }
@@ -18,7 +19,7 @@ export type Command =
   | { cmd: "bantuan" };
 
 /** Perintah ringan yang dijalankan workflow `cek` dengan input `mode`. */
-export type TaskMode = "whale" | "berita" | "whitepaper" | "bandingkan" | "portofolio" | "tanya" | "rapor";
+export type TaskMode = "whale" | "berita" | "whitepaper" | "bandingkan" | "portofolio" | "tanya" | "rapor" | "screen";
 
 export type ParseError = { error: string; usage: string };
 
@@ -30,6 +31,7 @@ export const USAGE: Record<string, string> = {
   batal: "/batal  (hapus posisi terakhir)  ·  /batal BBCA",
   pantau: "/pantau  ·  /pantau BBCA  ·  /pantau hapus BBCA",
   cek: "/cek BBCA  ·  /cek NVDA  ·  /cek SOL crypto",
+  screen: "/screen  ·  /screen idx pullback  ·  /screen us breakout  ·  /screen crypto harian",
   posisi: "/posisi",
   portofolio: "/portofolio",
   rapor: "/rapor",
@@ -47,6 +49,7 @@ export const HELP = [
   "Perintah (ketik /menu untuk lihat beserta perkiraan biaya tiap perintah):",
   `• ${USAGE.menu}: daftar semua perintah + perkiraan biayanya`,
   `• ${USAGE.cek}: analisis lengkap satu aset`,
+  `• ${USAGE.screen}: screener saham & crypto per strategi + kurasi CIO`,
   `• ${USAGE.modal}: set modal untuk hitung porsi`,
   `• ${USAGE.beli}: catat pembelian nyata (+ opsional sl/tp manual)`,
   `• ${USAGE.jual}: catat penjualan`,
@@ -168,6 +171,26 @@ export function parseCommand(text: string): Command | ParseError {
       return { cmd: "tugas", mode: "portofolio", symbol: "ALL", market: null };
     case "/rapor":
       return { cmd: "tugas", mode: "rapor", symbol: "ALL", market: null };
+    case "/screen":
+    case "/screener": {
+      if (!args.length) return { cmd: "screen_menu" };
+      const STRAT_WORDS: Record<string, string> = {
+        harian: "harian", day: "harian", daytrade: "harian", momentum: "harian",
+        pullback: "pullback", dip: "pullback", sweep: "pullback",
+        breakout: "breakout", vcp: "breakout", squeeze: "breakout",
+        swing: "swing",
+        investasi: "investasi", invest: "investasi", value: "investasi",
+      };
+      let mkt: MarketArg | null = null;
+      let strat: string | null = null;
+      for (const tok of args) {
+        const low = tok.toLowerCase();
+        if (MARKET_WORDS[low] && !mkt) mkt = MARKET_WORDS[low];
+        else if (STRAT_WORDS[low] && !strat) strat = STRAT_WORDS[low];
+        else return err("screen", "Pasar atau strategi tidak dikenali.");
+      }
+      return { cmd: "tugas", mode: "screen", symbol: strat ?? "swing", market: mkt ?? "IDX" };
+    }
     case "/tanya": {
       const q = (text ?? "").trim().replace(/^\/tanya(?:@\S+)?\s*/i, "").trim();
       if (!q) return err("tanya", "Tulis pertanyaan setelah /tanya.");

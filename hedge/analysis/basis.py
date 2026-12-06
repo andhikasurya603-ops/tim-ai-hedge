@@ -55,20 +55,35 @@ def flow_ok(market: str, summary: dict, whale: dict | None) -> bool:
     return flow_direction(market, whale) > 0 or (_num(summary.get("rasio_volume")) or 0) >= VOLUME_FLOW
 
 
+FINANCIAL_SECTORS = frozenset({"financial services", "financial", "banks", "insurance"})
+
+
+def _is_financial(metrics: dict) -> bool:
+    sec = str(metrics.get("sektor") or "").strip().lower()
+    return sec in FINANCIAL_SECTORS or "bank" in sec or "financ" in sec
+
+
 def fundamental_ok(metrics: dict | None) -> bool:
-    """Saham sehat secara kasar: ROE ≥ 12% (bila ada), laba tidak turun tajam, utang wajar, valuasi tidak ekstrem."""
+    """Saham sehat secara kasar: ROE ≥ 12% (bila ada), laba & FCF wajar, utang wajar (kecuali bank), valuasi sesuai growth."""
     if not metrics:
         return False
     roe, per = _num(metrics.get("roe")), _num(metrics.get("per"))
     growth, der = _num(metrics.get("pertumbuhan_laba")), _num(metrics.get("der"))
+    fcf, net_inc = _num(metrics.get("arus_kas_bebas")), _num(metrics.get("laba_bersih"))
+    is_fin = _is_financial(metrics)
     if roe is not None and roe < 0.12:
         return False
     if growth is not None and growth < -0.10:
         return False
-    if der is not None and der > 200:
+    # Bank & lembaga keuangan wajar punya DER tinggi karena simpanan nasabah tercatat sebagai liabilitas.
+    if not is_fin and der is not None and der > 200:
         return False
-    if per is not None and not (0 < per <= 30):
+    if not is_fin and net_inc is not None and net_inc > 0 and fcf is not None and fcf < 0:
         return False
+    if per is not None:
+        max_per = 45.0 if (growth is not None and growth >= 0.25) else 30.0
+        if not (0 < per <= max_per):
+            return False
     return any(x is not None for x in (roe, per, growth))
 
 
