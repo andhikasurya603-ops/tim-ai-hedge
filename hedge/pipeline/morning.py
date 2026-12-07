@@ -13,13 +13,14 @@ from zoneinfo import ZoneInfo
 from hedge import config, runlog
 from hedge.agents import budget, roles, thesis
 from hedge.agents.llm import LLMUnavailable
-from hedge.analysis import crypto_mood, fundamentals, macro, scanner, screener
+from hedge.analysis import crypto_mood, fundamentals, hunters, macro, scanner, screener
 from hedge.audit import attribution
 from hedge.data import dexboost, prices, universe
 from hedge.intel import catalysts, rotation, symbol_news
 from hedge.models import Asset, Pick, Sizing
 from hedge.notify import telegram
 from hedge.report.format import FLAG_TEXT, MARKET_NAME, format_listing_micin, format_morning, format_whale
+from hedge.risk.levels import compute_levels
 from hedge.risk.sizing import apply_micin_cap, apply_total_risk_cap, drawdown_scale, open_risk_idr, size_position
 from hedge.store import db
 from hedge.whale import stocks
@@ -281,6 +282,37 @@ def run_morning(now: datetime, *, dry_run: bool = False, session: str = "pagi") 
         short = [(c.asset, c.score) for c in sc_cands]
         for c in sc_cands:
             hints_by_market.setdefault(c.asset.market, {})[c.asset.symbol] = c.strategy
+        if "IDX" in active_markets and assets_by_market.get("IDX"):
+            # Umpankan kandidat momentum IDX terbaik dari Hunters agar Tim AI ikut menganalisisnya.
+            ai_hunters = {"bsjp_hunter", "pocket_pivot", "minervini_vcp", "foreign_hunter", "breakout_hunter", "canslim_id"}
+            idx_regime = scanner.market_regime(benchmarks.get("IDX"))
+            existing_keys = {a.key for a, _ in short}
+            idx_pool = [
+                a for a in assets_by_market["IDX"]
+                if a.key not in blocked_keys and not (idx_regime == "bear" and a.tier == "L3")
+            ]
+            h_hits = _safe(
+                lambda: hunters.run_hunters(
+                    idx_pool, frames, benchmark=benchmarks.get("IDX"),
+                    enabled_presets=ai_hunters, fund_fetcher=fundamentals.metrics,
+                    as_of=now.astimezone(WIB).date(), limit_per_hunter=5,
+                ),
+                [], "IDX Momentum Hunters",
+            ) or []
+            added_h = 0
+            for hh in sorted(h_hits, key=lambda x: x.score, reverse=True):
+                if added_h >= 3:
+                    break
+                if hh.asset.key in existing_keys or hh.asset.key not in frames:
+                    continue
+                df_h = frames[hh.asset.key]
+                if compute_levels(df_h, "IDX", hh.asset.tier, "swing") is None and \
+                   compute_levels(df_h, "IDX", hh.asset.tier, "harian") is None:
+                    continue
+                existing_keys.add(hh.asset.key)
+                short.append((hh.asset, hh.score))
+                hints_by_market.setdefault("IDX", {})[hh.asset.symbol] = hh.hunter_id
+                added_h += 1
     if not dry_run:
         _safe(lambda: db.set_setting("shortlist_today", [[a.market, a.symbol] for a, _ in short]), None,
               "Simpan shortlist", failures)

@@ -48,6 +48,65 @@ export interface NearMissItem {
   score: number;
 }
 
+export interface HunterPresetMeta {
+  id: string;
+  name: string;
+  icon: string;
+  horizon?: string;
+  schedule?: "24h" | "market_open" | string;
+  description?: string;
+}
+
+export interface HunterCatalogItem {
+  key: string;
+  label: string;
+  unit?: string;
+}
+
+export interface HunterHitItem {
+  hunter_id: string;
+  hunter_name: string;
+  icon: string;
+  symbol: string;
+  market: Market;
+  tier: string;
+  name?: string;
+  score: number;
+  reason: string;
+  schedule?: "24h" | "market_open" | string;
+  metrics: Record<string, unknown>;
+}
+
+export interface HunterSnapshot {
+  updated_at?: string;
+  source?: string;
+  market_open?: boolean;
+  universe_count?: number;
+  auto_rec_min_score?: number;
+  auto_rec_symbols?: string[];
+  presets?: HunterPresetMeta[];
+  catalog?: HunterCatalogItem[];
+  hits: HunterHitItem[];
+  universe_metrics?: Record<string, unknown>[];
+}
+
+export interface CustomScreenerRule {
+  metric: string;
+  op: ">" | ">=" | "<" | "<=" | "==";
+  value?: number;
+  value_metric?: string;
+  scale?: number;
+}
+
+export interface CustomScreenerDef {
+  id: string;
+  name: string;
+  enabled: boolean;
+  alert_telegram: boolean;
+  schedule?: "24h" | "market_open";
+  rules: CustomScreenerRule[];
+}
+
 export interface ScreenerSnapshot {
   updated_at?: string;
   source?: string;
@@ -296,6 +355,8 @@ export interface DashboardPayload {
     capital?: number;
     watchlist?: [Market, string][];
     screener_snapshot?: ScreenerSnapshot;
+    hunter_snapshot?: HunterSnapshot;
+    custom_screeners?: CustomScreenerDef[];
     portfolio_risk?: PortfolioRiskSnapshot;
     macro_view?: { stance?: string; summary?: string; fear_greed?: number; btc_dom_pct?: number; updated_at?: string };
     deepseek_cost?: { month_rp?: number; target_rp?: number; cap_rp?: number; calls_month?: number };

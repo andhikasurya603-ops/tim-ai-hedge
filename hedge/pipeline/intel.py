@@ -274,7 +274,7 @@ def _run_intel(now: datetime, *, dry_run: bool) -> IntelRunResult:
                 try:
                     out += symbol_news.fetch(a, since)
                 except Exception as e:  # noqa: BLE001
-                    log.debug("Berita fokus %s gagal: %s", a.symbol, type(e).__name__)
+                    log.debug("Berita satu aset fokus gagal: %s", type(e).__name__)
             return out
 
         items += _safe(_fetch_focus, [], "Berita per aset pantauan", f)

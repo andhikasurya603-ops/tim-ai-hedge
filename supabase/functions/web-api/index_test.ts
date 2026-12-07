@@ -180,6 +180,27 @@ Deno.test("web-api POST /action syncs watchlist, FIFO beli/jual, SL, batal, and 
   }), deps);
   assertEquals(rProm.status, 200);
   assert(db.recs.some((r) => r.symbol === "ADRO" && r.origin === "screen" && r.status === "menunggu"));
+
+  // save_custom_screeners
+  const rSaveScr = await handleWebRequest(new Request("https://fn.local/web-api/action", {
+    method: "POST",
+    headers: auth,
+    body: JSON.stringify({
+      type: "save_custom_screeners",
+      screeners: [{
+        id: "ara_cepat",
+        name: "ARA Cepat",
+        enabled: true,
+        alert_telegram: true,
+        rules: [
+          { metric: "chg_1d_pct", op: ">=", value: 12 },
+          { metric: "close", op: ">", value_metric: "ema20" },
+        ],
+      }],
+    }),
+  }), deps);
+  assertEquals(rSaveScr.status, 200);
+  assertEquals((db.settings.custom_screeners as unknown[]).length, 1);
 });
 
 Deno.test("web-api crypto candles prioritize Binance Spot then Gate.io then Yahoo", async () => {

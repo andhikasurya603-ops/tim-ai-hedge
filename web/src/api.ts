@@ -1,6 +1,6 @@
 import { createClient, type Session, type SupabaseClient } from "@supabase/supabase-js";
 import { buildPreviewCandles, createPreviewDashboard } from "./previewData";
-import type { ActionResult, CandleSeriesResponse, DashboardPayload, Market, Position } from "./types";
+import type { ActionResult, CandleSeriesResponse, CustomScreenerDef, DashboardPayload, Market, Position } from "./types";
 
 const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim() ?? "";
 const SUPABASE_ANON_KEY = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined)?.trim() ?? "";
@@ -94,7 +94,9 @@ export type WebActionPayload =
   | { type: "batal"; id?: string; symbol?: string; market?: Market }
   | { type: "decide_proposal"; id: string; ok: boolean }
   | { type: "promote_rec"; origin: "cek" | "screen"; symbol: string; market: Market }
-  | { type: "trigger_cek" | "trigger_screen"; symbol: string; market: Market };
+  | { type: "trigger_cek" | "trigger_screen"; symbol: string; market: Market }
+  | { type: "trigger_hunter" }
+  | { type: "save_custom_screeners"; screeners: CustomScreenerDef[] };
 
 export async function sendLiveAction(payload: WebActionPayload, token: string): Promise<ActionResult> {
   const base = resolveApiBase();
@@ -261,6 +263,21 @@ export function applyPreviewAction(
       expires_at: new Date(Date.now() + expDays * 86400_000).toISOString(),
     });
     return { next, result: { ok: true, message: `${sym} (${payload.market}) dipromosikan ke Rekomendasi Aktif.` } };
+  }
+
+  if (payload.type === "save_custom_screeners") {
+    next.settings.custom_screeners = payload.screeners;
+    return { next, result: { ok: true, message: `${payload.screeners.length} screener kustom tersimpan di pratinjau.` } };
+  }
+
+  if (payload.type === "trigger_hunter") {
+    return {
+      next,
+      result: {
+        ok: true,
+        message: "Simulasi pemicu IDX Hunter selesai. Sambungkan ke server live atau jalankan `python -m hedge.pipeline.hunter --loop --force` di komputermu.",
+      },
+    };
   }
 
   return {

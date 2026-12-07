@@ -118,6 +118,16 @@ export async function runScheduler(d: SchedulerDeps): Promise<string[]> {
     }
   }
 
+  // IDX Momentum Hunter: terus-menerus tiap ~5 menit khusus selama jam bursa IDX buka (Senin-Jumat 08.55-16.20 WIB)
+  const mins = h * 60 + m;
+  if (dow >= 1 && dow <= 5 && mins >= 8 * 60 + 55 && mins <= 16 * 60 + 20) {
+    const hunterGap = 4.5 * MIN;
+    const lastHunterSent = state.hunter ? new Date(state.hunter).getTime() : 0;
+    if (now.getTime() - lastHunterSent >= hunterGap && !(await ranSince("hunter", now.getTime() - hunterGap))) {
+      await fire("hunter", now.toISOString(), "hunter.yml");
+    }
+  }
+
   if (changed) await db.setSetting(STATE_KEY, state);
   return errors;
 }

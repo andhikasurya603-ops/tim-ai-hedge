@@ -1,7 +1,14 @@
 import { useDeferredValue, useEffect, useMemo, useState } from "react";
 import { CandleChart } from "../components/CandleChart";
+import { HunterPanel } from "../components/HunterPanel";
 import { fmtNum, fmtPrice, fmtRr, fmtSignedPct } from "../format";
-import type { CandleSeriesResponse, DashboardPayload, Market, ScreenerCandidate } from "../types";
+import type {
+  CandleSeriesResponse,
+  CustomScreenerDef,
+  DashboardPayload,
+  Market,
+  ScreenerCandidate,
+} from "../types";
 
 interface Props {
   data: DashboardPayload;
@@ -10,6 +17,8 @@ interface Props {
   onSelectSymbol: (symbol: string, market: Market) => void;
   loadCandles: (symbol: string, market: Market, range: string, interval: string) => Promise<CandleSeriesResponse>;
   onTriggerTask: (type: "trigger_cek" | "trigger_screen", symbol: string, market: Market) => Promise<void>;
+  onTriggerHunter: () => Promise<void>;
+  onSaveCustomScreeners: (screeners: CustomScreenerDef[]) => Promise<void>;
   onPromoteRec: (origin: "cek" | "screen", symbol: string, market: Market) => Promise<void>;
   onToggleWatch: (symbol: string, market: Market, watched: boolean) => void;
   onPrefillBuyCandidate: (cand: ScreenerCandidate) => void;
@@ -49,10 +58,13 @@ export function ScreenerView({
   onSelectSymbol,
   loadCandles,
   onTriggerTask,
+  onTriggerHunter,
+  onSaveCustomScreeners,
   onPromoteRec,
   onToggleWatch,
   onPrefillBuyCandidate,
 }: Props) {
+  const [screenerTab, setScreenerTab] = useState<"hunter" | "multi">("hunter");
   const [marketFilter, setMarketFilter] = useState<"SEMUA" | Market>("SEMUA");
   const [stratFilter, setStratFilter] = useState<string>("semua");
   const [query, setQuery] = useState("");
@@ -220,7 +232,37 @@ export function ScreenerView({
         </form>
       </section>
 
+      <div className="filter-row" role="group" aria-label="Mode screener">
+        <button
+          type="button"
+          className="chip"
+          aria-pressed={screenerTab === "hunter"}
+          onClick={() => setScreenerTab("hunter")}
+        >
+          ⚡ Momentum Hunter & Custom ({data.settings.hunter_snapshot?.hits.length ?? 0})
+        </button>
+        <button
+          type="button"
+          className="chip"
+          aria-pressed={screenerTab === "multi"}
+          onClick={() => setScreenerTab("multi")}
+        >
+          📊 Screener Multi-Strategi ({filtered.length})
+        </button>
+      </div>
+
       <div className="grid-screener">
+        {screenerTab === "hunter" ? (
+          <HunterPanel
+            snapshot={data.settings.hunter_snapshot}
+            customScreeners={data.settings.custom_screeners ?? []}
+            selectedSymbol={selectedSymbol}
+            selectedMarket={selectedMarket}
+            onSelectSymbol={onSelectSymbol}
+            onTriggerHunter={onTriggerHunter}
+            onSaveCustomScreeners={onSaveCustomScreeners}
+          />
+        ) : (
         <section className="card">
           <div className="card-header">
             <div>
@@ -321,6 +363,7 @@ export function ScreenerView({
             </div>
           )}
         </section>
+        )}
 
         <section className="card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
           <div className="card-header" style={{ marginBottom: 0 }}>

@@ -200,6 +200,8 @@ export function App() {
           }}
           loadCandles={handleLoadCandles}
           onTriggerTask={handleTriggerTask}
+          onTriggerHunter={() => handleAction({ type: "trigger_hunter" })}
+          onSaveCustomScreeners={(screeners) => handleAction({ type: "save_custom_screeners", screeners })}
           onPromoteRec={handlePromoteRec}
           onToggleWatch={handleToggleWatch}
           onPrefillBuyCandidate={handlePrefillCand}

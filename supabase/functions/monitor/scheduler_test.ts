@@ -59,6 +59,7 @@ Deno.test("scheduler tidak memicu ulang bila GitHub schedule baru saja sukses", 
   db.runs["listing"] = new Date(t0.getTime() - 2 * 60_000);
   db.runs["onchain"] = new Date(t0.getTime() - 3 * 60_000);
   db.runs["intel"] = new Date(t0.getTime() - 5 * 60_000);
+  db.runs["hunter"] = new Date(t0.getTime() - 5 * 60_000);
   const dispatched: string[] = [];
   await runScheduler({
     db: db as unknown as Db,
@@ -78,6 +79,7 @@ Deno.test("scheduler memicu morning 06.30 WIB, malam 20.00, tengah malam 00.00, 
     db.runs["listing"] = now;
     db.runs["onchain"] = now;
     db.runs["intel"] = now;
+    db.runs["hunter"] = now;
     await runScheduler({
       db: db as unknown as Db,
       now,
@@ -117,4 +119,57 @@ Deno.test("scheduler memicu morning 06.30 WIB, malam 20.00, tengah malam 00.00, 
   // Minggu 19.01 WIB = Minggu 12.01 UTC (2026-12-06 adalah Minggu)
   await call("2026-12-06T12:01:00Z");
   assertEquals(dispatched, [["weekly.yml", undefined]]);
+});
+
+Deno.test("scheduler memicu hunter.yml tiap 5 menit terus-menerus khusus saat jam bursa IDX buka", async () => {
+  const db = new FakeDb();
+  const dispatched: string[] = [];
+  const t0 = new Date("2026-12-07T03:00:00Z"); // Senin 10.00 WIB (bursa buka)
+  db.runs["listing"] = t0;
+  db.runs["onchain"] = t0;
+  db.runs["intel"] = t0;
+  await runScheduler({
+    db: db as unknown as Db,
+    now: t0,
+    dispatchWorkflow: async (wf) => { dispatched.push(wf); },
+  });
+  assertEquals(dispatched, ["hunter.yml"]);
+
+  // 2 menit kemudian belum dipicu lagi
+  dispatched.length = 0;
+  const t2 = new Date(t0.getTime() + 2 * 60_000);
+  db.runs["listing"] = t2;
+  db.runs["onchain"] = t2;
+  db.runs["intel"] = t2;
+  await runScheduler({
+    db: db as unknown as Db,
+    now: t2,
+    dispatchWorkflow: async (wf) => { dispatched.push(wf); },
+  });
+  assertEquals(dispatched, []);
+
+  // 5 menit kemudian langsung dipicu lagi selama jam bursa IDX buka
+  const t5 = new Date(t0.getTime() + 5 * 60_000);
+  db.runs["listing"] = t5;
+  db.runs["onchain"] = t5;
+  db.runs["intel"] = t5;
+  await runScheduler({
+    db: db as unknown as Db,
+    now: t5,
+    dispatchWorkflow: async (wf) => { dispatched.push(wf); },
+  });
+  assertEquals(dispatched, ["hunter.yml"]);
+
+  // Di luar jam bursa (Senin 21.00 WIB = 14.00 UTC): hunter.yml tidak dipicu
+  dispatched.length = 0;
+  const night = new Date("2026-12-07T14:00:00Z");
+  db.runs["listing"] = night;
+  db.runs["onchain"] = night;
+  db.runs["intel"] = night;
+  await runScheduler({
+    db: db as unknown as Db,
+    now: night,
+    dispatchWorkflow: async (wf) => { dispatched.push(wf); },
+  });
+  assertEquals(dispatched, []);
 });

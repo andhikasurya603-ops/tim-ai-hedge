@@ -1,0 +1,54 @@
+name: hunter
+
+on:
+  schedule:
+    - cron: "*/5 2-9 * * 1-5" # Terus-menerus tiap 5 menit selama jam bursa IDX (Senin-Jumat 08.55-16.20 WIB)
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Tetap jalankan di luar jam bursa"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+
+concurrency:
+  group: hunter
+  cancel-in-progress: false
+
+jobs:
+  hunter:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      IDX_RELAY_URLS: ${{ secrets.IDX_RELAY_URLS }}
+      IDX_RELAY_SECRET: ${{ secrets.IDX_RELAY_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install .
+      # Repo publik: log tidak boleh mencetak modal, posisi, atau isi laporan.
+      - name: Jalankan IDX Momentum Hunter
+        env:
+          FORCE_FLAG: ${{ github.event.inputs.force }}
+        run: |
+          if [ "$FORCE_FLAG" = "true" ]; then
+            python -m hedge.pipeline.hunter --force --source github
+          else
+            python -m hedge.pipeline.hunter --source github
+          fi
+      - name: Kabari Telegram kalau job crash sebelum/di luar Python
+        if: failure()
+        run: |
+          curl -s -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+            --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+            --data-urlencode "text=⚠️ Workflow hunter gagal. Lihat ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" > /dev/null

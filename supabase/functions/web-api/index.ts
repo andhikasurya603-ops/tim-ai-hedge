@@ -54,7 +54,7 @@ export interface WebDeps {
   allowedOrigin?: string;
   fetchCandles?: (symbol: string, market: Market, range: string, interval: string) => Promise<CandlePoint[]>;
   usdIdr?: () => Promise<number>;
-  dispatchWorkflow?: (mode: "cek" | "screen", symbol: string, market: Market) => Promise<{ ok: boolean; detail: string }>;
+  dispatchWorkflow?: (mode: "cek" | "screen" | "hunter", symbol: string, market: Market) => Promise<{ ok: boolean; detail: string }>;
   now?: () => Date;
 }
 
@@ -62,6 +62,7 @@ const SYMBOL_RE = /^[A-Z0-9._-]{1,20}$/;
 const VALID_MARKETS = new Set<Market>(["IDX", "US", "CRYPTO"]);
 const VALID_RANGES = new Set(["5d", "1mo", "3mo", "6mo", "1y"]);
 const VALID_INTERVALS = new Set(["15m", "1h", "1d"]);
+const VALID_RULE_OPS = new Set([">", ">=", "<", "<=", "=="]);
 
 function resolveCorsOrigin(req: Request, allowed?: string): string {
   const raw = (allowed ?? "").trim();
@@ -626,6 +627,65 @@ export async function handleWebRequest(req: Request, deps: WebDeps): Promise<Res
         return jsonResponse({ ok: res.ok, message: res.detail }, res.ok ? 200 : 502, origin);
       }
 
+      if (actionType === "trigger_hunter") {
+        if (!deps.dispatchWorkflow) {
+          return jsonResponse({ error: "Pemicu GitHub Actions belum dihubungkan (butuh GITHUB_TOKEN)." }, 501, origin);
+        }
+        const res = await deps.dispatchWorkflow("hunter", "IDX", "IDX");
+        return jsonResponse({ ok: res.ok, message: res.detail }, res.ok ? 200 : 502, origin);
+      }
+
+      if (actionType === "save_custom_screeners") {
+        const rawList = body.screeners;
+        if (!Array.isArray(rawList)) {
+          return jsonResponse({ error: "Field `screeners` harus berupa array." }, 400, origin);
+        }
+        const cleaned = [];
+        for (const item of rawList.slice(0, 20)) {
+          if (!item || typeof item !== "object") {
+            return jsonResponse({ error: "Item screener tidak valid." }, 400, origin);
+          }
+          const id = String(item.id ?? "").trim().slice(0, 48);
+          const name = String(item.name ?? "").trim().slice(0, 64);
+          if (!id || !name || !Array.isArray(item.rules) || !item.rules.length) {
+            return jsonResponse({ error: "Setiap screener wajib punya id, name, dan minimal 1 rule." }, 400, origin);
+          }
+          const rules = [];
+          for (const r of item.rules.slice(0, 15)) {
+            const metric = String(r?.metric ?? "").trim();
+            const op = String(r?.op ?? "").trim();
+            if (!metric || !VALID_RULE_OPS.has(op)) {
+              return jsonResponse({ error: `Aturan screener tidak valid: ${metric} ${op}` }, 400, origin);
+            }
+            const vm = r?.value_metric ? String(r.value_metric).trim() : "";
+            if (vm) {
+              const scaleRaw = r?.scale != null ? Number(r.scale) : 1;
+              if (!Number.isFinite(scaleRaw) || scaleRaw <= 0) {
+                return jsonResponse({ error: `Pengali scale untuk ${metric} tidak valid.` }, 400, origin);
+              }
+              rules.push({ metric, op, value_metric: vm, ...(Math.abs(scaleRaw - 1) > 1e-9 ? { scale: scaleRaw } : {}) });
+            } else {
+              const val = Number(r?.value);
+              if (!Number.isFinite(val)) {
+                return jsonResponse({ error: `Nilai angka untuk ${metric} tidak valid.` }, 400, origin);
+              }
+              rules.push({ metric, op, value: val });
+            }
+          }
+          const sched = item.schedule === "market_open" ? "market_open" : "24h";
+          cleaned.push({
+            id,
+            name,
+            enabled: item.enabled !== false,
+            alert_telegram: item.alert_telegram !== false,
+            schedule: sched,
+            rules,
+          });
+        }
+        await deps.db.setSetting("custom_screeners", cleaned);
+        return jsonResponse({ ok: true, message: `${cleaned.length} screener kustom tersimpan.` }, 200, origin);
+      }
+
       return jsonResponse({ error: `Tipe aksi tidak dikenal: ${actionType}` }, 400, origin);
     }
 
@@ -806,18 +866,23 @@ if (import.meta.main) {
       },
       dispatchWorkflow: githubToken && githubRepo
         ? async (mode, symbol, market) => {
-          const r = await fetch(`https://api.github.com/repos/${githubRepo}/actions/workflows/cek.yml/dispatches`, {
+          const wf = mode === "hunter" ? "hunter.yml" : "cek.yml";
+          const inputs = mode === "hunter" ? { force: "true" } : { mode, symbol, market };
+          const r = await fetch(`https://api.github.com/repos/${githubRepo}/actions/workflows/${wf}/dispatches`, {
             method: "POST",
             headers: {
               Authorization: `Bearer ${githubToken}`,
               Accept: "application/vnd.github+json",
               "Content-Type": "application/json",
             },
-            body: JSON.stringify({ ref: "main", inputs: { mode, symbol, market } }),
+            body: JSON.stringify({ ref: "main", inputs }),
           });
           await r.body?.cancel();
+          const msg = mode === "hunter"
+            ? "Pemindaian IDX Hunter dikirim ke antrean (±1–2 menit)."
+            : `Perintah /${mode} ${symbol} (${market}) dikirim ke antrean (±1-3 menit).`;
           return r.ok
-            ? { ok: true, detail: `Perintah /${mode} ${symbol} (${market}) dikirim ke antrean (±1-3 menit).` }
+            ? { ok: true, detail: msg }
             : { ok: false, detail: `Gagal memicu GitHub Actions (HTTP ${r.status}).` };
         }
         : undefined,
